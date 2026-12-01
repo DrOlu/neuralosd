@@ -3,6 +3,7 @@ import json
 import os
 import re
 import sys
+import threading
 from contextlib import contextmanager
 from typing import Any, Callable, Dict, List, Optional
 
@@ -78,7 +79,20 @@ class Instance:
         )
         self.plugins = None          # set by the plugin loader
         self.plugin_provenance = {}
+        self._embedder = None
+        self._embed_lock = threading.Lock()
         self._synthesize_birth_traps()
+
+    def embed(self, text: str) -> list[float]:
+        """Embed text with the on-device Needle 3 engine (libneedle3).
+
+        Raises RuntimeError / NeedleError if the engine or weights are absent.
+        """
+        from .ffi import LoadedNeedle
+        with self._embed_lock:
+            if self._embedder is None:
+                self._embedder = LoadedNeedle(system="embeddings")
+        return self._embedder.embed(text)
 
     def add_probes(self, probes, provenance=None):
         """Append plugin probes and rebuild the router's derived menu state."""

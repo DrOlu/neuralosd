@@ -209,6 +209,9 @@ def build_parser():
                               "ollama[:MODEL] | openai:BASE_URL:MODEL")
     p_serve.add_argument("--plugin-dir", action="append", default=None,
                          help="load a plugin directory (repeatable)")
+    p_serve.add_argument("--unix-socket", default=None,
+                         help="also serve the API on a Unix domain socket "
+                              "(in-process / same-host embeds)")
     p_serve.add_argument("--quiet", action="store_true")
     p_serve.add_argument("--host", default="127.0.0.1",
                          help="Bind address (default 127.0.0.1). A "

@@ -16,6 +16,7 @@ import io
 import json
 import os
 import re
+import socket
 import ssl
 import tempfile
 import threading
@@ -210,6 +211,7 @@ class Api:
 
 class Handler(BaseHTTPRequestHandler):
     timeout = 310
+    protocol_version = "HTTP/1.1"
 
     @property
     def api(self):
@@ -1506,6 +1508,32 @@ class Handler(BaseHTTPRequestHandler):
         router = getattr(inst, "router", inst)
         router.confirm_store = state.confirm
         state.inst = inst
+class UnixHandler(Handler):
+    def address_string(self):
+        return "unix"
+
+
+class UnixServer(_Server):
+    """The same API over a Unix domain socket (AF_UNIX).
+
+    Used for in-process / same-host embeds that do not want TCP.
+    """
+    address_family = socket.AF_UNIX
+
+    def server_bind(self):
+        path = self.server_address
+        if os.path.exists(path):
+            os.unlink(path)
+        super().server_bind()
+
+    def server_close(self):
+        super().server_close()
+        try:
+            os.unlink(self.server_address)
+        except OSError:
+            pass
+
+
 
 
 def _mesh_transport(gateway=None):
@@ -1555,7 +1583,7 @@ def serve_api(instance_dirs, host="127.0.0.1", port=9998, api_keys=None,
               timeout=300, max_body=MAX_BODY, max_output=MAX_OUTPUT,
               audit=True, plan_ttl=86400, quiet=False, with_model=False,
               strict=False, allow_mesh=False, mesh_transport=None,
-              states=None, model_provider=None, plugin_dirs=None):
+              states=None, model_provider=None, plugin_dirs=None, unix_path=None):
     """Load the instances and serve the API. Blocks."""
     from ._cmd._common import load_instance
 
@@ -1604,15 +1632,25 @@ def serve_api(instance_dirs, host="127.0.0.1", port=9998, api_keys=None,
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(tls_cert, tls_key)
     server = _Server((host, port), Handler, api, ssl_context=context)
+    unix_server = None
+    if unix_path:
+        unix_server = UnixServer(unix_path, Handler, api)
+        unix_thread = threading.Thread(target=unix_server.serve_forever,
+                                       daemon=True, name="neuralosd-uds")
+        unix_thread.start()
     if not quiet:
         print(f"neuralOSd API {__version__} -> "
               f"{'https' if tls_cert else 'http'}://{host}:{port} "
               f"({len(states)} instance(s), "
               f"{'read-only' if read_only else 'mutable'})", flush=True)
+        if unix_path:
+            print(f"  unix socket : {unix_path}", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
         server.server_close()
+        if unix_server is not None:
+            unix_server.server_close()
 

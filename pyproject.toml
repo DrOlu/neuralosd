@@ -51,6 +51,7 @@ neuralosd = [
     "templates/itsm/*.py",
     "templates/itsm/*.json",
     "templates/itsm/data/*.csv",
+    "include/*.h",
     "*.mjs",
 ]
 

@@ -43,6 +43,7 @@ def run(a):
         allow_mesh=bool(getattr(a, "allow_mesh", False)),
         model_provider=getattr(a, "model_provider", None),
         plugin_dirs=getattr(a, "plugin_dir", None),
+        unix_path=getattr(a, "unix_socket", None),
     )
 
 
