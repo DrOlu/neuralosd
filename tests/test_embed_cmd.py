@@ -112,7 +112,8 @@ class TestEmbedBundle(unittest.TestCase):
                               "needle.h", "needle3.cact"])
             self.assertEqual(payload["files"],
                              ["libneedle3.so", "needle3.cact", "needle.h"])
-            with open(os.path.join(out, "SHA256SUMS")) as fh:
+            with open(os.path.join(out, "SHA256SUMS"),
+                      encoding="utf-8") as fh:
                 sums = fh.read()
             self.assertEqual(len(sums.strip().splitlines()), 3)
             for line in sums.strip().splitlines():
