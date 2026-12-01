@@ -34,19 +34,46 @@ def _expand(path: str) -> str:
     return os.path.expanduser(path)
 
 
+def _needle_package_dirs():
+    """Directories of an installed `needle` wheel, if any."""
+    try:
+        import importlib.util
+        spec = importlib.util.find_spec("needle")
+    except (ImportError, ValueError):
+        return []
+    if not spec or not spec.submodule_search_locations:
+        return []
+    return list(spec.submodule_search_locations)
+
+
 def find_library() -> str:
-    """Return an executable path to libneedle3, or raise NeedleError."""
+    """Return a path to libneedle3, or raise NeedleError.
+
+    Search order: $NEURALOSD_NEEDLE_LIB, the known venv/frozen spots,
+    the installed `needle` wheel (any Python, not just the 3.14 venv),
+    then beside the running interpreter.
+    """
+    env = os.environ.get("NEURALOSD_NEEDLE_LIB")
+    if env and os.path.isfile(env):
+        return env
     for raw in _LIB_CANDIDATES:
         path = _expand(raw)
         if os.path.isfile(path):
             return path
+    for root in _needle_package_dirs():
+        for name in ("libneedle3.dylib", "libneedle3.so"):
+            path = os.path.join(root, name)
+            if os.path.isfile(path):
+                return path
     # Next to the running interpreter (frozen builds)
     exe_dir = os.path.dirname(os.path.abspath(os.sys.executable))
     for name in ("libneedle3.dylib", "libneedle3.so"):
         path = os.path.join(exe_dir, name)
         if os.path.isfile(path):
             return path
-    raise NeedleError("libneedle3 not found (needle wheel or beside the binary)")
+    raise NeedleError(
+        "libneedle3 not found (set NEURALOSD_NEEDLE_LIB, pip install needle, "
+        "or place the library beside the binary)")
 
 
 def _bind(lib, generation: int = 3) -> None:
@@ -138,11 +165,32 @@ def _weights_from_cact(path: str) -> bytes:
         return fh.read()
 
 
+def find_weights() -> str:
+    """Return a path to needle3.cact, or raise NeedleError.
+
+    Search order: $NEURALOSD_NEEDLE_CACT, the known 3.14 venv, the
+    installed `needle` wheel (any Python).
+    """
+    env = os.environ.get("NEURALOSD_NEEDLE_CACT")
+    if env and os.path.isfile(env):
+        return env
+    default = os.path.expanduser(
+        "~/.neuralosd/venv/lib/python3.14/site-packages/needle/needle3.cact")
+    if os.path.isfile(default):
+        return default
+    for root in _needle_package_dirs():
+        path = os.path.join(root, "needle3.cact")
+        if os.path.isfile(path):
+            return path
+    raise NeedleError(
+        "needle3.cact not found (set NEURALOSD_NEEDLE_CACT or pip install "
+        "needle)")
+
+
 class LoadedNeedle(Needle):
     """A Needle engine with weights loaded from a .cact archive."""
 
     def __init__(self, weights_path: Optional[str] = None, **kw):
-        weights_path = weights_path or os.path.expanduser(
-            "~/.neuralosd/venv/lib/python3.14/site-packages/needle/"
-            "needle3.cact")
+        if weights_path is None:
+            weights_path = find_weights()
         super().__init__(weights=weights_path, **kw)

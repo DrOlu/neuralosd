@@ -9,16 +9,18 @@ import time
 
 import pytest
 
-from neuralosd.ffi import LoadedNeedle, Needle, find_library
+from neuralosd.ffi import LoadedNeedle, Needle, find_library, find_weights
 from neuralosd.instance import Instance
 
-WEIGHTS = os.path.expanduser(
-    "~/.neuralosd/venv/lib/python3.14/site-packages/needle/needle3.cact")
+HAS_UNIX = hasattr(socket, "AF_UNIX")
 
 
 def _need_available():
-    if not os.path.isfile(WEIGHTS):
-        pytest.skip("needle3.cact not installed")
+    try:
+        find_weights()
+        find_library()
+    except Exception as e:
+        pytest.skip(f"needle engine not installed: {e}")
 
 
 def test_needle_header_and_library_exist():
@@ -26,7 +28,10 @@ def test_needle_header_and_library_exist():
         __file__)))
     assert os.path.isfile(os.path.join(root, "src", "neuralosd", "include",
                                        "needle.h"))
-    assert find_library()
+    try:
+        assert find_library()
+    except Exception as e:
+        pytest.skip(f"libneedle3 not installed: {e}")
 
 
 def test_needle_complete_and_embed_roundtrip():
@@ -57,6 +62,7 @@ def test_instance_embed_uses_libneedle3(tmp_path):
     assert isinstance(vec, list) and len(vec) > 0
 
 
+@pytest.mark.skipif(not HAS_UNIX, reason="no AF_UNIX on this platform")
 def test_uds_serve_ask_and_health(tmp_path):
     from neuralosd._cmd._common import load_instance
     from neuralosd.api import UnixHandler, UnixServer

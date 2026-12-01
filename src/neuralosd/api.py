@@ -1517,8 +1517,19 @@ class UnixServer(_Server):
     """The same API over a Unix domain socket (AF_UNIX).
 
     Used for in-process / same-host embeds that do not want TCP.
+    Construction raises on platforms without AF_UNIX (Windows): the
+    class itself must stay importable there, or every import of this
+    module fails.
     """
-    address_family = socket.AF_UNIX
+    # getattr, not socket.AF_UNIX: a missing attribute at class-body time
+    # is an ImportError of the whole module, not a skipped feature.
+    address_family = getattr(socket, "AF_UNIX", socket.AF_INET)
+
+    def __init__(self, address, handler, api, ssl_context=None):
+        if not hasattr(socket, "AF_UNIX"):
+            raise RuntimeError(
+                "Unix domain sockets are not available on this platform")
+        super().__init__(address, handler, api, ssl_context=ssl_context)
 
     def server_bind(self):
         path = self.server_address

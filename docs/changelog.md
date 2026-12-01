@@ -1,15 +1,53 @@
 # Changelog
 
-## Unreleased
+## 3.8.0 — the sqlite moment: embed neuralOSd like a library
 
-- **libnosd (`clients/c`) — C client for a running neuralOSd.** Open a
-  handle, ask a question, free the answer; sqlite-style embed for hosts
-  that do not want Python. HTTP/1.1 over Unix domain socket or TCP, zero
-  dependencies beyond libc, one handle per thread, one connection per
-  call. Refusals surface as a bare token (`nosd_refusal()`), not an
-  exception and not a guess. The menu, the gate, the audit and the model
-  stay in the server; this is the client, not a C port of the router.
-  Verified end-to-end against UDS and TCP in `tests/test_c_client.py`.
+neuralOSd can now be embedded the way sqlite is embedded: in-process
+from Python, over a Unix domain socket from any language, or from C
+with zero dependencies. The menu, the gate, the audit and the 121M
+engine stay honest wherever they run.
+
+### Engine from C, without Python
+
+- `src/neuralosd/include/needle.h` documents the existing libneedle3
+  C ABI (`needle_init` / `needle_load` / `needle_complete` /
+  `needle_embed` / `needle_reset`). Hosts drive the 121M engine
+  directly; no Python runtime.
+- `neuralosd.ffi` is the ctypes wrapper. `find_library()` and
+  `find_weights()` locate `libneedle3` and `needle3.cact` from
+  `$NEURALOSD_NEEDLE_LIB` / `$NEURALOSD_NEEDLE_CACT`, the known venv,
+  the installed `needle` wheel (any Python version, not only the 3.14
+  venv), or beside the running interpreter. Previously a pip-installed
+  `needle` in any other environment was invisible.
+- `Instance.embed(text) -> list[float]` uses that engine.
+
+### Same-host server over a Unix domain socket
+
+- `neuralosd serve --unix-socket /path/to/sock` serves the same API
+  over AF_UNIX. No TCP port; file permissions are the access control.
+- `UnixServer` no longer names `socket.AF_UNIX` at class-body time.
+  That attribute does not exist on Windows, and the miss used to fail
+  the import of the entire `neuralosd.api` module. Construction now
+  raises a clear error where AF_UNIX is absent; the import is safe
+  everywhere.
+
+### libnosd — C client (`clients/c`)
+
+Open a handle, ask a question, free the answer. HTTP/1.1 over a Unix
+socket or TCP, zero dependencies beyond libc, one handle per thread,
+one connection per call. Refusals surface as a bare token
+(`nosd_refusal()`), never a guess. The default route is the primary
+(`/ask`); `nosd_use_instance()` pins `/v1/instances/<name>/ask`.
+Ships with `example.c`, `nosd_smoke.c` and a Makefile
+(`libnosd.a`, `make install`).
+
+### Tests
+
+- Embed tests skip cleanly where the engine is not installed, instead
+  of failing the whole suite on CI and on Windows.
+- `tests/test_c_client.py` compiles the C client with the system `cc`
+  and proves health, version, ask, refusal, named-instance routing and
+  auth against live UDS and TCP servers.
 
 ## 3.7.1 — plugin source instances can add a backend
 

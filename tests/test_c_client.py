@@ -17,6 +17,7 @@ import pytest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 C_DIR = os.path.join(ROOT, "clients", "c")
+HAS_UNIX = hasattr(socket, "AF_UNIX")
 
 
 @pytest.fixture(scope="module")
@@ -81,6 +82,7 @@ def _run_smoke(binary, target, token):
     return proc
 
 
+@pytest.mark.skipif(not HAS_UNIX, reason="no AF_UNIX on this platform")
 def test_c_client_uds_and_tcp(compiled, tmp_path):
     from neuralosd._cmd._common import load_instance
     from neuralosd.api import (Api, ApiState, Handler, UnixHandler,
@@ -143,6 +145,7 @@ def test_c_client_open_failure_is_reported(compiled):
     assert "open failed" in proc.stderr
 
 
+@pytest.mark.skipif(not HAS_UNIX, reason="no AF_UNIX on this platform")
 def test_c_client_example_binary(compiled, tmp_path):
     """The example compiles and answers one question over UDS."""
     from neuralosd._cmd._common import load_instance
