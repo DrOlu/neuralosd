@@ -27,6 +27,8 @@ nav:
   - Quick Start: usage.md
   - CLI Reference: cli.md
   - SDK: sdk.md
+  - Embedding: embedding.md
+  - Embed Blueprint: embed-blueprint.md
   - API Reference: reference.md
   - HTTP API: api.md
   - Plasma EDR: plasma.md
