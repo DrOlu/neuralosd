@@ -7,7 +7,13 @@
  * Build:
  *   cc -c nosd.c -I. -o nosd.o
  *   ar rcs libnosd.a nosd.o
+ *
+ * POSIX-only (BSD sockets). Not Windows/WinSock yet.
  */
+#if !defined(_WIN32)
+#  define _POSIX_C_SOURCE 200809L
+#  define _DEFAULT_SOURCE 1
+#endif
 #include "nosd.h"
 
 #include <errno.h>
