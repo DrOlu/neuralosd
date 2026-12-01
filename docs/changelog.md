@@ -1,5 +1,21 @@
 # Changelog
 
+## 3.9.0 — embed bundles shipped and verified per platform
+
+- `neuralosd-embed-<platform>` release bundles (macos-arm64, linux-x64,
+  linux-arm64, windows-x64): `libneedle3` (1.3 MB) + `needle3.cact`
+  (35 MB) + `needle.h` + host examples + `SHA256SUMS`, assembled by
+  `build-embed-bundle.yml` from the `neuralos` wheels and **smoke-verified
+  on a real runner of each platform** before anything attaches to a
+  release.
+- `examples/embed/`: the five-call engine ABI in C, Python (ctypes), Go,
+  Rust and Deno/TS, with a two-probe demo menu.
+- `docs/embed-blueprint.md`: embeddability blueprint — Tier 0 (what
+  ships today), Tier 2 upstream asks (iOS / Android / wasm32 engine
+  builds), and the per-app-type embedding patterns.
+- npm launcher and PyPI distribution version-locked at 3.9.0.
+
+
 ## 3.8.1 — the sqlite moment, actually answering over UDS
 
 **Do not use 3.8.0 from PyPI.** That upload shipped `serve --unix-socket`
