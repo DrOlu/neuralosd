@@ -9,7 +9,7 @@ method: `ask(question) → verified answer, or an honest refusal`.
 | Piece | What it is |
 |---|---|
 | **Server** | `neuralosd serve` — one instance (or `--instances-dir` for many), REST/JSON, optional token auth |
-| **Clients** | `neuralosd_sdk` (Python, ships in this package) and `clients/javascript/neuralosd-client.mjs` (zero-dep ESM) — typed calls, retries, refusals as exceptions |
+| **Clients** | `neuralosd_sdk` (Python, ships in this package), `clients/javascript/neuralosd-client.mjs` (zero-dep ESM), and `clients/c` (libnosd, zero-dep C) — typed calls, retries (Python/JS), refusals as exceptions or bare tokens |
 
 ## Quick start
 
@@ -36,6 +36,30 @@ const c = new NeuralOSDClient("http://127.0.0.1:8877", { token: "…" });
 try { const r = await c.ask("total revenue by region"); }
 catch (e) { if (e instanceof RefusalError) /* honest decline */; }
 ```
+
+```c
+/* clients/c — same host, no TCP: serve --unix-socket /tmp/nosd.sock */
+#include "nosd.h"
+nosd *db = nosd_open_unix("/tmp/nosd.sock", "…");
+char *json = nosd_ask(db, "total revenue by region");
+if (json) { printf("%s\n", json); free(json); }
+else if (nosd_refusal(db)) { fprintf(stderr, "refused: %s\n",
+                                     nosd_refusal(db)); }
+nosd_close(db);
+```
+
+## Same-host embed (Unix domain socket)
+
+`neuralosd serve --unix-socket /tmp/nosd.sock` serves the same API over
+AF_UNIX. No TCP port, no loopback exposure; file permissions are the
+access control. The C client opens that socket directly
+(`nosd_open_unix`); Python and JavaScript clients open it with an
+`http.client` / `fetch` connection whose socket is a Unix socket.
+
+This is the sqlite-style embed: the server holds the menu, the gate and
+the audit; the client is a thin ask. To run the 121M engine itself from
+C without a server, use `needle.h` (libneedle3) — that is inference
+only, with no probe routing.
 
 ## Error model — refusals are values, not crashes
 

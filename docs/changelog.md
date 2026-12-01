@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- **libnosd (`clients/c`) — C client for a running neuralOSd.** Open a
+  handle, ask a question, free the answer; sqlite-style embed for hosts
+  that do not want Python. HTTP/1.1 over Unix domain socket or TCP, zero
+  dependencies beyond libc, one handle per thread, one connection per
+  call. Refusals surface as a bare token (`nosd_refusal()`), not an
+  exception and not a guess. The menu, the gate, the audit and the model
+  stay in the server; this is the client, not a C port of the router.
+  Verified end-to-end against UDS and TCP in `tests/test_c_client.py`.
+
 ## 3.7.1 — plugin source instances can add a backend
 
 `init --source plugin:…` wrote an allow list containing only the source
