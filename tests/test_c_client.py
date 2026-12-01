@@ -18,6 +18,10 @@ import pytest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 C_DIR = os.path.join(ROOT, "clients", "c")
 HAS_UNIX = hasattr(socket, "AF_UNIX")
+# libnosd is BSD-sockets only (no WinSock yet). Windows runners do have a
+# mingw `cc`, so a which(cc) guard alone would try to compile netdb.h.
+pytestmark = pytest.mark.skipif(
+    os.name == "nt", reason="libnosd is POSIX-only; no WinSock yet")
 
 
 @pytest.fixture(scope="module")

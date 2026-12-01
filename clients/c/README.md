@@ -13,6 +13,9 @@ Zero dependencies beyond libc. One handle per thread. Every call is one
 HTTP request (connect, send, read, close) because the server answers
 with `Connection: close`.
 
+POSIX only (BSD sockets): macOS, Linux, other Unix. Windows/WinSock is
+not implemented yet.
+
 ## Build
 
 ```console
