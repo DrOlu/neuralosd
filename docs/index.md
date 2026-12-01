@@ -1,5 +1,5 @@
 <div class="raft-hero" markdown="0">
-<p class="raft-eyebrow">Verified agent runtime &middot; v3.8.1</p>
+<p class="raft-eyebrow">Verified agent runtime &middot; v3.9.0</p>
 <h1>The model picks.<br>The runtime verifies.<br>The code answers.</h1>
 <p class="raft-lede">neuralOSd is an offline, on-device data-answering runtime that refuses
 what it cannot verify, accounts for what it excludes, and ships with its own tests.
@@ -55,6 +55,22 @@ it's what makes it safe for regulated environments.
 | Verification = ask the model if it's sure | Verification = **accounting, invariants, oracle** |
 | Errors are silent | Discards are **visible** |
 | Deployment = "it should work" | Deployment = **verified end to end** |
+
+## What's new in 3.9.0 — embed bundles, verified per platform
+
+The sqlite moment, shipped as artifacts:
+
+- **`neuralosd-embed-<platform>` bundles** on every release
+  (macos-arm64, linux-x64, linux-arm64, windows-x64): the 1.3 MB
+  `libneedle3` engine, the 35 MB `needle3.cact` weights, `needle.h`,
+  runnable host examples and `SHA256SUMS` — and CI **runs the engine on
+  a real runner of each platform before the bundle may ship**.
+- **Host examples in five languages** — the five-call ABI
+  (`needle_load`, `needle_init`, `needle_complete`, `needle_embed`,
+  `needle_reset`) in C, Python (ctypes), Go, Rust and Deno/TS.
+- **The embed blueprint** — what exists today, per-app-type patterns,
+  and the upstream asks (iOS / Android / WASM engine builds):
+  [embed-blueprint.md](embed-blueprint.md).
 
 ## What's new in 3.8.0 — embed it like sqlite
 
