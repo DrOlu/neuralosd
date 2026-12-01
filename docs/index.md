@@ -1,5 +1,5 @@
 <div class="raft-hero" markdown="0">
-<p class="raft-eyebrow">Verified agent runtime &middot; v3.9.0</p>
+<p class="raft-eyebrow">Verified agent runtime &middot; v3.9.1</p>
 <h1>The model picks.<br>The runtime verifies.<br>The code answers.</h1>
 <p class="raft-lede">neuralOSd is an offline, on-device data-answering runtime that refuses
 what it cannot verify, accounts for what it excludes, and ships with its own tests.
@@ -55,6 +55,14 @@ it's what makes it safe for regulated environments.
 | Verification = ask the model if it's sure | Verification = **accounting, invariants, oracle** |
 | Errors are silent | Discards are **visible** |
 | Deployment = "it should work" | Deployment = **verified end to end** |
+
+## What's new in 3.9.1 — `neuralosd embed` + bounded caches
+
+The embed story is now a first-class CLI surface: `neuralosd embed info`
+locates the engine on this machine (or tells you exactly what is missing)
+and `neuralosd embed bundle --out DIR` assembles a host-ready bundle.
+Under the hood, the long-lived MCP server's caches are LRU-bounded so a
+host sweeping many instances can no longer leak resident engines.
 
 ## What's new in 3.9.0 — embed bundles, verified per platform
 

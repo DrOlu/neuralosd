@@ -55,11 +55,53 @@ SERVER_NAME = "neuralosd"
 # Loaded once per process: re-executing probes.py on every tools/list was a
 # side effect on a read-only call (and made the server unusable for a probe
 # that takes seconds to import).
-_INSTANCES = {}
-_ROLE_INSTANCES = {}
-_SESSIONS = {}
-_TRACES = {}
-_CONFIRM = {}
+#
+# The five caches below are LRU-bounded, not bare dicts: an MCP server is a
+# long-lived process, and every entry in _INSTANCES pins a loaded instance
+# (router, session stores, lazily-built engine views with resident model
+# weights). A host that touches many instance dirs — a fleet dashboard, a
+# test matrix — used to accumulate all of them until the process was
+# killed. Bounding turns that into a cache miss, which is what a cache is
+# supposed to cost.
+INSTANCES_MAX = 8
+
+
+class _Lru(dict):
+    """A dict with a ceiling: the OLDEST inserted key is evicted first
+    (get() refreshes recency). Drop-in for the read-mostly caches here:
+    supports get/set/pop/clear/contains/len/items."""
+
+    def __init__(self, max_entries: int = INSTANCES_MAX):
+        super().__init__()
+        self._max = max(1, int(max_entries))
+        self.evictions = 0
+
+    def __setitem__(self, key, value):
+        if key in self:
+            dict.__delitem__(self, key)
+        elif len(self) >= self._max:
+            oldest = next(iter(self))
+            dict.__delitem__(self, oldest)
+            self.evictions += 1
+        dict.__setitem__(self, key, value)
+
+    def get(self, key, default=None):
+        if key in self:
+            value = dict.__getitem__(self, key)
+            dict.__delitem__(self, key)
+            dict.__setitem__(self, key, value)   # refresh recency
+            return value
+        return default
+
+    def pop(self, key, *default):
+        return dict.pop(self, key, *default)
+
+
+_INSTANCES = _Lru(INSTANCES_MAX)
+_ROLE_INSTANCES = _Lru(INSTANCES_MAX * 2)
+_SESSIONS = _Lru(32)
+_TRACES = _Lru(32)
+_CONFIRM = _Lru(32)
 _IDEM = IdempotencyStore()
 _BUDGETS = BudgetStore()
 

@@ -870,6 +870,10 @@ def build_parser():
     p_pgn.add_argument("--kind", default="probes",
                        choices=["probes", "model_provider"])
 
+    # embed — the sqlite-scale engine embed point (v3.9.1)
+    from ._cmd.embed import build_parser as _embed_parser
+    _embed_parser(sub)
+
     p_pgs = plugin_sub.add_parser("sources", help="List registered sources")
     p_pgs.add_argument("--instance-dir", default=None)
 
@@ -979,6 +983,9 @@ def main():
     elif a.command == "pi":
         from ._cmd import pi
         raise SystemExit(pi.run(a) or 0)
+    elif a.command == "embed":
+        from ._cmd import embed as embed_cmd
+        embed_cmd.run(a)
     elif a.command == "doctor":
         from ._cmd import doctor
         raise SystemExit(doctor.run(a) or 0)

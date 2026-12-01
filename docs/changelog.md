@@ -1,5 +1,29 @@
 # Changelog
 
+## 3.9.1 — `neuralosd embed`, bounded MCP caches, help contract
+
+- **`neuralosd embed info`** — where the on-device engine lives on this
+  machine (libneedle3, needle3.cact weights with sha256, needle.h), the
+  matching CI release bundle, and the five-call C ABI. Every missing part
+  is reported honestly (exit 1 with a `missing` list in `--json`), never
+  guessed.
+- **`neuralosd embed bundle --out DIR`** — assemble a local embed bundle
+  from the installed engine (library + weights + header + SHA256SUMS),
+  ready for a host build; release bundles additionally carry the runnable
+  host examples.
+- **MCP server caches are LRU-bounded.** The long-lived stdio server
+  kept every loaded instance (each pinning resident engine weights),
+  session, trace and confirm store per touched instance dir forever — a
+  host sweeping many instances could exhaust memory. All five module
+  caches now evict oldest-first (instances: 8, stores: 32); eviction is
+  a cache miss, never an error. Regression-tested in
+  `tests/test_mcp_caches.py`.
+- **`embed --help`** documents the safety contract in the catalogue and
+  `help --json`: the engine only selects a tool and fills arguments; the
+  host executes it; verify SHA256SUMS before load and pin the weights
+  hash.
+
+
 ## 3.9.0 — embed bundles shipped and verified per platform
 
 - `neuralosd-embed-<platform>` release bundles (macos-arm64, linux-x64,

@@ -569,6 +569,28 @@ non-zero when anything fails.""",
         exits="0 all checks pass; 1 any check fails",
         see=["audit", "backends"]),
 
+    "embed": _t(
+        "Put the brainbox inside another app — engine paths, ABI, local bundle.",
+        """Two subcommands. `embed info` shows where the on-device engine
+lives on this machine (libneedle3, needle3.cact weights, needle.h), the
+matching CI bundle on the releases page, the weights sha256, and the
+five-call C ABI — with honest NOT FOUND for anything missing. `embed
+bundle --out DIR` assembles a local embed bundle (library + weights +
+header + SHA256SUMS) that a host build can link directly; release
+bundles additionally carry runnable host examples in C, Python, Go,
+Rust and Deno. The engine only SELECTS a tool: the host executes it.""",
+        "neuralosd embed info [--json] | neuralosd embed bundle [--out DIR] [--json]",
+        ["neuralosd embed info",
+         "neuralosd embed info --json",
+         "neuralosd embed bundle --out ./vendor/neuralosd-embed",
+         "neuralosd embed bundle --out ./embed --json"],
+        exits="0 paths resolved / bundle written; 1 info: parts missing "
+              "(details in --json), bundle: engine parts unavailable",
+        safety="The engine cannot execute anything — it only selects a tool "
+               "and fills arguments; your app executes it. Verify "
+               "SHA256SUMS before load and pin the weights hash.",
+        see=["sdk", "serve", "docs"]),
+
     "audit": _t(
         "Classify an instance's imports: bundled, host-only, missing.",
         """Walks every probe's imports and says where each library comes from:
