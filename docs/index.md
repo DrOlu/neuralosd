@@ -1,5 +1,5 @@
 <div class="raft-hero" markdown="0">
-<p class="raft-eyebrow">Verified agent runtime &middot; v3.7.1</p>
+<p class="raft-eyebrow">Verified agent runtime &middot; v3.8.0</p>
 <h1>The model picks.<br>The runtime verifies.<br>The code answers.</h1>
 <p class="raft-lede">neuralOSd is an offline, on-device data-answering runtime that refuses
 what it cannot verify, accounts for what it excludes, and ships with its own tests.
@@ -55,6 +55,24 @@ it's what makes it safe for regulated environments.
 | Verification = ask the model if it's sure | Verification = **accounting, invariants, oracle** |
 | Errors are silent | Discards are **visible** |
 | Deployment = "it should work" | Deployment = **verified end to end** |
+
+## What's new in 3.8.0 — embed it like sqlite
+
+neuralOSd is now a library you embed, not only a server you call:
+
+- **From Python, in-process** — `Instance.ask(...)` and
+  `Instance.embed(text)`; no server at all.
+- **From C, zero dependencies** — `clients/c` (`libnosd`): open a
+  handle, ask, free the answer. Unix domain socket or TCP. Refusals
+  come back as a bare token.
+- **The 121M engine from C** — `needle.h` documents the libneedle3
+  ABI; `Instance.embed` uses it from Python.
+- **Same host, no TCP** — `neuralosd serve --unix-socket`.
+
+The menu, the gate, the audit and the refusal-if-unverified contract
+stay wherever the runtime runs.
+
+[SDK and embed](sdk.md) · [C client](https://github.com/DrOlu/neuralosd/tree/main/clients/c) · [Changelog](changelog.md)
 
 ## What's new in 3.7.1 — plugins
 
