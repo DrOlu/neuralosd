@@ -398,7 +398,8 @@ class TestServeCli:
         d = _make_cli_instances(tmp_path)
         seen = {}
 
-        def fake_serve(server, host="127.0.0.1", port=0, auth_token=None):
+        def fake_serve(server, host="127.0.0.1", port=0, auth_token=None,
+                       **kw):
             seen["auth"], seen["host"] = auth_token, host
 
         monkeypatch.setattr(multi, "serve_multi", fake_serve)

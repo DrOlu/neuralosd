@@ -213,6 +213,15 @@ class Handler(BaseHTTPRequestHandler):
     timeout = 310
     protocol_version = "HTTP/1.1"
 
+    def address_string(self):
+        # AF_UNIX: client_address is a string (often ""), not (host, port).
+        # Indexing it with [0] raised IndexError and killed the response
+        # before any byte was written.
+        addr = self.client_address
+        if isinstance(addr, str):
+            return addr or "unix"
+        return super().address_string()
+
     @property
     def api(self):
         return self.server.api
@@ -409,7 +418,7 @@ class Handler(BaseHTTPRequestHandler):
                 row = {
                     "event_id": "evt_" + uuid.uuid4().hex[:16],
                     "ts": time.time(), "request_id": request_id,
-                    "remote": self.client_address[0],
+                    "remote": self.address_string(),
                     "key_id": opened["key_id"],
                     "method": method, "path": path,
                     "instance": state.name,
@@ -1594,7 +1603,8 @@ def serve_api(instance_dirs, host="127.0.0.1", port=9998, api_keys=None,
               timeout=300, max_body=MAX_BODY, max_output=MAX_OUTPUT,
               audit=True, plan_ttl=86400, quiet=False, with_model=False,
               strict=False, allow_mesh=False, mesh_transport=None,
-              states=None, model_provider=None, plugin_dirs=None, unix_path=None):
+              states=None, model_provider=None, plugin_dirs=None, unix_path=None,
+              no_tcp=False):
     """Load the instances and serve the API. Blocks."""
     from ._cmd._common import load_instance
 
@@ -1632,6 +1642,11 @@ def serve_api(instance_dirs, host="127.0.0.1", port=9998, api_keys=None,
             "lab API key — pass --api-key/--api-key-file (or bind 127.0.0.1)")
     if bool(tls_cert) != bool(tls_key):
         raise SystemExit("error: --tls-cert and --tls-key must be used together")
+    if no_tcp and not unix_path:
+        raise SystemExit(
+            "error: --no-tcp needs --unix-socket (there would be no door)")
+    if no_tcp and tls_cert:
+        raise SystemExit("error: --no-tcp cannot carry TLS; TLS is a TCP door")
 
     api = Api(states, keys, read_only=read_only, timeout=timeout,
               max_body=max_body, max_output=max_output, audit=audit,
@@ -1642,26 +1657,39 @@ def serve_api(instance_dirs, host="127.0.0.1", port=9998, api_keys=None,
     if tls_cert:
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(tls_cert, tls_key)
-    server = _Server((host, port), Handler, api, ssl_context=context)
+    server = None
+    if not no_tcp:
+        server = _Server((host, port), Handler, api, ssl_context=context)
     unix_server = None
     if unix_path:
-        unix_server = UnixServer(unix_path, Handler, api)
+        # UnixHandler, not Handler: the TCP handler logs the peer as
+        # client_address[0], which is not an address on AF_UNIX.
+        unix_server = UnixServer(unix_path, UnixHandler, api)
         unix_thread = threading.Thread(target=unix_server.serve_forever,
                                        daemon=True, name="neuralosd-uds")
         unix_thread.start()
     if not quiet:
-        print(f"neuralOSd API {__version__} -> "
-              f"{'https' if tls_cert else 'http'}://{host}:{port} "
-              f"({len(states)} instance(s), "
-              f"{'read-only' if read_only else 'mutable'})", flush=True)
+        if server is not None:
+            print(f"neuralOSd API {__version__} -> "
+                  f"{'https' if tls_cert else 'http'}://{host}:{port} "
+                  f"({len(states)} instance(s), "
+                  f"{'read-only' if read_only else 'mutable'})", flush=True)
+        else:
+            print(f"neuralOSd API {__version__} -> unix only "
+                  f"({len(states)} instance(s), "
+                  f"{'read-only' if read_only else 'mutable'})", flush=True)
         if unix_path:
             print(f"  unix socket : {unix_path}", flush=True)
     try:
-        server.serve_forever()
+        if server is not None:
+            server.serve_forever()
+        else:
+            unix_server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
-        server.server_close()
+        if server is not None:
+            server.server_close()
         if unix_server is not None:
             unix_server.server_close()
 

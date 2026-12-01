@@ -1,6 +1,25 @@
 # Changelog
 
-## 3.8.0 — the sqlite moment: embed neuralOSd like a library
+## 3.8.1 — the sqlite moment, actually answering over UDS
+
+**Do not use 3.8.0 from PyPI.** That upload shipped `serve --unix-socket`
+with a crash on every request: the Unix server was handed the TCP
+handler, whose logger indexed an AF_UNIX peer as `client_address[0]`
+(a string, often empty). The client saw an empty reply. 3.8.1 is the
+release that carries the embed story below.
+
+- `serve_api` and `serve_multi` now use a Unix-aware handler. The TCP
+  handler itself also survives a string peer, so this class of bug
+  cannot come back through another construction path.
+- `serve --no-tcp --unix-socket` opens no TCP port: same-host embed
+  with file permissions as the only door.
+- `serve --instances-dir --unix-socket` now actually serves the fleet
+  over UDS (3.8.0 ignored the flag on the multi path).
+
+The rest of this note is the 3.8.0 feature set, shipped for real in
+3.8.1.
+
+## Embed neuralOSd like a library (3.8.0 / 3.8.1)
 
 neuralOSd can now be embedded the way sqlite is embedded: in-process
 from Python, over a Unix domain socket from any language, or from C

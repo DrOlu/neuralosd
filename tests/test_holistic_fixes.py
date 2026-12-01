@@ -328,9 +328,9 @@ def test_multi_instance_serve_uses_api_key(monkeypatch):
     monkeypatch.setattr("neuralosd.multi.MultiInstanceServer",
                         lambda instances_dir: object())
     monkeypatch.setattr("neuralosd.multi.serve_multi",
-                        lambda server, host, port, auth_token:
+                        lambda server, host, port, auth_token, **kw:
                         seen.update(host=host, port=port,
-                                    auth_token=auth_token))
+                                    auth_token=auth_token, **kw))
 
     import tempfile
     with tempfile.TemporaryDirectory() as d:

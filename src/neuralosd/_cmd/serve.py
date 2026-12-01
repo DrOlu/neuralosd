@@ -44,6 +44,7 @@ def run(a):
         model_provider=getattr(a, "model_provider", None),
         plugin_dirs=getattr(a, "plugin_dir", None),
         unix_path=getattr(a, "unix_socket", None),
+        no_tcp=bool(getattr(a, "no_tcp", False)),
     )
 
 
@@ -87,4 +88,6 @@ def run_multi(a):
             f"error: refusing to bind {host} without a credential — pass "
             f"--auth-token (or $NEURALOSD_API_TOKEN) or bind 127.0.0.1")
 
-    serve_multi(server, host=host, port=a.port, auth_token=auth_token)
+    serve_multi(server, host=host, port=a.port, auth_token=auth_token,
+                unix_path=getattr(a, "unix_socket", None),
+                no_tcp=bool(getattr(a, "no_tcp", False)))

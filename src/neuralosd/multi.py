@@ -260,21 +260,63 @@ def make_handler(server: MultiInstanceServer, auth_token: str = None):
 
 
 def serve_multi(server: MultiInstanceServer, host: str = "127.0.0.1",
-                port: int = 8877, auth_token: str = None):
+                port: int = 8877, auth_token: str = None,
+                unix_path: str = None, no_tcp: bool = False):
     """Start the multi-instance HTTP server. Blocks.
 
     auth_token: optional bearer token; when set, all routes except the
     liveness/readiness probes require Authorization: Bearer <token> (or
     X-API-Token) — same contract as service.serve for single instances.
+
+    unix_path: also serve the same API on a Unix domain socket.
+    no_tcp: do not open the TCP door (requires unix_path).
     """
     if host not in ("127.0.0.1", "localhost", "::1") and not auth_token:
         raise SystemExit(
             f"error: refusing to bind {host} without a credential — pass "
             f"--auth-token (or $NEURALOSD_API_TOKEN) or bind 127.0.0.1")
+    if no_tcp and not unix_path:
+        raise SystemExit(
+            "error: --no-tcp needs --unix-socket (there would be no door)")
     handler = make_handler(server, auth_token=auth_token)
-    httpd = ThreadingHTTPServer((host, port), handler)
-    print(f"neuralosd multi-instance server -> http://{host}:{port} "
-          f"({len(server.names)} instances)"
-          + ("  [token auth ON]" if auth_token else "  [NO AUTH]"),
-          flush=True)
-    httpd.serve_forever()
+
+    # AF_UNIX: client_address is a string (often ""), not (host, port).
+    # The TCP handler's logging used to index it and kill the response.
+    def _unix_peer(self):
+        addr = self.client_address
+        if isinstance(addr, str):
+            return addr or "unix"
+        return super(handler, self).address_string()
+
+    unix_handler = type("UnixMultiHandler", (handler,),
+                        {"address_string": _unix_peer})
+
+    from .api import UnixServer
+    httpd = None if no_tcp else ThreadingHTTPServer((host, port), handler)
+    unixd = UnixServer(unix_path, unix_handler, None) if unix_path else None
+    if not no_tcp:
+        print(f"neuralosd multi-instance server -> http://{host}:{port} "
+              f"({len(server.names)} instances)"
+              + ("  [token auth ON]" if auth_token else "  [NO AUTH]"),
+              flush=True)
+    else:
+        print(f"neuralosd multi-instance server -> unix only "
+              f"({len(server.names)} instances)"
+              + ("  [token auth ON]" if auth_token else "  [NO AUTH]"),
+              flush=True)
+    if unixd is not None:
+        print(f"  unix socket : {unix_path}", flush=True)
+        threading.Thread(target=unixd.serve_forever, daemon=True,
+                         name="neuralosd-uds").start()
+    try:
+        if httpd is not None:
+            httpd.serve_forever()
+        else:
+            unixd.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if httpd is not None:
+            httpd.server_close()
+        if unixd is not None:
+            unixd.server_close()

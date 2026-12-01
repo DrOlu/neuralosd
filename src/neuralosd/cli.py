@@ -212,6 +212,9 @@ def build_parser():
     p_serve.add_argument("--unix-socket", default=None,
                          help="also serve the API on a Unix domain socket "
                               "(in-process / same-host embeds)")
+    p_serve.add_argument("--no-tcp", action="store_true",
+                         help="do not open a TCP port; requires --unix-socket "
+                              "(same-host embed, file permissions only)")
     p_serve.add_argument("--quiet", action="store_true")
     p_serve.add_argument("--host", default="127.0.0.1",
                          help="Bind address (default 127.0.0.1). A "
