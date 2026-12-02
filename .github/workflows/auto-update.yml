@@ -213,6 +213,7 @@ jobs:
             echo "- PyPI publish: ${{ steps.pypi.outputs.published }}"
             echo "- Binaries: tagging \`v$V\` triggers **Build Binaries (Nuitka)**"
             echo "  (5 platforms x 3 variants, ~60 min)"
+            echo "- Embed bundles + npm: attach automatically once that release is published"
             echo "- Components: ${{ needs.detect.outputs.components }}"
           } >> "$GITHUB_STEP_SUMMARY"
 

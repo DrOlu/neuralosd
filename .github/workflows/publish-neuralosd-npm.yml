@@ -8,10 +8,11 @@ name: Publish neuralosd (npm)
 # Dispatchable with an existing tag to (re)publish or backfill:
 #   gh workflow run publish-neuralosd-npm.yml -f tag=v2.0.8
 #
-# NOTE: the release is created by build-binaries.yml with GITHUB_TOKEN, and
-# events from GITHUB_TOKEN never trigger other workflows — hence this
-# workflow also runs on a daily schedule as a drift-guard, and can be
-# dispatched manually right after a release lands.
+# NOTE: build-binaries.yml creates the release with RELEASES_PAT (a PAT), so
+# this `release` trigger does fire. The daily schedule stays as a drift-guard
+# for the case where that PAT is missing — the release step then falls back
+# to GITHUB_TOKEN, whose events trigger no other workflow — and the workflow
+# can always be dispatched by hand for a backfill.
 
 on:
   release:

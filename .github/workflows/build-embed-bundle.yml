@@ -4,6 +4,12 @@ name: Build Embed Bundles (libneedle3 + weights + examples)
 # library, the 35 MB weights, needle.h, and the runnable host examples —
 # one bundle per platform, smoke-verified on real runners before it ships.
 # See docs/embed-blueprint.md.
+#
+# The bundles attach by themselves when a release is published. That
+# `release` event only fires because build-binaries.yml creates the release
+# with RELEASES_PAT — events from GITHUB_TOKEN trigger no other workflow
+# (v3.9.2 shipped without bundles until they were dispatched by hand).
+# The workflow_dispatch below is the manual backfill.
 
 on:
   workflow_dispatch:

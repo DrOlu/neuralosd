@@ -279,6 +279,15 @@ jobs:
 
       - uses: softprops/action-gh-release@v2
         if: startsWith(github.ref, 'refs/tags/') || inputs.release_tag != ''
+        env:
+          # A PAT, not GITHUB_TOKEN: events from GITHUB_TOKEN never trigger
+          # other workflows, so the `release` triggers in build-embed-bundle.yml
+          # and publish-neuralosd-npm.yml never fired — v3.9.2 shipped with
+          # no embed bundles until they were dispatched by hand (same lesson
+          # as the tag push in auto-update.yml). With a PAT the published
+          # release wakes both; a missing PAT falls back to the default
+          # token so the release itself always appears.
+          GH_TOKEN: ${{ secrets.RELEASES_PAT || github.token }}
         with:
           files: dist/neuralosd-*
           generate_release_notes: true
