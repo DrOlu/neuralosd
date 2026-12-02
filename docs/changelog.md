@@ -18,8 +18,9 @@
 - **Embed bundles and the npm package now attach to a release on their
   own.** The GitHub release is created with a PAT, so the `release` events
   that build the embed bundles and publish to npm fire (they did not for
-  3.9.2, which was completed by hand). This is the first release cut with
-  that fix.
+  3.9.2, which was completed by hand). 3.10.0 itself still needed both
+  dispatched by hand: its release was created before the PAT was passed
+  where the release action reads it.
 - Embed tests connect to the Unix socket through one retrying helper, so a
   slow `listen()` no longer fails the run.
 
