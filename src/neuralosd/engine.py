@@ -60,10 +60,16 @@ class EnginePool:
                 return []
             agent = self._view(instance_name, tools)
 
+            def ask():
+                # Questions are independent: drop the earlier turns the view
+                # is still holding, so they cannot colour this one.
+                agent.reset()
+                return agent.run(normalized)
+
             # NOTE: no lock held across inference — a wedged run must never
             # block the daemon. The per-ask timeout bounds the client wait.
             with concurrent.futures.ThreadPoolExecutor(max_workers=1) as ex:
-                fut = ex.submit(agent.run, normalized)
+                fut = ex.submit(ask)
                 try:
                     resp = fut.result(timeout=self._ask_timeout)
                 except concurrent.futures.TimeoutError:

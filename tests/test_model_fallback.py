@@ -183,9 +183,14 @@ class _FakeEngine:
     def __init__(self, tools):
         self.tools = tools
         self.ran = []
+        self.log = []       # resets and runs, in call order
+
+    def reset(self):
+        self.log.append("reset")
 
     def run(self, query, max_steps=8, max_new_tokens=512):
         self.ran.append(query)
+        self.log.append(query)
         # call the FIRST tool with no arguments, like a minimal engine would
         out = self.tools[0]()
         scales = getattr(_FakeEngine, "scales", None)
@@ -254,6 +259,21 @@ def test_bridge_reuses_the_engine_across_questions(fake_needle):
     eng2 = next(iter(model_bridge._CACHE.values()))["engine"]
     assert eng1 is eng2                       # model loaded once
     assert eng1.ran == ["one", "two"]
+
+
+def test_bridge_clears_the_conversation_before_each_question(fake_needle):
+    """REGRESSION: the engine is reused across questions, and it keeps every
+    earlier turn in its conversation — so later questions were routed on stale
+    ones (the engine itself warns after four turns). Build once, but ask from
+    an empty conversation every time."""
+    from neuralosd._cmd import model_bridge
+    from neuralosd._cmd.model_bridge import model_ask
+    metas = _metas()
+    model_ask("one", metas)
+    model_ask("two", metas)
+    assert len(model_bridge._CACHE) == 1             # still built once
+    eng = next(iter(model_bridge._CACHE.values()))["engine"]
+    assert eng.log == ["reset", "one", "reset", "two"]
 
 
 def test_bridge_cache_key_tracks_the_menu(fake_needle):
@@ -427,3 +447,21 @@ def test_engine_is_reused_under_concurrency(fake_needle):
     for t in ts:
         t.join(timeout=10)
     assert len(model_bridge._CACHE) == 1
+
+
+# ── engine pool: one view per instance, cleared between asks ────────────────
+
+def test_engine_pool_clears_the_conversation_before_each_ask(fake_needle):
+    """The pool's per-instance view is reused across asks like the bridge's
+    engine, so every ask must start from an empty conversation too."""
+    from types import SimpleNamespace
+
+    from neuralosd.engine import EnginePool
+
+    pool = EnginePool(build_timeout=5, ask_timeout=5)
+    fallback = pool.fallback("t", {"revenue": fake_needle.tool(lambda: "ok")})
+    meta = SimpleNamespace(name="revenue")
+    fallback("one", [meta])
+    fallback("two", [meta])
+    assert pool.builds == 1                         # one view, reused
+    assert pool._views["t"].log == ["reset", "one", "reset", "two"]

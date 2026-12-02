@@ -15,6 +15,10 @@ Notes learned from the live engine (needle 3.10):
   envelope, so the wrapper records the calls itself.
 * Loading a ``Needle`` engine is expensive (model + tool index), so engines are
   cached per tool-set and reused across questions.
+* The engine keeps every turn of its conversation. Questions are independent,
+  so the conversation is cleared with ``reset()`` before each run — otherwise
+  earlier questions bleed into later ones and the model's own warning fires
+  after four turns ("unrelated queries lose accuracy and confidence").
 * ``ThreadingHTTPServer`` can serve concurrent asks, and the engine is not
   thread-safe, so runs are serialised with a lock.
 """
@@ -142,6 +146,7 @@ def model_ask(question: str, metas, max_steps: int = 8,
             return None
         engine, called = entry["engine"], entry["called"]
         called.clear()
+        engine.reset()     # independent questions: drop earlier turns
         out = engine.run(question, max_steps=max_steps,
                          max_new_tokens=max_new_tokens)
         calls = list(called)
