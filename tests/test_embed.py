@@ -294,11 +294,24 @@ def test_serve_multi_unix_socket(tmp_path):
     while time.time() < deadline and not os.path.exists(uds):
         time.sleep(0.05)
     assert os.path.exists(uds)
-    try:
+    # The socket file appears at bind(), a scheduling slip before listen().
+    # macOS runners hit that slip often enough to fail whole release runs
+    # (ECONNREFUSED on a socket the server had just reported), so connect
+    # retries inside the same deadline instead of failing on the first try.
+    deadline = time.time() + 10
+    while True:
         conn = http.client.HTTPConnection("localhost")
         conn.auto_open = False
         conn.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        conn.sock.connect(uds)
+        try:
+            conn.sock.connect(uds)
+            break
+        except (ConnectionRefusedError, FileNotFoundError):
+            conn.sock.close()
+            if time.time() >= deadline:
+                raise
+            time.sleep(0.1)
+    try:
         conn.request("POST", "/test/ask",
                      body=json.dumps({"question": "how many rows"}),
                      headers={"Authorization": "Bearer testtoken",
