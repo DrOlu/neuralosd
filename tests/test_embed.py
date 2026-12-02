@@ -16,6 +16,30 @@ from neuralosd.instance import Instance
 HAS_UNIX = hasattr(socket, "AF_UNIX")
 
 
+def _connect_uds(uds, timeout=10.0):
+    """A connected HTTPConnection over the unix socket at ``uds``.
+
+    The socket file appears at bind(), a scheduling slip before listen().
+    macOS (CI runners and localhost alike) hits that slip often enough to
+    fail whole release runs — ECONNREFUSED on a socket the server had just
+    reported — so connect retries inside the deadline instead of failing on
+    the first try.
+    """
+    deadline = time.time() + timeout
+    while True:
+        conn = http.client.HTTPConnection("localhost")
+        conn.auto_open = False
+        conn.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            conn.sock.connect(uds)
+            return conn
+        except (ConnectionRefusedError, FileNotFoundError):
+            conn.sock.close()
+            if time.time() >= deadline:
+                raise
+            time.sleep(0.1)
+
+
 def _need_available():
     try:
         find_weights()
@@ -91,10 +115,7 @@ def rows():
         time.sleep(0.05)
     try:
         # HTTP over UDS
-        conn = http.client.HTTPConnection("localhost")
-        conn.auto_open = False
-        conn.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        conn.sock.connect(uds)
+        conn = _connect_uds(uds)
         conn.request("GET", "/healthz",
                      headers={"Authorization": "Bearer testtoken"})
         resp = conn.getresponse()
@@ -176,10 +197,7 @@ def test_serve_api_unix_socket_answers(tmp_path):
         time.sleep(0.05)
     assert os.path.exists(uds), "unix socket never appeared"
     try:
-        conn = http.client.HTTPConnection("localhost")
-        conn.auto_open = False
-        conn.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        conn.sock.connect(uds)
+        conn = _connect_uds(uds)
         conn.request("POST", "/ask",
                      body=json.dumps({"question": "how many rows"}),
                      headers={"Authorization": "Bearer testtoken",
@@ -241,10 +259,7 @@ def test_serve_api_no_tcp_unix_only(tmp_path):
     assert os.path.exists(uds)
     try:
         # UDS answers
-        conn = http.client.HTTPConnection("localhost")
-        conn.auto_open = False
-        conn.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        conn.sock.connect(uds)
+        conn = _connect_uds(uds)
         conn.request("POST", "/ask",
                      body=json.dumps({"question": "how many rows"}),
                      headers={"Authorization": "Bearer testtoken",
@@ -294,24 +309,9 @@ def test_serve_multi_unix_socket(tmp_path):
     while time.time() < deadline and not os.path.exists(uds):
         time.sleep(0.05)
     assert os.path.exists(uds)
-    # The socket file appears at bind(), a scheduling slip before listen().
-    # macOS runners hit that slip often enough to fail whole release runs
-    # (ECONNREFUSED on a socket the server had just reported), so connect
-    # retries inside the same deadline instead of failing on the first try.
-    deadline = time.time() + 10
-    while True:
-        conn = http.client.HTTPConnection("localhost")
-        conn.auto_open = False
-        conn.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        try:
-            conn.sock.connect(uds)
-            break
-        except (ConnectionRefusedError, FileNotFoundError):
-            conn.sock.close()
-            if time.time() >= deadline:
-                raise
-            time.sleep(0.1)
+    # Same bind-before-listen slip as the single-instance servers above.
     try:
+        conn = _connect_uds(uds)
         conn.request("POST", "/test/ask",
                      body=json.dumps({"question": "how many rows"}),
                      headers={"Authorization": "Bearer testtoken",
