@@ -1,5 +1,29 @@
 # Changelog
 
+## 3.10.0 — the model fallback asks each question from an empty conversation
+
+- **The on-device model no longer carries earlier questions into later
+  ones.** The model fallback keeps one loaded engine per probe menu
+  (loading is expensive) but never cleared its conversation, so every
+  question joined the same thread — and the engine warns after four turns
+  that "unrelated queries lose accuracy and confidence". On a 24-question
+  check asked back-to-back through the shipped path, 7 picked the right
+  probe; with the conversation cleared before each question, 18.
+  `model_ask` and `EnginePool` now call `reset()` before every run; the
+  engine is still built once per menu. Regression-tested in
+  `tests/test_model_fallback.py`.
+- **macOS binaries are arm64-only.** Intel Macs are no longer built for;
+  `neuralosd update` and the npm launcher say so there. Releases up to
+  3.9.2 keep their macos-x64 assets.
+- **Embed bundles and the npm package now attach to a release on their
+  own.** The GitHub release is created with a PAT, so the `release` events
+  that build the embed bundles and publish to npm fire (they did not for
+  3.9.2, which was completed by hand). This is the first release cut with
+  that fix.
+- Embed tests connect to the Unix socket through one retrying helper, so a
+  slow `listen()` no longer fails the run.
+
+
 ## 3.9.1 — `neuralosd embed`, bounded MCP caches, help contract
 
 - **`neuralosd embed info`** — where the on-device engine lives on this
