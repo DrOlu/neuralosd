@@ -26,7 +26,7 @@ class _A:
 class TestEmbedInfo(unittest.TestCase):
     def test_platform_bundle_name_for_each_os(self):
         cases = {("darwin", "arm64"): "macos-arm64",
-                 ("darwin", "x86_64"): "macos-x64",
+                 ("darwin", "x86_64"): "unsupported",
                  ("linux", "x86_64"): "linux-x64",
                  ("linux", "aarch64"): "linux-arm64",
                  ("win32", "AMD64"): "windows-x64"}
@@ -42,6 +42,10 @@ class TestEmbedInfo(unittest.TestCase):
                                return_value="linux-x64"):
             self.assertIn("neuralosd-embed-linux-x64.tar.gz",
                           embed_cmd.release_bundle_url())
+        # Intel macOS ships no bundle either
+        with mock.patch.object(embed_cmd, "platform_bundle_name",
+                               return_value="unsupported"):
+            self.assertIsNone(embed_cmd.release_bundle_url())
         with mock.patch.object(embed_cmd, "platform_bundle_name",
                                return_value="unknown"):
             self.assertIsNone(embed_cmd.release_bundle_url())

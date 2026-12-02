@@ -46,14 +46,14 @@ Sandbox backends:
   msb      [not installed]
 ```
 
-| | macos-arm64 | macos-x64 | linux-x64 | linux-arm64 | windows-x64 |
-|---|---|---|---|---|---|
-| base | ✓ | ✓ | ✓ | ✓ | ✓ |
-| boxlite | ✓ | — | ✓ | ✓ | — |
-| msb | ✓ | — | ✓ | ✓ | ✓ |
+| | macos-arm64 | linux-x64 | linux-arm64 | windows-x64 |
+|---|---|---|---|---|
+| base | ✓ | ✓ | ✓ | ✓ |
+| boxlite | ✓ | ✓ | ✓ | — |
+| msb | ✓ | ✓ | ✓ | ✓ |
 
-— = no upstream wheel for that platform (boxlite: no Windows/Intel-macOS;
-microsandbox: no Intel-macOS).
+— = no upstream wheel for that platform (boxlite: no Windows build).
+macOS binaries are Apple-silicon only — there is no Intel-macOS (x64) build.
 
 ```bash
 # base

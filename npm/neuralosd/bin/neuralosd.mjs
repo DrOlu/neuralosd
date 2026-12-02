@@ -20,10 +20,11 @@ const OWNER = "DrOlu";
 const REPO = "neuralosd";
 const INSTALL_DIR = path.join(homedir(), ".neuralosd", "bin");
 
-// npm platform key → release asset naming
+// npm platform key → release asset naming. macOS is arm64-only: no
+// darwin-x64 entry, so Intel Macs take the "Unsupported platform" exit
+// instead of a 404 on an asset that is not published.
 const TARGETS = {
   "darwin-arm64": { asset: "macos-arm64", ext: "" },
-  "darwin-x64": { asset: "macos-x64", ext: "" },
   "linux-x64": { asset: "linux-x64", ext: "" },
   "linux-arm64": { asset: "linux-arm64", ext: "" },
   "win32-x64": { asset: "windows-x64", ext: ".exe" },

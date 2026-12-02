@@ -41,7 +41,6 @@ def test_version_ordering_is_numeric_and_pre_aware():
 
 def test_asset_names_cover_every_release_platform():
     assert up.asset_name("darwin", "arm64") == "neuralosd-macos-arm64"
-    assert up.asset_name("darwin", "x86_64") == "neuralosd-macos-x64"
     assert up.asset_name("linux", "x86_64") == "neuralosd-linux-x64"
     assert up.asset_name("win32", "AMD64") == "neuralosd-windows-x64.exe"
     assert (up.asset_name("linux", "aarch64", "msb")
@@ -50,6 +49,15 @@ def test_asset_names_cover_every_release_platform():
             == "neuralosd-boxlite-linux-arm64")
     with pytest.raises(up.UpdateError):
         up.asset_name("freebsd", "mips")
+
+
+def test_intel_macos_has_no_binary():
+    """macOS is arm64-only: Intel must refuse by name, not chase a 404."""
+    for machine in ("x86_64", "amd64", "X86_64"):
+        with pytest.raises(up.UpdateError, match="Intel-macOS"):
+            up.asset_name("darwin", machine)
+    with pytest.raises(up.UpdateError, match="Intel-macOS"):
+        up.asset_name("darwin", "x86_64", "boxlite")
 
 
 def test_variant_is_read_from_the_executable_name():

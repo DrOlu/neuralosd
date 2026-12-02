@@ -7,7 +7,7 @@ name: Auto-update on component drift
 #
 # On drift it: runs the tests, upgrades to the new versions, runs the tests
 # again against them, publishes to PyPI, and pushes a tag — which triggers
-# build-binaries.yml to produce all 12 binaries and the GitHub release.
+# build-binaries.yml to produce all 11 binaries and the GitHub release.
 #
 # Configure before first use:
 #   * repo secret  PYPI_API_TOKEN      (or publishing is skipped with a notice)
@@ -212,7 +212,7 @@ jobs:
             echo
             echo "- PyPI publish: ${{ steps.pypi.outputs.published }}"
             echo "- Binaries: tagging \`v$V\` triggers **Build Binaries (Nuitka)**"
-            echo "  (5 platforms x 3 variants, ~60 min)"
+            echo "  (4 platforms x up to 3 variants, ~60 min)"
             echo "- Embed bundles + npm: attach automatically once that release is published"
             echo "- Components: ${{ needs.detect.outputs.components }}"
           } >> "$GITHUB_STEP_SUMMARY"

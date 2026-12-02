@@ -18,7 +18,7 @@ three (see `examples/embed/` and `build-embed-bundle.yml`).
 | `libneedle3` + `needle.h` + weights | any language that can call C: C/C++, Python (ctypes), Go (cgo), Rust (libloading), C# (P/Invoke), Swift/Obj-C (macOS), Zig, Nim, Deno FFI, Node (koffi) | ✅ shipped; examples + CI-verified embed bundles |
 | `pip install neuralosd` / `import neuralosd_sdk` | Python apps embed the FULL pipeline (retrieval, refusal gate, audit, execution) in-process | ✅ shipped |
 | `neuralosd serve` + `clients/c` (libnosd) / `clients/javascript` | sqlite-style: open handle → ask → free, over TCP or unix socket, zero-dep | ✅ shipped (POSIX; Windows client TODO) |
-| Nuitka single-file binaries (`neuralosd-<platform>`) | apps embed by *spawning* a sidecar — Tauri/Electron/Go/Rust apps already do this | ✅ shipped, 5 platforms |
+| Nuitka single-file binaries (`neuralosd-<platform>`) | apps embed by *spawning* a sidecar — Tauri/Electron/Go/Rust apps already do this | ✅ shipped, 4 platforms (macOS arm64-only) |
 
 The embed contract is deterministic and versioned: menu (`needle_menu.json`)
 + refusal gate (`GATE_VERSION 1`) + fixed weights (hash-pinned in every
@@ -45,7 +45,7 @@ True everywhere-embedding needs the engine recompiled for:
 | **iOS** (arm64 static lib / XCFramework) | upstream neuralos/cactus source | medium (no JIT constraints; pure CPU inference is App-Store-safe) | none — needs upstream |
 | **Android** (JNI + AAR) | upstream source + NDK | medium | none — needs upstream |
 | **Web WASM** (`sql.js` moment) | upstream source → wasm32 + SIMD | medium-high (weights streaming/IndexedDB) | none in-browser; Wasm on server via wasmtime possible upstream |
-| Intel-mac wheel | upstream | trivial | x64 single-file binary works |
+| Intel-mac wheel | upstream | trivial | none — no Intel-macOS binary is built (macOS is arm64-only) |
 
 **The ask to upstream:** publish `libneedle3` build targets
 (ios-arm64, android-{arm64,x86_64}, wasm32) + the engine source (or a

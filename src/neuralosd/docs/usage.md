@@ -35,12 +35,13 @@ the bundled skills are all embedded in one file.
 | boxlite | `neuralosd-boxlite-<platform>` | + BoxLite microVM engine |
 | msb | `neuralosd-msb-<platform>` | + Microsandbox `msb` runtime |
 
-Platforms: `macos-arm64`, `macos-x64`, `linux-x64`, `linux-arm64`,
+Platforms: `macos-arm64`, `linux-x64`, `linux-arm64`,
 `windows-x64` (`.exe`). Verify what a binary carries with `neuralosd backends`.
+macOS binaries are Apple-silicon only — there is no Intel-macOS (x64) build.
 
 Availability: base everywhere; boxlite on macOS-arm64 + Linux; msb on
 macOS-arm64 + Linux + Windows. (No upstream wheel for the rest — boxlite has
-no Windows/Intel-macOS build, microsandbox no Intel-macOS build.)
+no Windows build.)
 
 ```bash
 # macOS Apple Silicon

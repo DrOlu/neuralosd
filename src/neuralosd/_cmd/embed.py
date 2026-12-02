@@ -82,7 +82,10 @@ def platform_bundle_name():
     system = sys.platform
     machine = platform.machine().lower()
     if system == "darwin":
-        return "macos-arm64" if machine in ("arm64", "aarch64") else "macos-x64"
+        # Bundles are arm64-only, like the binaries: an Intel Mac reports
+        # "unsupported" rather than the name of a bundle that was never
+        # published.
+        return "macos-arm64" if machine in ("arm64", "aarch64") else "unsupported"
     if system == "win32":
         return "windows-x64"
     if system.startswith("linux"):
@@ -92,7 +95,7 @@ def platform_bundle_name():
 
 def release_bundle_url():
     name = platform_bundle_name()
-    if name == "unknown":
+    if name in ("unknown", "unsupported"):
         return None
     return ("https://github.com/DrOlu/neuralosd/releases/latest/download/"
             "neuralosd-embed-%s.tar.gz" % name)

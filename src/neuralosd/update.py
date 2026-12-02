@@ -266,6 +266,11 @@ def asset_name(platform=None, machine=None, variant="base"):
     arch = _ARCH.get(machine)
     if not osname or not arch:
         raise UpdateError(f"no release asset for {platform}-{machine}")
+    if osname == "macos" and arch != "arm64":
+        # macOS binaries are arm64-only. Refuse by name instead of letting
+        # the update hunt for an asset that is never published again.
+        raise UpdateError("no Intel-macOS binary — neuralOSd is built for "
+                          "Apple-silicon (arm64) Macs only")
     stem = "neuralosd" if variant == "base" else f"neuralosd-{variant}"
     ext = ".exe" if osname == "windows" else ""
     return f"{stem}-{osname}-{arch}{ext}"
