@@ -1390,13 +1390,12 @@ class Router:
         """Build, audit and raise a refusal envelope with its score vector."""
         scores = [{"probe": m.name, "score": round(s, 3)}
                   for m, s in (retrieved or [])[:3]]
+        # A validation failure is a defect in the CALL, not a weak match; the
+        # generic "cannot answer this confidently" prose would send the reader
+        # to the wrong place (out_of_range builds its own envelope inline).
         prose = {
             "invalid_arguments": "the model named arguments the probe's "
                                  "declaration does not allow",
-            # A validation failure is a defect in the CALL, not a weak match;
-            # the generic "cannot answer this confidently" prose would send
-            # the reader to the wrong place.
-            "out_of_range": "an argument was outside its declared range",
         }.get(reason, "the menu cannot answer this confidently, and "
                       "guessing is worse")
         env = {"ask_id": ask_id, "ts": ts, "question": question,
