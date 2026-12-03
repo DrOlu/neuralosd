@@ -20,12 +20,73 @@ from contextvars import ContextVar
 from typing import Any, Callable, Dict, List, Optional
 
 from .oracles import check_answer, extract_answer
-from .probe import ProbeMeta
+from .probe import InvalidArgumentsError, ProbeMeta
 
 # The ask cache is an OPTIMISATION: exceeding this only costs a
 # re-computation, never correctness. Long-lived instances must not grow it
 # without bound (see _cache_store).
 CACHE_MAX = 500
+
+# Every probe's docstring promises "results must be small (row cap)", and
+# until 3.11.0 nothing enforced it: a probe that returned 50k rows shipped
+# all of them in the envelope, over HTTP and into the on-device model's
+# context. The cap is applied to the ANSWER (after masking, before caching),
+# so every surface — CLI, HTTP, MCP, mesh — inherits it. A truncated answer
+# carries `truncated` in its envelope: capped must never look complete.
+DEFAULT_MAX_ROWS = 200
+
+
+def _max_rows(config=None):
+    """The row cap: NEURALOSD_MAX_ROWS, then router.json `max_rows`."""
+    raw = os.environ.get("NEURALOSD_MAX_ROWS")
+    if raw is None or str(raw).strip() == "":
+        raw = (config or {}).get("max_rows", DEFAULT_MAX_ROWS)
+    try:
+        return max(1, int(raw))
+    except (TypeError, ValueError):
+        return DEFAULT_MAX_ROWS
+
+
+ROW_KEYS = frozenset({"rows", "items", "records", "results"})
+
+
+def _cap_result_rows(results, limit):
+    """Truncate row lists in an answer; return (capped, truncations).
+
+    A TOP-LEVEL list is rows. A list inside a digest dict is rows too when the
+    key names one (`rows`, `items`, `records`, `results`) — the router wraps a
+    single dict result in a one-row list, so each such row is walked as well.
+    Any other nested list is part of a structured answer (a month series, a
+    schedule) and is left alone: silently shortening it would corrupt a digest
+    rather than protect a context.
+    """
+    truncations = {}
+
+    def walk_dict(d, prefix):
+        out = dict(d)
+        for key, value in d.items():
+            if isinstance(value, list) and len(value) > limit \
+                    and str(key).lower() in ROW_KEYS:
+                out[key] = value[:limit]
+                truncations[f"{prefix}{key}"] = {
+                    "rows_total": len(value), "rows_returned": limit}
+        return out
+
+    if isinstance(results, list):
+        # The router wraps a single dict result in a one-row list; name its
+        # truncations plainly ("rows"), and index them only when there really
+        # are several rows.
+        prefix = "" if len(results) == 1 else None
+        kept = [walk_dict(item, prefix if prefix is not None else f"[{i}].")
+                if isinstance(item, dict) else item
+                for i, item in enumerate(results[:limit])]
+        if len(results) > limit:
+            truncations["rows"] = {"rows_total": len(results),
+                                   "rows_returned": limit}
+        return kept, truncations
+    if isinstance(results, dict):
+        return walk_dict(results, ""), truncations
+    return results, truncations
 
 # Only pure function words are stopped. Intent-bearing words (how, many,
 # much, show, list, count, top, best) are PRESERVED so that phrase
@@ -245,6 +306,13 @@ GENERIC_INTENT = frozenset().union(
 # that refuses for a reason a v1 caller has never heard of would be read as an
 # answer-shaped absence. Bump it whenever the reason vocabulary or the
 # answered/refused decision rule changes.
+# 3.11.0 adds `invalid_arguments` to the vocabulary WITHOUT a version bump.
+# It is an additive token on a path that previously produced no refusal at
+# all (a TypeError surfaced as data), so no v1 decision changes; a consumer
+# that does not know the token still sees a well-formed refusal envelope with
+# `results: null`, never an answer. The shared cross-implementation fixture
+# (tests/fixtures/refusal_gate.json) stays at v1 for the same reason — the
+# F8 precedent (below) added three reasons the same way.
 GATE_VERSION = 1
 
 # The bare tokens a refusal may carry. Kept next to GATE_VERSION so the two
@@ -252,7 +320,7 @@ GATE_VERSION = 1
 REFUSAL_REASONS = frozenset({
     "action_intent", "args_not_extractable", "no_probe_matches",
     "low_coverage", "dropped_filter", "out_of_range", "no_results",
-    "model_abstained",
+    "model_abstained", "invalid_arguments",
     # F8: these three have been returned by Router._gate_decide and written
     # to ask_audit.jsonl since the calibrated gate shipped, but were missing
     # from the declared vocabulary — a consumer validating a refusal against
@@ -888,6 +956,8 @@ class Router:
         self.refuse_disjunction = bool(
             refuse_disjunction if refuse_disjunction is not None else
             cfg.get("refuse_disjunction", True))
+        # Row cap applied to every answer (see _cap_result_rows).
+        self.max_rows = _max_rows(cfg)
         # E7: the last gate decision path (see _gate) — published to stderr
         # under NEURALOSD_GATE_TRACE=1, kept here for tests and debugging.
         self.last_gate_trace = None
@@ -1320,11 +1390,19 @@ class Router:
         """Build, audit and raise a refusal envelope with its score vector."""
         scores = [{"probe": m.name, "score": round(s, 3)}
                   for m, s in (retrieved or [])[:3]]
+        prose = {
+            "invalid_arguments": "the model named arguments the probe's "
+                                 "declaration does not allow",
+            # A validation failure is a defect in the CALL, not a weak match;
+            # the generic "cannot answer this confidently" prose would send
+            # the reader to the wrong place.
+            "out_of_range": "an argument was outside its declared range",
+        }.get(reason, "the menu cannot answer this confidently, and "
+                      "guessing is worse")
         env = {"ask_id": ask_id, "ts": ts, "question": question,
                "normalized": normalized, "probe": None,
                "menu_version": self.menu_version, "mode": "refused",
-               "error": f"refused ({reason}): the menu cannot answer this "
-                        f"confidently, and guessing is worse",
+               "error": f"refused ({reason}): {prose}",
                "results": None, "refusal_reason": reason,
                "scores": scores}
         if extra:
@@ -1593,6 +1671,7 @@ class Router:
         if (self.pii_mask if _pii is None else _pii):
             results = mask_pii(results)
         results = jsonable(results)
+        results, truncated = _cap_result_rows(results, self.max_rows)
         empty = results in (None, [], {})
         env = {"ask_id": ask_id, "ts": time.time(), "question": question,
                "normalized": normalized, "probe": meta.name,
@@ -1600,6 +1679,8 @@ class Router:
                "confidence": None,
                "latency_ms": int((time.time() - t0) * 1000),
                "results": None if empty else results}
+        if truncated:
+            env["truncated"] = truncated
         if empty:
             env["error"] = "no results produced for this question"
             env["refusal_reason"] = "no_results"
@@ -1937,7 +2018,12 @@ class Router:
             candidates = ([m for m, _s in retrieved] if retrieved
                           else list(self.metas))
             mode = "model"
-            results = self.model_fallback(normalized, candidates)
+            try:
+                results = self.model_fallback(normalized, candidates)
+            except InvalidArgumentsError as exc:
+                self._refuse(ask_id, time.time(), question, normalized,
+                             "invalid_arguments", retrieved,
+                             extra={"invalid_arguments": exc.details})
             # The model may pick a different probe than rank-1, so trust the
             # tool tag the bridge attaches rather than the top-ranked name.
             used_probe = (_tool_of(results)
@@ -1970,6 +2056,9 @@ class Router:
         # Mask first (it needs the original key types), then make the payload
         # encodable: Decimal/date/bytes in a result must not 500 the service.
         results = jsonable(results)
+        # Then cap: every probe promises small results, and an answer that
+        # ignores that promise must not ship a megabyte to every surface.
+        results, truncated = _cap_result_rows(results, self.max_rows)
         empty = results in (None, [], {}) or (isinstance(results, list)
                                               and len(results) == 0)
         discarded = self._discarded(used_probe, exec_kwargs, normalized, results)
@@ -1979,6 +2068,8 @@ class Router:
                "confidence": conf,
                "latency_ms": int((time.time() - t0) * 1000),
                "results": None if empty else results}
+        if truncated:
+            env["truncated"] = truncated
         if discarded:
             env["discarded"] = discarded
         if empty:

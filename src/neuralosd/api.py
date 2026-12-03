@@ -30,8 +30,10 @@ from . import __version__
 from .actuate import _plan_state, _read_journal, actuate
 from .hitl import ConfirmRequired, ConfirmStore
 from .openapi_api import ROUTES, build_spec
-from .router import (GATE_VERSION, NoResults, REFUSAL_REASONS, audit_fields,
-                     audit_source, jsonable, mask_pii)
+from .probe import validate_args
+from .router import (GATE_VERSION, NoResults, REFUSAL_REASONS,
+                     _cap_result_rows, audit_fields, audit_source, jsonable,
+                     mask_pii)
 
 MAX_BODY = 1 << 20          # 1 MiB
 MAX_OUTPUT = 8 << 20        # 8 MiB
@@ -100,45 +102,15 @@ def _num(value, default, lo, hi):
 
 
 def _validate_args(meta, args):
-    errors = []
-    declared = meta.args or {}
-    for name in args:
-        if name not in declared:
-            errors.append(f"unknown argument {name!r}")
-    for name, spec in declared.items():
-        required = spec.get("required", True)
-        if name not in args:
-            if required:
-                errors.append(f"missing required argument {name!r}")
-            continue
-        value = args[name]
-        kind = spec.get("type")
-        if kind in ("integer", "int"):
-            if isinstance(value, bool) or not isinstance(value, int):
-                errors.append(f"{name!r} must be an integer")
-                continue
-            if "min" in spec and value < spec["min"]:
-                errors.append(f"{name!r} below minimum {spec['min']}")
-            if "max" in spec and value > spec["max"]:
-                errors.append(f"{name!r} above maximum {spec['max']}")
-        elif kind in ("number", "float"):
-            if isinstance(value, bool) or not isinstance(value, (int, float)):
-                errors.append(f"{name!r} must be a number")
-                continue
-        elif kind in ("enum", "string"):
-            values = spec.get("values") or spec.get("enum")
-            if values is not None and value not in values:
-                errors.append(f"{name!r} must be one of {sorted(map(str, values))}")
-            elif kind == "string" and not isinstance(value, str):
-                errors.append(f"{name!r} must be a string")
-        pattern = spec.get("pattern")
-        if pattern and isinstance(value, str):
-            try:
-                if not re.fullmatch(pattern, value):
-                    errors.append(f"{name!r} does not match the pattern")
-            except re.error:
-                pass
-    return errors
+    """Strict form of probe.validate_args — the by-name run path.
+
+    A programmatic caller naming an argument explicitly gets exactly what the
+    menu declares: enum membership, pattern and range are all enforced, with
+    no lenient coercion. The model path uses the lenient form, because the
+    selector copies spans from the question and a valid period the enum does
+    not list ("nov 2026") must still run.
+    """
+    return validate_args(meta, args, lenient=False)
 
 
 class _Server(ThreadingHTTPServer):
@@ -839,17 +811,23 @@ class Handler(BaseHTTPRequestHandler):
         else:
             results = None
         results = jsonable(mask_pii(results))
+        results, truncated = _cap_result_rows(
+            results, getattr(s.inst.router, "max_rows", 200) or 200)
         env = {"ask_id": uuid.uuid4().hex[:12], "ts": time.time(),
                "question": name, "normalized": name, "probe": name,
                "menu_version": s.inst.router.menu_version,
                "mode": "probe", "confidence": None,
                "latency_ms": int(duration), "results": results}
+        if truncated:
+            env["truncated"] = truncated
         s.inst.router._audit(env)
         out = {"ok": True, "request_id": rid, "instance": s.name,
                "probe": name, "mode": "probe", "refusal_reason": None,
                "results": results, "gate_version": GATE_VERSION,
                "menu_version": env["menu_version"],
                "duration_ms": round(duration, 1)}
+        if truncated:
+            out["truncated"] = truncated
         if include:
             out["envelope"] = env
         self._store(s, out, env)

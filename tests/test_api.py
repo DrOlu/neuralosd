@@ -18,6 +18,7 @@ from neuralosd.api import ApiState, serve_api
 from neuralosd.actuate import actuate
 from neuralosd._cmd._common import load_instance
 from neuralosd.openapi_api import ROUTES, build_spec, route_paths
+from neuralosd.router import GATE_VERSION
 
 PROBES = '''\
 import time
@@ -256,7 +257,7 @@ def test_ask_answers_a_golden_question(tmp_path):
     assert body["ok"] is True
     assert body["probe"] == "count_rows"
     assert body["results"][0]["count"] == 3
-    assert body["gate_version"] == 1
+    assert body["gate_version"] == GATE_VERSION
     assert body["menu_version"]
 
 

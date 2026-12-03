@@ -465,3 +465,50 @@ def test_engine_pool_clears_the_conversation_before_each_ask(fake_needle):
     fallback("two", [meta])
     assert pool.builds == 1                         # one view, reused
     assert pool._views["t"].log == ["reset", "one", "reset", "two"]
+
+
+# ── engine cache: spec-sensitive keys, bounded size ────────────────────────
+
+def test_cache_key_tracks_argument_specs_not_just_names(fake_needle):
+    """A menu edit that widens an enum must build a new engine: the engine
+    holds the tool SCHEMAS, so a names-only key served the old schema for the
+    life of the process."""
+    from neuralosd._cmd import model_bridge
+    from neuralosd._cmd.model_bridge import model_ask
+
+    def by_period(period="november"):
+        return {"period": period}
+
+    def meta(values):
+        return probe_dec(
+            description="by period", triggers=["by period"],
+            args={"period": {"type": "enum", "values": values}},
+            name="by_period")(by_period)._probe
+
+    model_bridge.clear_cache()
+    model_ask("q", [meta(["november"])])
+    model_ask("q", [meta(["november", "october"])])
+    assert len(model_bridge._CACHE) == 2
+
+
+def test_the_engine_cache_is_bounded_and_evicts_lru(fake_needle, monkeypatch):
+    """Each cached entry pins a 121M engine; a long-lived server must not
+    accumulate one per menu version."""
+    from neuralosd._cmd import model_bridge
+    from neuralosd._cmd.model_bridge import model_ask
+
+    monkeypatch.setenv("NEURALOSD_MODEL_CACHE_MAX", "2")
+    model_bridge.clear_cache()
+
+    def meta(name):
+        def fn():
+            return {"ok": name}
+        return probe_dec(description=name, triggers=[name],
+                         name=name)(fn)._probe
+
+    engines = []
+    for name in ("alpha", "beta", "gamma"):
+        model_ask("q", [meta(name)])
+        engines.append(next(reversed(model_bridge._CACHE.values()))["engine"])
+    assert len(model_bridge._CACHE) == 2
+    assert engines[0] not in [e["engine"] for e in model_bridge._CACHE.values()]

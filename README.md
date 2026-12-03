@@ -210,6 +210,20 @@ env = inst.ask("top customers")
 print(env["results"])
 ```
 
+The declaration is enforced, not advisory. Since 3.11.0 the runtime:
+
+- **caps every answer** (200 rows by default, `NEURALOSD_MAX_ROWS`) and says
+  so in the envelope (`truncated`), so a probe that ignores its own "small
+  results" promise cannot flood a client or the on-device model;
+- **validates model-generated arguments** before a probe runs — an unknown
+  keyword or a missing required argument is a typed `invalid_arguments`
+  refusal with the detail, never a `TypeError` dressed up as data;
+- **warns at load when a menu entry and its callable disagree** about
+  arguments (`MenuDriftWarning`), instead of failing later on a question;
+- **bounds the model engine cache** (4 engines, LRU) and keys it on the full
+  argument specs, so a menu edit builds a fresh engine and a long-lived
+  server does not accumulate one engine per menu version.
+
 ## Chains (multi-step answers)
 
 ```python

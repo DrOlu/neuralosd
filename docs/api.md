@@ -161,6 +161,8 @@ curl -s -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
 ```
 
 - Unknown probe → `404`; invalid/missing/extra args → `400`.
+- Long row lists are capped (200 by default, `NEURALOSD_MAX_ROWS`); a capped
+  response carries `truncated` with `rows_total` and `rows_returned`.
 - A `confirm=True` probe returns `409` from `/run`; ask it through `/ask`,
   which returns `409` with a `confirm_token` for `/confirm/{token}`.
 - The probe executes through the same data layer; PII masking and

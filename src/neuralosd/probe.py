@@ -1,4 +1,6 @@
 """The @probe decorator — the "route decorator" of intelligence."""
+import inspect
+import re
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
 
@@ -99,3 +101,146 @@ def probe(description: str, triggers: List[str],
         )
         return fn
     return deco
+
+
+class InvalidArgumentsError(Exception):
+    """A call named arguments its probe's declaration does not allow.
+
+    Raised by the model bridge when the on-device selector emits a call that
+    would fail inside the probe (an unknown keyword, a missing required
+    argument, a value outside its enum/pattern/range). The router turns this
+    into a `refusal_reason: invalid_arguments` envelope with the per-probe
+    detail, instead of letting a TypeError surface as if it were data.
+    """
+
+    def __init__(self, details):
+        # details: [{"probe": name, "arguments": {...}, "errors": [...]}]
+        self.details = list(details)
+        probe_name = self.details[0].get("probe", "?") if self.details else "?"
+        errors = "; ".join(e for d in self.details for e in d.get("errors", []))
+        super().__init__(f"invalid arguments for {probe_name}: {errors}")
+
+
+def _pattern_ok(pattern: str, value: str) -> bool:
+    """Does a string value satisfy the declared pattern (whole value)?
+
+    A hand-written pattern that does not compile must not make every call
+    invalid — the declaration is the bug, not the call, and refusing there
+    would hide the probe entirely.
+    """
+    try:
+        return re.fullmatch(pattern, value) is not None
+    except re.error:
+        return True
+
+
+def _signature_defaults(meta) -> Dict[str, bool]:
+    """argname -> whether the CALLABLE supplies a default for it.
+
+    The declaration says an argument is required, but the function may still
+    default it (probe(args={...}) without `required: False` is common). A call
+    that omits such an argument is not a defect: the probe answers with its
+    own default, which is what the deterministic path does too.
+    """
+    fn = getattr(meta, "function", None)
+    if fn is None:
+        return {}
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return {}
+    return {n: p.default is not p.empty for n, p in sig.parameters.items()}
+
+
+def validate_args(meta, args, lenient: bool = False) -> List[str]:
+    """Check a call's arguments against the probe's declaration.
+
+    Returns a list of human-readable errors; an empty list means valid.
+
+    Strict mode (the by-name HTTP/MCP run path) rejects any value that is not
+    exactly what the menu declares. Lenient mode (model-generated calls) is
+    deliberately more forgiving in two ways, because the menu's enum is
+    routing vocabulary and is often NARROWER than the data layer's grammar:
+
+    * an enum miss is accepted when the value still matches the declared
+      pattern ("nov 2026" is a valid period even if the enum lists only
+      "november");
+    * an integer written as a JSON string ("5") is coerced.
+
+    Everything a probe could crash on — an unknown keyword, a missing
+    required argument, a non-numeric integer, an out-of-range number — is an
+    error in both modes. No validation ever CLAMPS a value: silently turning
+    user 999 into user 10 answers a different question (see ArgOutOfRange).
+    """
+    if not isinstance(args, dict):
+        return ["arguments must be a JSON object"]
+    declared = getattr(meta, "args", None) or {}
+    defaults = _signature_defaults(meta)
+    errors: List[str] = []
+    for name in args:
+        if name not in declared:
+            accepted = ", ".join(sorted(declared)) or "none"
+            errors.append(
+                f"unknown argument {name!r} (accepted: {accepted})")
+    for name, spec in declared.items():
+        if not isinstance(spec, dict):
+            continue
+        required = spec.get("required", True) and not defaults.get(name, False)
+        if name not in args:
+            if required:
+                errors.append(f"missing required argument {name!r}")
+            continue
+        value = args[name]
+        if isinstance(value, str):
+            value = value.strip()
+        kind = spec.get("type")
+        values = spec.get("values")
+        if values is None:
+            values = spec.get("enum")
+        pattern = spec.get("pattern")
+        if kind in ("integer", "int"):
+            if lenient and isinstance(value, str) \
+                    and re.fullmatch(r"[+-]?\d+", value):
+                value = int(value)
+            if isinstance(value, bool) or not isinstance(value, int):
+                errors.append(f"{name!r} must be an integer")
+                continue
+            lo = spec.get("min", spec.get("minimum"))
+            hi = spec.get("max", spec.get("maximum"))
+            if lo is not None and value < lo:
+                errors.append(f"{name!r} below minimum {lo}")
+            elif hi is not None and value > hi:
+                errors.append(f"{name!r} above maximum {hi}")
+        elif kind in ("number", "float"):
+            if lenient and isinstance(value, str):
+                try:
+                    value = float(value)
+                except ValueError:
+                    pass
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                errors.append(f"{name!r} must be a number")
+                continue
+        elif values is not None:
+            hit = value in values
+            if not hit and lenient:
+                hit = str(value) in {str(v) for v in values}
+            if not hit and lenient and pattern and isinstance(value, str):
+                # The enum is the gate's vocabulary; the pattern is what the
+                # data layer actually parses. A value the pattern accepts is
+                # answerable even when the enum does not list it.
+                hit = _pattern_ok(pattern, value)
+            if not hit:
+                shown = ", ".join(sorted(map(str, values))[:12])
+                more = "" if len(values) <= 12 else f", ... ({len(values)} total)"
+                errors.append(f"{name!r} must be one of [{shown}{more}]")
+                continue        # the enum message is the useful one
+        elif kind == "enum":
+            errors.append(f"{name!r} must be one of the declared values")
+            continue
+        elif kind == "string" and not isinstance(value, str):
+            errors.append(f"{name!r} must be a string")
+            continue
+        if pattern and isinstance(value, str) and values is None \
+                and not _pattern_ok(pattern, value):
+            errors.append(f"{name!r} does not match the pattern")
+    return errors

@@ -12,10 +12,28 @@ as the old engine invoked it.
 from __future__ import annotations
 
 import importlib.util
+import inspect
 import json
 import os
 import sys
+import warnings
 from typing import Any, Callable, Dict, List, Optional
+
+# Warnings already emitted in this process: an instance loads on every ask in
+# some surfaces, and a drift warning repeated per request is noise, not signal.
+_WARNED_DRIFT = set()
+
+
+class MenuDriftWarning(RuntimeWarning):
+    """A menu entry's declared arguments and its callable disagree.
+
+    The menu is the contract (triggers, arg names, cages) and the callable is
+    the implementation. When they diverge — the slot instance had an argument
+    added to `instance.py` and not to `needle_menu.json` — the router extracts
+    an argument the function does not accept (or the function requires one the
+    menu never asks for). That was silent; this warning makes it visible at
+    load time, before a question fails.
+    """
 
 MENU_FILE = "needle_menu.json"
 DERIVED_FILE = "derived.json"
@@ -115,6 +133,52 @@ def args_from_entry(entry: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
     return args
 
 
+def signature_drift(fn: Callable, args: Dict[str, Dict[str, Any]],
+                    accepts_kwargs: bool = False) -> List[str]:
+    """Differences between a menu entry's args and the callable's signature.
+
+    Pure and side-effect free; `menu_backed_probes` turns the result into a
+    MenuDriftWarning. Returns human-readable messages, empty when aligned.
+    """
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return []
+    params = sig.parameters
+    takes_kwargs = accepts_kwargs or any(
+        p.kind is p.VAR_KEYWORD for p in params.values())
+    out: List[str] = []
+    if not takes_kwargs:
+        for aname in args:
+            if aname not in params:
+                out.append(f"the menu declares argument {aname!r} but "
+                           f"{getattr(fn, '__name__', 'the probe')} does not "
+                           f"accept it")
+    for pname, param in params.items():
+        if param.kind in (param.VAR_POSITIONAL, param.VAR_KEYWORD):
+            continue
+        if pname in args:
+            continue
+        if param.default is param.empty:
+            out.append(f"{getattr(fn, '__name__', 'the probe')} requires "
+                       f"{pname!r} but the menu does not declare it")
+    return out
+
+
+def warnings_for(instance_dir: str, name: str, fn: Callable,
+                 args: Dict[str, Dict[str, Any]]) -> List[str]:
+    """Drift messages for one probe, each warned at most once per process."""
+    fresh = []
+    for message in signature_drift(fn, args):
+        key = (os.path.realpath(instance_dir), name, message)
+        if key in _WARNED_DRIFT:
+            continue
+        _WARNED_DRIFT.add(key)
+        fresh.append(message)
+        warnings.warn(f"{name}: {message}", MenuDriftWarning, stacklevel=3)
+    return fresh
+
+
 def probes_from_menu(instance_dir: str,
                      module_names: Optional[List[str]] = None,
                      errors: Optional[Dict[str, str]] = None) -> List[Callable]:
@@ -169,6 +233,7 @@ def menu_backed_probes(instance_dir: str, mods: List,
         if fn is None:
             continue
         args = args_from_entry(entry)
+        warnings_for(instance_dir, name, fn, args)
         triggers = [str(t) for t in (entry.get("triggers") or [])]
 
         def make(orig=fn):

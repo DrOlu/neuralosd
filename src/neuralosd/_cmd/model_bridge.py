@@ -22,15 +22,34 @@ Notes learned from the live engine (needle 3.10):
 * ``ThreadingHTTPServer`` can serve concurrent asks, and the engine is not
   thread-safe, so runs are serialised with a lock.
 """
+import collections
 import inspect
 import json
+import os
 import threading
 from typing import Any, Dict, List, Optional
 
+from ..probe import InvalidArgumentsError, validate_args
+
 __all__ = ["model_ask", "clear_cache"]
 
-# cache key -> {"engine": Needle, "called": [names]}
-_CACHE: Dict[Any, Dict[str, Any]] = {}
+# The probe's docstring promises "results must be small (row cap)"; the model
+# context is the place where that promise matters most — a 50k-row list sent
+# back as tool output does not fit the 121M selector's window and silently
+# truncates in the engine. Cap it here, visibly, with a smaller default than
+# the answer cap: the model only needs enough rows to know what it got.
+MODEL_MAX_ROWS = 50
+
+# cache key -> {"engine": Needle, "called": [names], "invalid": [...],
+#               "order": [names]}
+#
+# Bounded: each entry pins a loaded 121M engine, and a long-lived `serve
+# --model` that sees menu edits would otherwise accumulate one engine per
+# menu version for the life of the process. Four is enough for the normal
+# case (one instance, a menu edit or two) and small enough to bound memory.
+_CACHE: "collections.OrderedDict[Any, Dict[str, Any]]" = \
+    collections.OrderedDict()
+MODEL_CACHE_MAX = 4
 
 # The needle engine is NOT thread-safe — not merely its inference: building
 # two engines on two threads segfaults the process (reproduced live: six
@@ -54,8 +73,40 @@ def clear_cache():
                 pass
 
 
+def _model_max_rows() -> int:
+    """Rows a tool result may show the model (NEURALOSD_MODEL_MAX_ROWS)."""
+    try:
+        limit = int(os.environ.get("NEURALOSD_MODEL_MAX_ROWS", "")
+                    or MODEL_MAX_ROWS)
+    except (TypeError, ValueError):
+        limit = MODEL_MAX_ROWS
+    return max(1, limit)
+
+
+def cap_model_rows(value, limit: int):
+    """Truncate long lists anywhere in a tool result, with a visible marker.
+
+    Recursive because a probe result is usually a digest dict with a rows list
+    inside it. The marker is a dict at the END of the list, not a wrapper, so
+    the model still sees a plain array it can count — and it says what was
+    dropped, so a capped answer cannot be mistaken for a complete one.
+    """
+    if isinstance(value, list):
+        kept = [cap_model_rows(item, limit) for item in value[:limit]]
+        if len(value) > limit:
+            kept.append({"_truncated": True,
+                         "rows_total": len(value),
+                         "rows_returned": limit,
+                         "note": "tool result capped; ask for a narrower "
+                                 "slice (a filter or period) for the rest"})
+        return kept
+    if isinstance(value, dict):
+        return {k: cap_model_rows(v, limit) for k, v in value.items()}
+    return value
+
+
 def _as_json(value) -> str:
-    return json.dumps(value, default=str)
+    return json.dumps(cap_model_rows(value, _model_max_rows()), default=str)
 
 
 def _parse(raw):
@@ -68,20 +119,78 @@ def _parse(raw):
 
 
 def _key(metas) -> tuple:
-    """Identify a tool-set so an engine can be reused across questions."""
+    """Identify a tool-set so an engine can be reused across questions.
+
+    The argument SPECS are part of the key, not just their names: the engine
+    is built with the tool schemas, so a menu edit that widens an enum or
+    changes a pattern must build a new engine. Keying on names alone kept
+    serving the old schema for the life of the process.
+    """
     return tuple((m.name,
                   tuple(m.triggers or ()),
-                  tuple(sorted((m.args or {}).keys())))
+                  tuple(sorted(
+                      (a, json.dumps(s, sort_keys=True, default=str))
+                      for a, s in (m.args or {}).items())))
                  for m in metas)
 
 
-def _wrap_probe(meta, called: List[str]):
-    """Expose one probe as a callable tool, recording that the model used it."""
+def _cache_max() -> int:
+    try:
+        return max(1, int(os.environ.get("NEURALOSD_MODEL_CACHE_MAX", "")
+                          or MODEL_CACHE_MAX))
+    except (TypeError, ValueError):
+        return MODEL_CACHE_MAX
+
+
+def _evict(limit: int) -> None:
+    """Close and drop least-recently-used engines until the cache fits.
+
+    Caller must hold ``_MODEL_LOCK``. Closing an evicted engine is safe here
+    because every run is serialised by the same lock.
+    """
+    while len(_CACHE) > limit:
+        _key_, entry = _CACHE.popitem(last=False)
+        try:
+            entry["engine"].close()
+        except Exception:  # noqa: BLE001 — eviction must not fail a request
+            pass
+
+
+def _wrap_probe(meta, called: List[str],
+                invalid: Optional[List[Dict[str, Any]]] = None,
+                order: Optional[List[str]] = None):
+    """Expose one probe as a callable tool, recording that the model used it.
+
+    Arguments are validated against the probe's declaration BEFORE the probe
+    runs. A model-generated call used to reach the function unchecked, so an
+    unknown keyword surfaced as ``TypeError: unexpected keyword`` — prose, not
+    a structured refusal — and a missing required argument could reach a data
+    layer that defaults it into a DIFFERENT question. An invalid call is
+    recorded and reported back to the model as data so it may retry; if the
+    run ends with no successful call, model_ask raises InvalidArgumentsError
+    and the router refuses with a typed reason.
+
+    `order` records every attempt (valid or not) in call order, so result
+    attribution survives an invalid call that never ran a probe.
+    """
     fn = getattr(meta, "function", None)
     if fn is None:
         return None
+    if invalid is None:
+        invalid = []
+    if order is None:
+        order = []
 
     def call(**kwargs):
+        order.append(meta.name)
+        errors = validate_args(meta, kwargs, lenient=True)
+        if errors:
+            invalid.append({"probe": meta.name,
+                            "arguments": kwargs,
+                            "errors": errors})
+            return _as_json({"error":
+                             "invalid_arguments: " + "; ".join(errors),
+                             "_invalid": True, "_tool": meta.name})
         called.append(meta.name)
         try:
             out = fn(**kwargs)
@@ -109,12 +218,15 @@ def _get_engine(metas):
     key = _key(metas)
     hit = _CACHE.get(key)
     if hit:
+        _CACHE.move_to_end(key)      # LRU: a hit is a recent use
         return hit
 
     called: List[str] = []
+    invalid: List[Dict[str, Any]] = []
+    order: List[str] = []
     tools = []
     for m in metas:
-        c = _wrap_probe(m, called)
+        c = _wrap_probe(m, called, invalid, order)
         if c is None:
             continue
         tools.append(needle.tool(
@@ -122,8 +234,10 @@ def _get_engine(metas):
     if not tools:
         return None
 
-    entry = {"engine": needle.Needle(tools=tools), "called": called}
+    entry = {"engine": needle.Needle(tools=tools), "called": called,
+             "invalid": invalid, "order": order}
     _CACHE[key] = entry
+    _evict(_cache_max())
     return entry
 
 
@@ -146,15 +260,24 @@ def model_ask(question: str, metas, max_steps: int = 8,
             return None
         engine, called = entry["engine"], entry["called"]
         called.clear()
+        entry["invalid"].clear()
+        entry["order"].clear()
         engine.reset()     # independent questions: drop earlier turns
         out = engine.run(question, max_steps=max_steps,
                          max_new_tokens=max_new_tokens)
         calls = list(called)
+        order = list(entry["order"])
+        bad = list(entry["invalid"])
 
     if not isinstance(out, dict):
         return None
     if out.get("error"):
         raise RuntimeError(f"on-device model error: {out['error']}")
+    if bad and not calls:
+        # Every executed call was invalid. The model does not get to retry
+        # forever inside one run, and a refusal with the argument detail is
+        # more useful than the TypeError the function would have raised.
+        raise InvalidArgumentsError(bad)
     if not out.get("success"):
         return None
 
@@ -163,8 +286,13 @@ def model_ask(question: str, metas, max_steps: int = 8,
         parsed = _parse(raw)
         if not isinstance(parsed, dict):
             parsed = {"result": parsed}
+        if parsed.get("_invalid"):
+            # The model's failed attempt was fed back to it as data so it
+            # could retry; it is not part of the ANSWER. A refusal carries
+            # the detail instead (see the raise above).
+            continue
         # `function_calls` is empty, so attribute by call order when we can.
-        tool = calls[i] if i < len(calls) else (calls[-1] if calls else None)
+        tool = order[i] if i < len(order) else (order[-1] if order else None)
         if tool and "_tool" not in parsed:
             parsed = {**parsed, "_tool": tool}
         results.append(parsed)

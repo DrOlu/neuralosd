@@ -798,8 +798,36 @@ Every refusal carries its **score vector** (top-3 probes + scores) and a
 
 `refusal_reason` ∈ `no_probe_matches`, `below_floor`, `ambiguous`,
 `low_coverage`, `comparative`, `dropped_filter`, `args_not_extractable`,
-`out_of_range`, `model_abstained`. Refusals are audited with their score
-vectors, and `neuralosd gaps` mines them — a refusal is a menu gap you can fix.
+`out_of_range`, `model_abstained`, `invalid_arguments`. Refusals are audited
+with their score vectors, and `neuralosd gaps` mines them — a refusal is a
+menu gap you can fix.
+
+`invalid_arguments` (3.11.0) is the model fallback's refusal: the on-device
+selector named arguments its probe's declaration does not allow (an unknown
+keyword, a missing required argument, a value outside its enum/pattern/range).
+The envelope carries the detail under `invalid_arguments` — the probe, the
+arguments it tried and the errors — instead of a `TypeError` string. The
+check is LENIENT where the menu is narrower than the data layer: a value that
+misses the enum but matches the declared `pattern` still runs (`nov 2026` for
+a `november`-only enum), and a numeric string is coerced. It never clamps a
+number: out-of-range is refused, never silently corrected.
+
+**Every answer is row-capped.** A probe's docstring promises small results;
+since 3.11.0 the runtime enforces it. A top-level list (or a list under a
+`rows` / `items` / `records` / `results` key) longer than the cap is
+truncated, and the envelope says so:
+
+```json
+{"truncated": {"rows": {"rows_total": 5000, "rows_returned": 200}}}
+```
+
+The default cap is 200 rows (`NEURALOSD_MAX_ROWS`, or `max_rows` in
+`router.json`). The cap applies after PII masking, to the cached answer too,
+and on every surface — CLI, HTTP, MCP, mesh. A structured list under any
+other key (a month series, a schedule) is left whole: shortening a digest
+would answer a different question. The on-device model's tool output is
+capped separately and more tightly (50 rows, `NEURALOSD_MODEL_MAX_ROWS`),
+with a visible `_truncated` marker row.
 
 **Fitting the thresholds:** write a trap bank, then fit:
 

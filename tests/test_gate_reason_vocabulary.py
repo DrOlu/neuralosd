@@ -88,4 +88,7 @@ def test_each_gate_reason_refuses_with_a_declared_token(
 
 
 def test_gate_vocabulary_constant_still_has_one_version():
+    # 3.11.0 added `invalid_arguments` additively: the path it covers used to
+    # produce no refusal at all, so no v1 decision changes and the shared
+    # cross-implementation fixture stays v1.
     assert GATE_VERSION == 1

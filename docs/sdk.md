@@ -79,6 +79,7 @@ message:
 | `low_coverage` | too little of the question is known | add the missing noun to the menu |
 | `action_intent` | an action, not a question | this is the wrong product |
 | `out_of_range` | an argument was outside the probe's bounds | widen the range |
+| `invalid_arguments` | the model named arguments the probe does not accept | fix the declaration, or rephrase |
 | `no_results` | the probe ran and returned nothing | widen the window |
 
 A 422 always carries the full envelope (`probe`, `scores`, `discarded`), so a

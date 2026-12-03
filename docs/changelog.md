@@ -1,5 +1,48 @@
 # Changelog
 
+## 3.11.0 — the declaration is enforced: argument validation, row caps, drift
+
+- **Model-generated arguments are validated before a probe runs.** The
+  on-device fallback used to pass the engine's arguments straight into the
+  probe: an unknown keyword surfaced as `TypeError: unexpected keyword` (prose,
+  not a refusal) and a missing required argument could reach a data layer that
+  defaulted it into a different question. `probe.validate_args` now checks
+  every call against the probe's declaration. A failure is reported back to
+  the model as data so it may retry; a run that produced no valid call raises
+  `InvalidArgumentsError` and the router refuses with the new bare token
+  `invalid_arguments`, carrying the probe, the attempted arguments and the
+  errors. The check is lenient where the menu is narrower than the data layer
+  — a value that misses the enum but matches the declared `pattern` still runs
+  (`nov 2026` against a `november`-only enum), a numeric string is coerced —
+  and it never clamps a number. The by-name `/run` path keeps the strict form.
+  `GATE_VERSION` stays 1: the token is additive on a path that produced no
+  refusal before, so no v1 decision changes.
+- **Every answer is row-capped.** The `@probe` docstring has always promised
+  "results must be small (row cap)" and nothing enforced it — a probe that
+  returned 50k rows shipped all of them in the envelope, over HTTP, into MCP
+  and into the 121M model's context. Answers are now capped at 200 rows
+  (`NEURALOSD_MAX_ROWS`, or `max_rows` in `router.json`), after PII masking
+  and before caching, on every surface. A capped answer carries
+  `truncated: {rows: {rows_total, rows_returned}}`; a structured list under
+  any other key (a month series) is left whole. The model's tool output is
+  capped separately at 50 rows (`NEURALOSD_MODEL_MAX_ROWS`) with a visible
+  `_truncated` marker row.
+- **Menu/callable drift is warned at load.** A menu entry and its callable
+  that disagree about arguments — the argument added to `instance.py` and not
+  to `needle_menu.json` — used to be silent until a question failed.
+  `menu_backed_probes` now emits `MenuDriftWarning` once per probe per
+  process, in both directions (declared-but-not-accepted, required-but-not-
+  declared). A callable default satisfies a menu-declared required argument.
+- **The model engine cache is bounded and spec-keyed.** Each cached entry
+  pins a loaded 121M engine; a long-lived `serve --model` accumulated one per
+  menu version. The cache is now LRU-bounded at 4 engines
+  (`NEURALOSD_MODEL_CACHE_MAX`) and keyed on the full argument specs, not just
+  their names, so a menu edit builds a fresh engine instead of serving the old
+  tool schema.
+- Tests: `tests/test_arg_validation.py`, `tests/test_row_cap.py`,
+  `tests/test_menu_signature_drift.py`, plus cache tests in
+  `tests/test_model_fallback.py` (1740 passed, 3 skipped).
+
 ## 3.10.0 — the model fallback asks each question from an empty conversation
 
 - **The on-device model no longer carries earlier questions into later
