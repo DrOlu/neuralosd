@@ -1,5 +1,14 @@
 # Changelog
 
+## 3.11.1 — post-release cleanup
+
+- **`_refuse` loses an unreachable prose entry.** 3.11.0 added a dict of
+  per-reason refusal messages; the `out_of_range` entry could never be read
+  because that reason builds its own envelope inline (the ArgOutOfRange
+  branch). Removed, so the dict says only what is true.
+- No behavioural change. 3.11.0's refusal vocabulary, row caps, drift
+  warnings and bounded engine cache are unchanged.
+
 ## 3.11.0 — the declaration is enforced: argument validation, row caps, drift
 
 - **Model-generated arguments are validated before a probe runs.** The
