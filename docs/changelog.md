@@ -1,5 +1,40 @@
 # Changelog
 
+## 3.11.6 — a build is evaluated at birth
+
+- **`neuralosd eval DIR` — a build evaluation for ANY instance.** Three
+  batteries, each honest about what it proves:
+  - **self-routing** via the gate's `dry_run` — every probe must win its own
+    first trigger. No probe executes, no cache is touched and no audit row
+    is written, so it works on a fresh scaffold and on an instance whose
+    data source is unreachable (verified against the slot ERP instance while
+    its login was broken);
+  - **traps** — the instance's bank plus the in-memory misuse traps
+    (`trigger + probe name`), deduped and never written; a confident answer
+    is a build failure, a defer-to-model or a different refusal reason is a
+    warning;
+  - **cold runs** (`--execute`) — one direct call per routable read-only
+    probe under `--budget` (default 60s), reporting rows, bytes, latency,
+    empty/error and drift against `shapes.json`; `confirm=True` probes are
+    skipped.
+- **Baselines.** `--save` writes `build_eval.json`; `--compare` re-tests the
+  baseline's OLD questions as well as the current ones, so an edited trigger
+  that breaks a previously working phrasing is caught. Exit 1 on a probe
+  that stops routing, an execution error, a shape drift, an answered trap,
+  or a comparison regression.
+- **It grades the instance's own claims.** Golden-bank positives are replayed
+  (`expect_probe`) alongside the triggers, which is how the slot instance's
+  13 stale routings surfaced without touching its data.
+- **`--seed-golden` writes routing cases only** — a `q` + `expect_probe` is
+  honest without a receipt; a value is not, so eval never invents one.
+- **Integrated.** `init` runs the routing eval after scaffolding and prints
+  the findings (`--no-eval` opts out); `doctor` gains a `build` check; the
+  `eval` command has a full help page and CLI/docs/reference coverage.
+- Tests: `tests/test_eval.py` (33) — routing, traps, execution, budget,
+  shapes, seeding, baseline/compare, CLI exit codes, a classic
+  `needle_menu.json` instance, `init` and `doctor` integration. Full suite
+  1844 passed, 3 skipped.
+
 ## 3.11.4 — the model sees the menu; one execution per call
 
 Six optimizations, each removing a measured waste.
