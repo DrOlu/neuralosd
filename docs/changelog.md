@@ -1,5 +1,33 @@
 # Changelog
 
+## 3.11.7 — the build eval tells dead probes from caged ones
+
+Sweeping `neuralosd eval` across 23 real instances exposed two grading
+defects in 3.11.6, not faults in the instances.
+
+- **A caged probe is `needs-argument`, not dead.** A probe whose first
+  trigger carries no value for a required argument ("details of artist",
+  "accounts by status") was refused as `args_not_extractable` and failed the
+  build. It IS the selection — it simply needs a value, which is how caged
+  probes work. `dry_run`'s top-scored candidate now becomes route
+  `needs-argument`: routable, with a warning. The summary gains
+  `needs_argument` and `answered_as_asked`; `routable` counts both. Before
+  the fix, 21 of 23 instances looked broken; after it, 12 pass and the 11
+  failures are real routing collisions.
+- **Auto traps no longer make themselves answerable.** The synthesized trap
+  `<trigger> <probe name>` fed an identifier-like name (`go54_dns_records`)
+  into a required string argument — the "misuse" question satisfied its own
+  declaration and was answered (14 traps on one instance). The trap guard now
+  refuses to synthesize a trap when the question would satisfy a required
+  argument. Existing auto traps that are answered are reported as warnings;
+  human-declared traps still fail the build.
+- `compare_reports` treats `needs-argument` as routable, warns when a probe
+  drops from `ok` to `needs-argument`, and warns (does not fail) on an
+  answered auto trap.
+- Tests: 3 new/updated in `tests/test_eval.py` (36 total). Full suite 1847
+  passed, 3 skipped. Cold runs verified on two local instances (enron,
+  global-superstore): 49 probes executed, 0 errors.
+
 ## 3.11.6 — a build is evaluated at birth
 
 - **`neuralosd eval DIR` — a build evaluation for ANY instance.** Three
