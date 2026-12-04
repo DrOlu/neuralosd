@@ -53,6 +53,8 @@ def run(a):
     # a user ledger. --audit sends them somewhere explicit instead.
     summary = inst.golden_run(golden,
                               audit_file=getattr(a, "audit", None) or None)
-    # A confidently answered trap fails the run outright, whatever the score.
+    # A confidently answered trap fails the run outright, whatever the score;
+    # so does a probe whose frozen result shape drifted (3.11.2).
     raise SystemExit(0 if (summary["wrong"] == 0
-                           and summary["answered_traps"] == 0) else 1)
+                           and summary["answered_traps"] == 0
+                           and summary.get("shape_drift", 0) == 0) else 1)

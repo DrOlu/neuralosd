@@ -85,6 +85,14 @@ message:
 A 422 always carries the full envelope (`probe`, `scores`, `discarded`), so a
 client can explain the refusal instead of printing "error".
 
+**Typed results (3.11.2).** A probe's answer shape is OBSERVED, not declared:
+`neuralosd shapes <instance_dir> --record` freezes each probe's structure in
+`shapes.json` (types and keys, never values), and the per-instance OpenAPI
+publishes it as the `results` schema. Generate a client from
+`GET /v1/instances/<name>/openapi` to get those types. A self-test replay
+re-observes and reports drift — a removed key or changed type fails the run;
+an added key is a note.
+
 Retries: connection errors and 5xx retry with exponential backoff; 4xx never
 retried (retrying a refusal would be asking for a hallucination).
 

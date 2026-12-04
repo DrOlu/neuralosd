@@ -829,6 +829,39 @@ would answer a different question. The on-device model's tool output is
 capped separately and more tightly (50 rows, `NEURALOSD_MODEL_MAX_ROWS`),
 with a visible `_truncated` marker row.
 
+### Result shapes are observed and frozen
+
+A probe declares its INPUT (the menu's caged `parameters`). Its OUTPUT was
+left to whatever the data layer produced, and nothing noticed when a digest
+reorganised itself — `{"count": 5}` becoming `{"total": 5}` kept a plausible
+value and slipped past a value oracle (3.11.2).
+
+The fix is deliberately not a hand-written `returns=` schema: a second
+contract over the output is one a human must keep in sync with the digest,
+the same drift class as menu args vs signature. Instead the runtime
+**observes** the answer once and freezes its structure:
+
+```bash
+neuralosd shapes ./global-sales --record   # run every probe once, freeze
+neuralosd shapes ./global-sales            # diff live answers against freeze
+```
+
+`shapes.json` records types and keys — never values, never row counts — so
+nothing sensitive can land in it. A `confirm=True` probe is skipped, never
+run unconfirmed; a caged argument its own first trigger cannot supply is
+skipped and reported (pass `--question name=question` for it). Golden
+self-test runs compare every answer against the freeze when it exists, and:
+
+- a key **removed** or a type **changed** is drift — the probe broke its
+  promise, the case fails, and `golden`/`doctor` exit 1;
+- a key **added** is a note — an instance maturing, never a failure.
+
+The same fingerprint becomes the per-instance OpenAPI `results` schema
+(`GET /v1/instances/<name>/openapi`), so an embedded client can generate
+types from what the probe actually returns. The schema is loose by design:
+an observed key is never marked `required`, because a row may legitimately
+omit one.
+
 **Fitting the thresholds:** write a trap bank, then fit:
 
 ```json

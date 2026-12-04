@@ -162,9 +162,23 @@ class Instance:
                 print(f"audit rows -> {target}")
             return self._golden_run(golden, base_port=base_port)
 
+    def _shape_drift_for(self, env):
+        """(drift, notes) for one answered envelope against the freeze.
+
+        No freeze, no result, or a probe that was never recorded: no claim,
+        no check. A frozen shape is a promise the probe made to its clients;
+        a missing key or changed type breaks it, an added key is growth.
+        """
+        from .shapes import diff_shapes, fingerprint
+        expected = (self.router.shapes or {}).get(env.get("probe"))
+        if expected is None or env.get("results") is None:
+            return [], []
+        return diff_shapes(expected, fingerprint(env["results"]))
+
     def _golden_run(self, golden: Dict, base_port: Optional[int] = None):
         correct = refused_ok = answered_trap = wrong = refused_wrong = 0
         value_checked = wrong_values = 0
+        shape_drift = shape_notes = 0
         skipped = 0
         total = len(golden.get("items", []))
         for item in golden.get("items", []):
@@ -232,6 +246,20 @@ class Instance:
                                 or len(actual) <= 3 else actual[:3]
                             print(f"FAIL  WRONG VALUE  {q!r} -> {probe}: "
                                   f"oracle {o['value']} ({shape}), got {shown}")
+                # SHAPE CHECK (3.11.2): a frozen result fingerprint is a
+                # promise to clients. A value oracle catches a wrong NUMBER;
+                # this catches a digest that reorganised itself while keeping
+                # a plausible number. Drift fails the case; growth is a note.
+                drift, notes = self._shape_drift_for(env)
+                if drift:
+                    ok = False
+                    shape_drift += 1
+                    for line in drift:
+                        print(f"FAIL  SHAPE DRIFT  {q!r} -> {probe}: {line}")
+                for line in notes:
+                    shape_notes += 1
+                    print(f"NOTE  shape grew  {q!r} -> {probe}: {line}")
+
                 if ok:
                     correct += 1
                     print(f"PASS  {q!r} -> {probe}")
@@ -244,12 +272,15 @@ class Instance:
                    "answered_traps": answered_trap, "wrong": wrong,
                    "wrong_values": wrong_values,
                    "value_checked": value_checked,
+                   "shape_drift": shape_drift,
+                   "shape_notes": shape_notes,
                    "refused_when_should_answer": refused_wrong,
                    "skipped": skipped}
         graded = correct + refused_ok + wrong
+        drift_s = f", {shape_drift} shape drift" if shape_drift else ""
         print(f"golden: {correct + refused_ok}/{graded} PASS "
               f"({wrong} wrong, {answered_trap} trap(s) confidently answered, "
-              f"{skipped} skipped)")
+              f"{skipped} skipped{drift_s})")
         return summary
 
     def openapi(self, title=None):

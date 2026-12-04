@@ -1,5 +1,39 @@
 # Changelog
 
+## 3.11.2 — a probe's result shape is observed, frozen and published
+
+- **A probe can now declare its result shape — by observation, not by
+  hand.** The framework declared a probe's INPUT (caged menu `parameters`)
+  and returned whatever the data layer produced; nothing noticed when a
+  digest reorganised itself. `{"count": 5}` becoming `{"total": 5}` kept a
+  plausible value and passed every check. `neuralosd shapes DIR --record`
+  runs each probe once and freezes its structure in `shapes.json` — types
+  and keys, **never values, never row counts** — so nothing sensitive lands
+  in the file. `neuralosd shapes DIR` re-observes and exits 1 on drift.
+- **Drift is a broken probe; growth is a note.** A key removed or a type
+  changed fails the case and `golden`/`doctor` exit 1; a key added is
+  reported but never fails — an instance maturing is not a regression. Rows
+  in a list are merged (up to 50) so a key present in SOME rows is recorded
+  and marked optional, not just the first row's. Nesting is capped at four
+  levels; beyond that is a JSON blob, not a shape.
+- **Self-test replays check the freeze.** `Instance.golden_run` compares
+  every answer against `shapes.json` when it exists and reports
+  `shape_drift`/`shape_notes` in the summary; `doctor`'s banks check counts
+  drift as a failure. No freeze, no claim.
+- **The OpenAPI publishes the shape.** The per-instance
+  `GET /v1/instances/<name>/openapi` attaches the frozen fingerprint as the
+  `results` schema of each probe's 200 response, so an embedded client can
+  generate types from what the probe actually returns. Loose by design: an
+  observed key is never marked `required`.
+- `confirm=True` probes are skipped by `--record`, never run unconfirmed; a
+  caged argument a probe's own first trigger cannot supply is skipped and
+  reported (`--question name=question` overrides it). An unreadable
+  `shapes.json` is an error, not a silent empty freeze.
+- Tests: `tests/test_shapes.py` (32) — fingerprint types/keys/no-values,
+  optional merge, depth cap, drift vs growth, JSON Schema, freeze
+  round-trip, golden-run integration, the CLI record/check path, and the
+  OpenAPI schema. 1778+32 passed, 3 skipped.
+
 ## 3.11.1 — post-release cleanup
 
 - **`_refuse` loses an unreachable prose entry.** 3.11.0 added a dict of

@@ -222,7 +222,11 @@ The declaration is enforced, not advisory. Since 3.11.0 the runtime:
   arguments (`MenuDriftWarning`), instead of failing later on a question;
 - **bounds the model engine cache** (4 engines, LRU) and keys it on the full
   argument specs, so a menu edit builds a fresh engine and a long-lived
-  server does not accumulate one engine per menu version.
+  server does not accumulate one engine per menu version;
+- **freezes each probe's result shape** (`neuralosd shapes --record`,
+  3.11.2) — types and keys, never values. Self-test replays report a removed
+  key or changed type as drift (a broken probe) and an added key as a note,
+  and the per-instance OpenAPI publishes the shape as the `results` schema.
 
 ## Chains (multi-step answers)
 

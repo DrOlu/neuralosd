@@ -958,6 +958,18 @@ class Router:
             cfg.get("refuse_disjunction", True))
         # Row cap applied to every answer (see _cap_result_rows).
         self.max_rows = _max_rows(cfg)
+        # Frozen result-shape fingerprints (shapes.py), when the instance
+        # recorded them — consumed by the self-test diff and the OpenAPI
+        # `results` schema, never by the routing decision.
+        self.shapes = {}
+        if config_dir:
+            try:
+                from .shapes import load_shapes
+                self.shapes = load_shapes(config_dir)
+            except SystemExit:
+                raise           # an unreadable freeze must not be ignored
+            except Exception:  # noqa: BLE001 — shapes are an optimisation here
+                self.shapes = {}
         # E7: the last gate decision path (see _gate) — published to stderr
         # under NEURALOSD_GATE_TRACE=1, kept here for tests and debugging.
         self.last_gate_trace = None
@@ -1192,11 +1204,24 @@ class Router:
                 if allowed.get("type") == "enum":
                     allowed["type"] = "string"
                 props[k] = allowed
+            response = {"description": "envelope"}
+            if m.name in self.shapes:
+                # A frozen fingerprint becomes the `results` schema, so a
+                # codegen client gets types from what the probe OBSERVED —
+                # loose by design (an observed key is never marked required).
+                from .shapes import to_json_schema
+                response = {
+                    "description": "envelope",
+                    "content": {"application/json": {"schema": {
+                        "type": "object",
+                        "properties": {
+                            "results": to_json_schema(
+                                self.shapes[m.name])}}}}}
             paths[f"/probes/{m.name}"] = {
                 "post": {"operationId": m.name, "summary": m.description,
                          "requestBody": {"content": {"application/json": {
                              "schema": {"type": "object", "properties": props}}}},
-                         "responses": {"200": {"description": "envelope"}}}}
+                         "responses": {"200": response}}}
         return {"openapi": "3.1.0", "info": {"title": title, "version": "1.0.0"},
                 "paths": paths}
 

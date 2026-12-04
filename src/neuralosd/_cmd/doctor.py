@@ -89,12 +89,14 @@ def _checks(instance_dir):
                 t = json.load(fh)
             bank["items"].extend(t.get("items", []))
         summary = inst.golden_run(bank)
-        ok = summary["wrong"] == 0 and summary["answered_traps"] == 0
-        out["banks"] = {"ok": ok,
-                        "detail": f"{len(bank.get('items', []))} cases, "
-                                  f"{summary['wrong']} wrong, "
-                                  f"{summary['answered_traps']} traps "
-                                  f"answered"}
+        ok = (summary["wrong"] == 0 and summary["answered_traps"] == 0
+              and summary.get("shape_drift", 0) == 0)
+        detail = (f"{len(bank.get('items', []))} cases, "
+                  f"{summary['wrong']} wrong, "
+                  f"{summary['answered_traps']} traps answered")
+        if summary.get("shape_drift"):
+            detail += f", {summary['shape_drift']} shape drift"
+        out["banks"] = {"ok": ok, "detail": detail}
     except SystemExit as e:
         out["banks"] = {"ok": False, "detail": str(e)[:140]}
     return out

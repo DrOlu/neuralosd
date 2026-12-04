@@ -9,6 +9,7 @@ Subcommands:
   golden     — run the golden question bank
   truth      — run the truth oracle (database instances)
   invariants — run property checks
+  shapes     — record/check each probe's result-shape fingerprint
   calibrate  — learn per-probe confidence gates
   gaps       — mine gated/fuzzy questions for menu improvements
   openapi    — generate OpenAPI 3.1 + MCP manifest from the menu
@@ -257,6 +258,18 @@ def build_parser():
     # invariants
     p_inv = sub.add_parser("invariants", help="Run property checks")
     p_inv.add_argument("--dir", default=".", help="Instance dir")
+
+    # shapes
+    p_shp = sub.add_parser(
+        "shapes",
+        help="Record/check each probe's result-shape fingerprint")
+    p_shp.add_argument("dir", help="Instance dir")
+    p_shp.add_argument("--record", action="store_true",
+                       help="observe every probe and freeze shapes.json")
+    p_shp.add_argument("--question", action="append", default=None,
+                       help="name=question override for a caged probe "
+                            "(repeatable)")
+    p_shp.add_argument("--json", action="store_true")
 
     # calibrate
     p_cal = sub.add_parser("calibrate", help="Learn per-probe confidence gates")
@@ -938,6 +951,9 @@ def main():
     elif a.command == "invariants":
         from ._cmd import invariants
         invariants.run(a)
+    elif a.command == "shapes":
+        from ._cmd import shapes
+        shapes.run(a)
     elif a.command == "calibrate":
         from ._cmd import calibrate
         calibrate.run(a)

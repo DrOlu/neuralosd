@@ -1,0 +1,168 @@
+"""Result-shape fingerprints — a probe's answer structure, observed and frozen.
+
+The framework had no result contract at all: a probe declared its INPUT (the
+menu's `parameters`, caged and enforced) and returned whatever its data layer
+produced. Nothing noticed when a digest quietly changed — `{"count": 5}`
+becoming `{"total": 5}`, a `by_month` series disappearing, a row table
+turning into a single object. A value oracle in `golden.json` catches a wrong
+NUMBER, but a structurally different answer that keeps a plausible value
+passed.
+
+The fix is deliberately NOT a hand-written `returns=` schema. A second
+contract over the callable's output is one a human must keep in sync with the
+digest — the same drift class as menu args vs signature, except larger: digests
+gain fields as an instance matures, and a hand-written schema either rots or
+loosens to `object`, which says nothing. Instead this module OBSERVES the
+answer once and freezes its structure:
+
+    neuralosd shapes <instance_dir> --record   # observe + freeze
+    neuralosd shapes <instance_dir>            # diff against the freeze
+
+A fingerprint records types and keys, never values: JSON-able, small, no PII,
+no row counts (a count that moves is data, not structure). `diff_shapes`
+reports a REMOVED key or a changed type as drift (the probe broke its promise)
+and an ADDED key as a note (the probe grew — not a failure). Golden/self-test
+runs compare every answer against `shapes.json` when it exists, so a broken
+shape is reported as a broken PROBE rather than discovered by a client.
+
+The same fingerprint becomes the `results` schema in the per-instance OpenAPI,
+so an embedded client can generate types from what the probe actually returns.
+"""
+import json
+import os
+
+FINGERPRINT_VERSION = 1
+SHAPES_FILE = "shapes.json"
+_MAX_DEPTH = 4
+_MERGE_ROWS = 50
+
+_SCALARS = {bool: "boolean", int: "integer", float: "number", str: "string",
+            type(None): "null"}
+
+
+def fingerprint(value, depth: int = 0):
+    """The structure of a result: types and keys, never values.
+
+    Booleans are checked before integers (bool is an int subclass). Arrays
+    merge the keys of up to 50 object rows so a key present in SOME rows is
+    recorded (and marked optional), not just the first row's. Depth is capped:
+    a digest nested four levels deep is a JSON blob, not a shape anyone can
+    reason about, and recursing further buys nothing but cost.
+    """
+    if depth > _MAX_DEPTH:
+        return {"type": "any"}
+    if isinstance(value, list):
+        rows = [fingerprint(item, depth + 1) for item in value[:_MERGE_ROWS]]
+        if not rows:
+            return {"type": "array", "items": {"type": "any"}}
+        kinds = {row["type"] for row in rows}
+        if kinds == {"object"}:
+            merged, seen = {}, {}
+            for row in rows:
+                for key, fp in row["keys"].items():
+                    merged.setdefault(key, fp)
+                    seen.setdefault(key, 0)
+                    seen[key] += 1
+            optional = sorted(k for k, n in seen.items() if n < len(rows))
+            items = {"type": "object", "keys": merged}
+            if optional:
+                items["optional"] = optional
+            return {"type": "array", "items": items}
+        if len(kinds) == 1:
+            return {"type": "array", "items": rows[0]}
+        return {"type": "array", "items": {"type": "any"}}
+    if isinstance(value, dict):
+        return {"type": "object",
+                "keys": {str(k): fingerprint(v, depth + 1)
+                         for k, v in value.items()}}
+    return {"type": _SCALARS.get(type(value), "any")}
+
+
+def diff_shapes(expected, actual, path="results"):
+    """(drift, notes) between a frozen shape and a live answer.
+
+    drift: a key REMOVED or a type CHANGED — the answer is no longer the shape
+    the instance froze, so a client relying on it is broken.
+    notes: a key ADDED — the probe grew. Reported, never failed: an additive
+    change is how an instance matures, and refusing it would freeze the menu.
+    """
+    drift, notes = [], []
+    et, at = expected.get("type"), actual.get("type")
+    if et != at:
+        drift.append(f"{path}: type {et} -> {at}")
+        return drift, notes
+    if et == "object":
+        ek, ak = expected.get("keys") or {}, actual.get("keys") or {}
+        for key in ek:
+            if key not in ak:
+                drift.append(f"{path}.{key}: missing (was "
+                             f"{ek[key].get('type')})")
+            else:
+                d, n = diff_shapes(ek[key], ak[key], f"{path}.{key}")
+                drift.extend(d)
+                notes.extend(n)
+        for key in ak:
+            if key not in ek:
+                notes.append(f"{path}.{key}: added "
+                             f"({ak[key].get('type')})")
+    elif et == "array":
+        d, n = diff_shapes(expected.get("items") or {"type": "any"},
+                           actual.get("items") or {"type": "any"},
+                           f"{path}[0]")
+        drift.extend(d)
+        notes.extend(n)
+    return drift, notes
+
+
+def load_shapes(instance_dir) -> dict:
+    """The frozen fingerprints, or {} when none were recorded.
+
+    A missing file is not an error — shapes are opt-in — but an UNREADABLE
+    file is a broken freeze, and an instance that cannot say what it promised
+    must not pretend it promised nothing.
+    """
+    path = os.path.join(instance_dir, SHAPES_FILE)
+    if not os.path.isfile(path):
+        return {}
+    try:
+        with open(path, encoding="utf-8") as fh:
+            blob = json.load(fh)
+    except (OSError, json.JSONDecodeError) as e:
+        raise SystemExit(f"error: {path} exists but cannot be read as shape "
+                         f"fingerprints ({e}) — fix or remove it")
+    shapes = blob.get("shapes") if isinstance(blob, dict) else None
+    return shapes if isinstance(shapes, dict) else {}
+
+
+def save_shapes(instance_dir, shapes: dict) -> str:
+    """Write the freeze atomically (tmp + os.replace), values never included."""
+    path = os.path.join(instance_dir, SHAPES_FILE)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump({"version": FINGERPRINT_VERSION, "shapes": shapes},
+                  fh, indent=2, ensure_ascii=False, sort_keys=True)
+        fh.write("\n")
+    os.replace(tmp, path)
+    return path
+
+
+def to_json_schema(fp) -> dict:
+    """A fingerprint as a (loose) JSON Schema for the OpenAPI response.
+
+    Fingerprints are observations, not declarations: an object's keys are all
+    optional (a row may omit one), and `any` is the empty schema. This is
+    enough for a codegen client to know "an object with these keys" without
+    claiming more than was seen.
+    """
+    kind = fp.get("type")
+    if kind in ("integer", "number", "string", "boolean"):
+        return {"type": kind}
+    if kind == "null":
+        return {"type": "null"}
+    if kind == "array":
+        return {"type": "array", "items": to_json_schema(fp.get("items") or {})}
+    if kind == "object":
+        return {"type": "object",
+                "properties": {k: to_json_schema(v)
+                               for k, v in (fp.get("keys") or {}).items()}}
+    return {}

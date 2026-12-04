@@ -469,6 +469,28 @@ violated. Cheap, deterministic, and safe to run in CI.""",
         exits="0 all hold; 1 any violation",
         see=["truth", "golden"]),
 
+    "shapes": _t(
+        "Record/check each probe's result-shape fingerprint.",
+        """Observes the ANSWER each probe actually returns and freezes its
+structure in `shapes.json` — types and keys, never values, never row counts.
+`--record` re-observes and saves; without it, compares every probe's live
+answer against the freeze and exits 1 on drift. A REMOVED key or a CHANGED
+type is drift (the probe broke its promise to clients); an ADDED key is a
+note, never a failure. `confirm=True` probes are skipped, never run
+unconfirmed; a caged argument its own first trigger cannot supply is skipped
+and reported — pass `--question name=question` for it. The same fingerprint
+becomes the per-instance OpenAPI `results` schema.""",
+        "neuralosd shapes DIR [--record] [--question NAME=QUESTION ...] "
+        "[--json]",
+        ["neuralosd shapes ./global-sales --record",
+         "neuralosd shapes ./global-sales",
+         "neuralosd shapes ./global-sales --record "
+         "--question 'revenue_by_period=revenue for q3 2026'"],
+        exits="0 no drift (or recorded); 1 any drift or unreadable freeze",
+        safety="Executes every read-only probe once. Nothing is cached or "
+               "audited; fingerprints contain no values.",
+        see=["golden", "openapi", "doctor"], json_="JSON report"),
+
     "calibrate": _t(
         "Learn per-probe confidence gates from the golden and trap banks.",
         """Fits the refusal floor/margin from what golden cases must answer and
