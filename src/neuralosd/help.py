@@ -60,7 +60,10 @@ Use `--extra-source` to join a second source (the probes get the extra
 connection), and `--packages` when a source needs a host library.
 `--source plugin:NAME:SPEC --plugin-dir DIR` scaffolds an instance whose
 probes come from a source plugin (the plugin must expose profile(spec) and
-probes(spec)).""",
+probes(spec)). After writing the files it prints a ROUTING build-eval: which
+probes win their own trigger, whether the traps refuse, and any probe whose
+required argument its trigger cannot supply (`--no-eval` skips it). Nothing
+is executed — run `neuralosd eval DIR --execute` for cold-run measurements.""",
         "neuralosd init --source SRC --name NAME [--out DIR] "
         "[--plugin-dir DIR] [options]",
         ["neuralosd init --source ./sales_2024.csv --name global-sales",
@@ -71,7 +74,7 @@ probes(spec)).""",
          "neuralosd init --source syslog:/var/log/system.log --name syslog "
          "--header 'X-Tenant: acme' --secret-ref pg_password"],
         exits="0 created; 1 source could not be read or profiled",
-        see=["ask", "lint", "golden"], mutates=True),
+        see=["eval", "ask", "lint", "golden"], mutates=True),
 
     "deploy": _t(
         "Deploy an instance into a hardware-isolated sandbox.",
@@ -490,6 +493,36 @@ becomes the per-instance OpenAPI `results` schema.""",
         safety="Executes every read-only probe once. Nothing is cached or "
                "audited; fingerprints contain no values.",
         see=["golden", "openapi", "doctor"], json_="JSON report"),
+
+    "eval": _t(
+        "Evaluate a build: self-routing, traps, optional cold probe runs.",
+        """Answers three questions about an instance, whatever built it: does
+every probe win its OWN first trigger, do the traps still refuse, and (with
+--execute) what does a cold run of each probe return? Routing uses the
+gate's dry_run, so the default mode executes NOTHING — it works on a fresh
+scaffold and on an instance whose source is unreachable. --execute runs each
+routable read-only probe once under the answer caps and measures rows, bytes,
+latency, empty/error and drift against the frozen shapes; confirm=True probes
+are skipped and a time budget bounds the battery. --seed-golden appends the
+routings the run PROVED to golden.json as expect_probe cases — never a value.
+--save writes build_eval.json; --compare exits 1 when a previously routable
+probe stops routing, an executed probe errors, a result shape drifts, or a
+trap is answered.""",
+        "neuralosd eval DIR [--execute] [--budget SECONDS] "
+        "[--question NAME=QUESTION ...] [--seed-golden] [--save] "
+        "[--compare] [--json]",
+        ["neuralosd eval ./global-sales",
+         "neuralosd eval ./global-sales --execute --budget 120",
+         "neuralosd eval ./global-sales --seed-golden --save",
+         "neuralosd eval ./global-sales --compare --json"],
+        exits="0 the build passes; 1 a dead or refused probe, an "
+              "unextractable required argument, an executed-probe error, "
+              "shape drift, an answered trap, or a --compare regression",
+        safety="--execute runs read-only probes once (confirm=True skipped); "
+               "nothing is cached or audited. --seed-golden writes routing "
+               "cases only, never a value.",
+        see=["golden", "shapes", "doctor", "gaps"],
+        json_="full per-probe report"),
 
     "calibrate": _t(
         "Learn per-probe confidence gates from the golden and trap banks.",

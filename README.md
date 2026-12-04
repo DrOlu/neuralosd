@@ -230,7 +230,12 @@ The declaration is enforced, not advisory. Since 3.11.0 the runtime:
 - **gives the on-device model the menu's argument schema** (3.11.4),
   re-extracts arguments the question proves better than the engine did, and
   **caches probe results by `(probe, args)`** with single-flight, so two
-  phrasings of a slow report cost one execution.
+  phrasings of a slow report cost one execution;
+- **evaluates a build** (`neuralosd eval`): every probe must win its own
+  trigger, traps must refuse, and `--execute` measures one cold run per
+  probe (rows, latency, empty/error, shape drift) under a budget — with
+  `--save`/`--compare` baselines that keep old questions under test. `init`
+  runs the routing half automatically.
 
 ## Chains (multi-step answers)
 

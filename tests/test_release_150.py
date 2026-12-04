@@ -182,6 +182,11 @@ def test_init_emits_both_banks(tmp_path, monkeypatch):
         "xyzzy plugh", "how many rows are blocked"}
     for i in traps["items"]:
         assert i.get("expect_refusal") is True         # the structurally-correct
+        if "auto-synthesized misuse trap for" in (i.get("note") or ""):
+            # Birth traps carry no declared reason: the probe name makes the
+            # question out-of-vocabulary, and the refusal reason is whatever
+            # the gate decides (no_probe_matches is not guaranteed).
+            continue
         assert i.get("refusal_reason")                 # encoding, not null
 
 

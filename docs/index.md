@@ -56,6 +56,34 @@ it's what makes it safe for regulated environments.
 | Errors are silent | Discards are **visible** |
 | Deployment = "it should work" | Deployment = **verified end to end** |
 
+## Build evaluation — `neuralosd eval`
+
+A generated instance used to be born unmeasured: `init` wrote a two-case
+template bank and printed a sample question. `neuralosd eval` answers what a
+new build actually does, for **any** instance:
+
+```bash
+neuralosd eval ./instance                 # routing + traps — executes nothing
+neuralosd eval ./instance --execute       # one cold run per probe, measured
+neuralosd eval ./instance --seed-golden --save
+neuralosd eval ./instance --compare       # exit 1 on a regression
+```
+
+- **Self-routing.** Every probe must win its own first trigger; a probe
+  whose trigger was stolen, or that its own gate refuses, is dead on arrival.
+  Uses `dry_run`, so it needs no working data source.
+- **Traps.** Bank traps plus the in-memory misuse traps (`trigger + probe
+  name`) must refuse. An answered trap fails the build.
+- **Cold runs** (`--execute`). Rows, bytes, latency, empty/error and shape
+  drift per probe, under a time budget; `confirm=True` probes are skipped.
+- **Baseline.** `--save` writes `build_eval.json`; `--compare` re-tests the
+  baseline's questions too, so an edited trigger that breaks an old phrasing
+  is caught — not just the new one.
+
+`--seed-golden` writes routing cases only: a `q` + `expect_probe` is honest
+without a receipt; a value is not, so eval never invents one. `init` runs the
+routing half automatically and `doctor` shows it as the `build` check.
+
 ## What's new in 3.11 — the declaration is enforced
 
 Five releases (3.11.0–3.11.4; 3.11.5 syncs a component snapshot) turned

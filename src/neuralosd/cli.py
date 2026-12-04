@@ -10,6 +10,7 @@ Subcommands:
   truth      — run the truth oracle (database instances)
   invariants — run property checks
   shapes     — record/check each probe's result-shape fingerprint
+  eval       — evaluate a build: routing, traps, optional cold probe runs
   calibrate  — learn per-probe confidence gates
   gaps       — mine gated/fuzzy questions for menu improvements
   openapi    — generate OpenAPI 3.1 + MCP manifest from the menu
@@ -113,6 +114,8 @@ def build_parser():
     p_init.add_argument("--name", required=True)
     p_init.add_argument("--out", help="Output dir (default: ./<name>)")
     p_init.add_argument("--packages", default="", help="Extra pip packages")
+    p_init.add_argument("--no-eval", action="store_true",
+                        help="skip the routing build-eval printed after scaffolding")
 
     # deploy
     p_deploy = sub.add_parser("deploy", help="Deploy into a sandbox")
@@ -270,6 +273,29 @@ def build_parser():
                        help="name=question override for a caged probe "
                             "(repeatable)")
     p_shp.add_argument("--json", action="store_true")
+
+    # eval
+    p_ev = sub.add_parser(
+        "eval", help="Evaluate a build: routing, traps, optional cold runs")
+    p_ev.add_argument("dir", help="Instance dir")
+    p_ev.add_argument("--execute", action="store_true",
+                      help="run each routable probe once (read-only probes "
+                           "only; confirm=True is skipped)")
+    p_ev.add_argument("--budget", type=float, default=60.0,
+                      help="seconds allowed for --execute across all probes "
+                           "(default 60)")
+    p_ev.add_argument("--question", action="append", default=None,
+                      help="name=question override for a caged probe "
+                           "(repeatable)")
+    p_ev.add_argument("--seed-golden", action="store_true",
+                      help="append the routings this run PROVED to "
+                           "golden.json (no values)")
+    p_ev.add_argument("--save", action="store_true",
+                      help="write build_eval.json as the baseline")
+    p_ev.add_argument("--compare", action="store_true",
+                      help="compare against build_eval.json; exit 1 on a "
+                           "regression")
+    p_ev.add_argument("--json", action="store_true")
 
     # calibrate
     p_cal = sub.add_parser("calibrate", help="Learn per-probe confidence gates")
@@ -954,6 +980,9 @@ def main():
     elif a.command == "shapes":
         from ._cmd import shapes
         shapes.run(a)
+    elif a.command == "eval":
+        from ._cmd import eval as eval_cmd
+        eval_cmd.run(a)
     elif a.command == "calibrate":
         from ._cmd import calibrate
         calibrate.run(a)

@@ -425,6 +425,75 @@ neuralosd shapes ./global-sales              # exit 1 on drift
 neuralosd shapes ./global-sales --question 'revenue_by_period=revenue for q3 2026'
 ```
 
+## neuralosd.eval
+
+Build evaluation: routing, traps and optional cold runs for ANY instance.
+
+### `per_probe_questions(metas, overrides=None)`
+
+One entry per probe: `{"probe", "meta", "question"}` where `question` is the
+probe's first trigger or a `name=question` override (None when the probe has
+no trigger — reported, never skipped silently).
+
+### `evaluate(inst, instance_dir, execute=False, budget=60.0, overrides=None, seed_golden=False, check_questions=None)`
+
+Runs the batteries and returns the report (schema below). Routing uses
+`Router.dry_run`, so `execute=False` runs no probe, writes no cache and no
+audit row. `execute=True` calls each routable read-only probe once, measures
+rows/bytes/latency, flags empty/error and compares against
+`router.shapes`. `check_questions` keeps a baseline's old questions under
+test. `seed_golden` appends proved routings to `golden.json` (never values)
+and records the count as `seeded_golden`.
+
+Report:
+
+```python
+{
+  "version": 1, "ts": float, "instance": str, "menu_version": str,
+  "mode": "routing" | "execute",
+  "probes": [{"probe", "question", "source", "route", "winner", "reason",
+              "args_ok", "args_error", "execute", "rows", "bytes", "ms",
+              "shape", "shape_drift"}],
+  "traps":  [{"q", "source", "status", "reason"}],
+  "summary": {"probes", "routable", "args_ok", "executed", "empty",
+              "errors", "shape_drift", "deterministic_share", "traps",
+              "traps_refused", "answered_traps", "latency_ms": {"p50", "p95"},
+              "ok", "warnings": [str]},
+}
+```
+
+`route` is `ok` (won its own question), `wrong` (another probe won),
+`refused`, `model` (deferred to the fallback), `no-trigger` or `error`.
+`execute` is `ok`, `empty`, `error`, `skipped` (confirm/no arguments),
+`budget` or `not-run`. Trap `status` is `refused`, `wrong_reason`,
+`deferred` or `answered` (a failure). `summary.ok` requires every route to be
+`ok`, no unextractable required argument, no execution error, no shape drift
+and no answered trap.
+
+### `compare_reports(baseline, current)`
+
+Returns `{"fail": [...], "warn": [...], "improved": [...]}`. Fail: a probe
+that routed stops routing; an executed probe now errors; a shape drifts; a
+refused trap is answered. Warn: a probe goes empty, a trap refuses for
+another reason, the first question changed, latency more than doubled.
+
+### `save_report(instance_dir, report)` / `load_report(instance_dir)`
+
+Atomically read/write `build_eval.json`, the baseline `--compare` uses.
+
+### `summary_line(report)`
+
+The one-line headline: `N/M routable, K executed, traps R/T refused`,
+plus shape-drift and answered-trap counts when non-zero.
+
+### CLI
+
+```bash
+neuralosd eval ./global-sales [--execute] [--budget 60]
+                [--question NAME=QUESTION ...] [--seed-golden]
+                [--save] [--compare] [--json]
+```
+
 **Raises:** `NoResults` if nothing was produced.
 
 #### `Router.menu() → List[Dict]`

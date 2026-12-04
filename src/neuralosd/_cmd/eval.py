@@ -1,0 +1,105 @@
+"""`neuralosd eval` — evaluate a build: routing, traps, and (optionally) runs.
+
+The report is a routing/serving health check, not a correctness score:
+without a truth oracle or a value receipt it cannot know whether a number is
+right. `--seed-golden` therefore writes routing cases only.
+"""
+import json
+
+from ..eval import (compare_reports, evaluate, load_report, save_report,
+                    summary_line)
+
+
+def _table(report):
+    rows = report.get("probes") or []
+    head = ("%-28s %-8s %-5s %-8s %6s %7s %-6s" %
+            ("probe", "route", "args", "exec", "rows", "ms", "shape"))
+    lines = [head, "-" * len(head)]
+    for p in rows:
+        lines.append("%-28s %-8s %-5s %-8s %6s %7s %-6s" % (
+            p["probe"][:28], p["route"],
+            "-" if p["args_ok"] is None else ("ok" if p["args_ok"] else "MISS"),
+            p["execute"], p["rows"], p["ms"], p["shape"] or "-"))
+        if p["route"] != "ok" and p.get("reason"):
+            lines.append(f"    reason: {p['reason']}")
+        if p.get("args_error"):
+            lines.append(f"    args: {p['args_error']}")
+        if p.get("execute") == "error" or p.get("shape") == "drift":
+            lines.append(f"    {p.get('reason') or ''}".rstrip())
+            for line in p.get("shape_drift") or []:
+                lines.append(f"    shape: {line}")
+    traps = report.get("traps") or []
+    if traps:
+        lines.append("")
+        for t in traps:
+            mark = {"refused": "PASS", "wrong_reason": "WARN",
+                    "deferred": "WARN", "answered": "FAIL",
+                    "error": "FAIL"}.get(t["status"], t["status"].upper())
+            lines.append(f"  {mark:<5} trap {t['q']!r} [{t.get('reason') or '-'}]")
+    return "\n".join(lines)
+
+
+def run(a):
+    from ._common import load_instance
+
+    overrides = {}
+    for spec in getattr(a, "question", None) or []:
+        if "=" not in spec:
+            raise SystemExit("error: --question takes name=question")
+        name, q = spec.split("=", 1)
+        overrides[name.strip()] = q.strip()
+
+    baseline = None
+    if getattr(a, "compare", False):
+        try:
+            baseline = load_report(a.dir)
+        except (OSError, ValueError) as e:
+            raise SystemExit(f"error: no readable baseline in {a.dir} "
+                             f"({e}) — run `neuralosd eval {a.dir} --save` "
+                             f"first")
+    checks = ([{"probe": p.get("probe"), "question": p.get("question")}
+               for p in baseline.get("probes", []) if p.get("question")]
+              if baseline else None)
+
+    inst = load_instance(a.dir)
+    report = evaluate(
+        inst, a.dir,
+        execute=bool(getattr(a, "execute", False)),
+        budget=float(getattr(a, "budget", 60.0)),
+        overrides=overrides,
+        seed_golden=bool(getattr(a, "seed_golden", False)),
+        check_questions=checks)
+
+    if getattr(a, "json", False):
+        print(json.dumps(report, indent=2, ensure_ascii=False, default=str))
+    else:
+        print(_table(report))
+        if report.get("seeded_golden"):
+            print(f"\nseeded {report['seeded_golden']} routing case(s) "
+                  f"into golden.json (no values — add receipts separately)")
+        print("\n" + summary_line(report))
+        for warning in report["summary"]["warnings"]:
+            print(f"  warning: {warning}")
+
+    if getattr(a, "save", False):
+        path = save_report(a.dir, report)
+        if not getattr(a, "json", False):
+            print(f"baseline written -> {path}")
+
+    failed = not report["summary"]["ok"]
+    if baseline is not None:
+        delta = compare_reports(baseline, report)
+        if not getattr(a, "json", False):
+            print("\nagainst the baseline:")
+            for line in delta["fail"]:
+                print(f"  REGRESSION  {line}")
+            for line in delta["warn"]:
+                print(f"  warn        {line}")
+            for line in delta["improved"]:
+                print(f"  improved    {line}")
+            if not any(delta.values()):
+                print("  no change")
+        if delta["fail"]:
+            failed = True
+
+    raise SystemExit(1 if failed else 0)

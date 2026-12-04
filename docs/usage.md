@@ -178,6 +178,24 @@ neuralosd ask --instance-dir ./inst --model "what did we earn"   # -> model
 The model routes; it does not answer. It may only call the instance's real
 probes, and those still execute in the data layer, so results stay verified.
 
+### Evaluate the build before trusting it
+
+`init` prints a routing build-eval, and `neuralosd eval` runs the full report
+against any instance:
+
+```bash
+neuralosd eval ./inst                  # every probe wins its own trigger?
+neuralosd eval ./inst --execute        # + one cold run per probe (rows/ms)
+neuralosd eval ./inst --save           # baseline
+neuralosd eval ./inst --compare        # exit 1 on a regression
+```
+
+Routing-only mode executes nothing (`dry_run`), so it works on a fresh
+scaffold and on an instance whose source is down. `--execute` runs each
+routable read-only probe once under a budget and reports empty/error,
+latency, and drift against frozen shapes. `--seed-golden` writes the routings
+it proved into `golden.json` — never a value.
+
 **What the model is shown (3.11.4).** Each probe's tool schema is built from
 its declaration — argument names, enums, patterns, ranges and defaults — not
 from the lifted wrapper's `(**kwargs)` signature. Before this, a classic

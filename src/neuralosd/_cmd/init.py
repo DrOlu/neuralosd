@@ -259,6 +259,31 @@ def run(a):
     except Exception:                                    # noqa: BLE001
         pass                                             # never block scaffolding
 
+    # A generated instance is born UNMEASURED, and the two template golden
+    # cases say nothing about the other probes. Run the routing half of the
+    # build eval now: it executes nothing (dry_run only), so it is safe on
+    # any source, and it tells the author immediately which probes are dead,
+    # which need an argument the trigger cannot supply, and whether the
+    # traps still refuse.
+    if not getattr(a, "no_eval", False):
+        try:
+            from ..eval import evaluate, summary_line
+            from ._common import load_instance
+            inst = load_instance(out)
+            report = evaluate(inst, out, execute=False)
+            print("\n" + summary_line(report))
+            for row in report["probes"]:
+                if row["route"] != "ok":
+                    print(f"  {row['route']:<8} {row['probe']}: "
+                          f"{row['question']!r} -> {row['winner'] or '-'} "
+                          f"[{row['reason'] or '-'}]")
+            for warning in report["summary"]["warnings"]:
+                print(f"  warning: {warning}")
+            print(f"  details:  neuralosd eval {out}")
+        except Exception as e:                           # noqa: BLE001
+            print(f"\nbuild eval: could not run "
+                  f"({type(e).__name__}: {str(e)[:160]})")
+
 
 def _write_banks(out, info):
     """Ship behavioural banks with EVERY instance.

@@ -15,7 +15,7 @@ Conventions used everywhere below:
 | **Create & deploy** | `init` · `deploy` · `door` (`list`/`stop`/`proxy`) · `backends` · `sidecar` |
 | **Ask & serve** | `ask` · `serve` · `reason` · `browser` |
 | **Author capabilities** | `build` · `pi` · `temporal` · `gaps` · `synonyms` · `transfer` · `shadow` · `feedback` · `mothball` · `drift` · `snapshot` |
-| **Verify & observe** | `golden` · `truth` · `invariants` · `shapes` · `calibrate` · `lint` · `openapi` · `diff` · `slo` · `fleet` · `badge` · `doctor` · `audit` |
+| **Verify & observe** | `eval` · `golden` · `truth` · `invariants` · `shapes` · `calibrate` · `lint` · `openapi` · `diff` · `slo` · `fleet` · `badge` · `doctor` · `audit` |
 | **Act & watch** | `actuate` · `watch` · `roles` · `scrub` |
 | **Plasma (EDR)** | `plasma` (`catalog`/`init`/`probes`/`call`/`plan`/`apply`/`pending`/`health`) |
 | **Plugins** | `plugin` (`list`/`inspect`/`enable`/`disable`/`test`/`new`/`sources`/`providers`/`doctor`/`lock`/`install`) |
@@ -279,6 +279,38 @@ Cryptographic baselines for every probe's current observation — the reference 
 ---
 
 ## Verify & observe
+
+### `eval` — evaluate a build: routing, traps, optional cold runs
+
+```sh
+neuralosd eval ./global-sales                    # routing only — no probe runs
+neuralosd eval ./global-sales --execute --budget 120
+neuralosd eval ./global-sales --seed-golden --save
+neuralosd eval ./global-sales --compare --json
+```
+
+Answers three questions about ANY instance the moment it exists: does every
+probe win **its own first trigger**, do the traps still refuse, and — with
+`--execute` — what does one cold run of each probe return? Routing uses the
+gate's `dry_run`, so the default mode executes nothing and works even when
+the data source is unreachable. `--execute` runs each routable read-only
+probe once under the answer caps and reports rows, bytes, latency,
+empty/error and drift against frozen shapes; `confirm=True` probes are
+skipped and `--budget` (seconds, default 60) bounds the battery.
+
+- `--question NAME=QUESTION` supplies an argument a caged probe's trigger
+  cannot carry (e.g. a store name).
+- `--seed-golden` appends the routings the run **proved** to `golden.json`
+  as `expect_probe` cases — never a value; values still need a receipt.
+- `--save` writes `build_eval.json`; `--compare` keeps the baseline's OLD
+  questions under test, so a trigger edit that breaks a client is caught,
+  and exits 1 when a routable probe stops routing, an executed probe errors,
+  a shape drifts, or a trap is answered.
+
+This is a **build health** report, not an accuracy score: without a truth
+oracle or a value receipt it cannot know whether a number is right. `init`
+runs the routing half automatically; `doctor` includes it as its `build`
+check.
 
 ### `golden` — run the golden question bank
 

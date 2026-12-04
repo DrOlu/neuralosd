@@ -97,6 +97,14 @@ def _checks(instance_dir):
         if summary.get("shape_drift"):
             detail += f", {summary['shape_drift']} shape drift"
         out["banks"] = {"ok": ok, "detail": detail}
+
+        # Build evaluation (routing + traps, no probe execution): an instance
+        # can pass its bank and still have probes that no longer win their own
+        # trigger. Cheap — dry_run never executes a probe.
+        from ..eval import evaluate, summary_line
+        report = evaluate(inst, os.path.abspath(instance_dir), execute=False)
+        out["build"] = {"ok": report["summary"]["ok"],
+                        "detail": summary_line(report)}
     except SystemExit as e:
         out["banks"] = {"ok": False, "detail": str(e)[:140]}
     return out
