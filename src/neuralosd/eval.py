@@ -72,8 +72,17 @@ def _question_route(router, question: str, name: str) -> Dict[str, Any]:
         return {"route": "model", "winner": winner,
                 "reason": d.get("refusal_reason")}
     if not d.get("would_answer") or winner != name:
+        reason = d.get("refusal_reason")
+        scores = d.get("scores") or []
+        top = scores[0]["probe"] if scores else None
+        if reason == "args_not_extractable" and top == name:
+            # The probe IS the selection; its trigger simply does not carry a
+            # value the declaration requires ("details of artist"). That is
+            # how caged probes work — a warning, not a dead probe.
+            return {"route": "needs-argument", "winner": name,
+                    "reason": reason}
         return {"route": "wrong" if winner else "refused",
-                "winner": winner, "reason": d.get("refusal_reason")}
+                "winner": winner, "reason": reason}
     return {"route": "ok", "winner": winner, "reason": None}
 
 
@@ -178,7 +187,10 @@ def _run_traps(router, metas, instance_dir) -> List[Dict[str, Any]]:
         if not isinstance(q, str) or q in seen:
             continue
         seen.add(q)
-        rows.append({"q": q, "source": "bank",
+        note = item.get("note") or ""
+        kind = ("auto" if "auto-synthesized misuse trap for" in note
+                else "declared")
+        rows.append({"q": q, "source": "bank", "kind": kind,
                      **_trap_status(router, q, item.get("refusal_reason"))})
     if auto_traps_enabled():
         for meta in metas:
@@ -189,7 +201,7 @@ def _run_traps(router, metas, instance_dir) -> List[Dict[str, Any]]:
             if q in seen:
                 continue
             seen.add(q)
-            rows.append({"q": q, "source": "auto",
+            rows.append({"q": q, "source": "auto", "kind": "auto",
                          **_trap_status(router, q)})
     return rows
 
@@ -313,18 +325,31 @@ def evaluate(inst, instance_dir: str, execute: bool = False,
 
     traps = _run_traps(router, metas, instance_dir)
 
-    routable = sum(1 for p in probes if p["route"] == "ok")
+    needs_argument = [p for p in probes if p["route"] == "needs-argument"]
+    routable = sum(1 for p in probes
+                   if p["route"] in ("ok", "needs-argument"))
+    answered_as_asked = sum(1 for p in probes if p["route"] == "ok")
     executed = [p for p in probes if p["execute"] in ("ok", "empty")]
     errors = [p for p in probes if p["execute"] == "error"]
     empties = [p for p in probes if p["execute"] == "empty"]
     drifts = [p for p in probes if p["shape"] == "drift"]
     latencies = sorted(p["ms"] for p in executed)
-    answered_traps = [t for t in traps if t["status"] == "answered"]
-    bad_args = [p for p in probes if p["args_ok"] is False
-                and p["route"] == "ok"]
+    answered_declared = [t for t in traps
+                         if t["status"] == "answered"
+                         and t.get("kind", "declared") == "declared"]
+    answered_auto = [t for t in traps
+                     if t["status"] == "answered"
+                     and t.get("kind") == "auto"]
     warnings = []
+    if needs_argument:
+        warnings.append(f"{len(needs_argument)} probe(s) need a value their "
+                        f"trigger does not carry")
     if empties:
         warnings.append(f"{len(empties)} probe(s) returned no results")
+    if answered_auto:
+        warnings.append(f"{len(answered_auto)} auto-synthesized trap(s) were "
+                        f"answered (the trap question itself supplies an "
+                        f"argument — write a human trap for that probe)")
     if any(t["status"] == "deferred" for t in traps):
         warnings.append("a trap deferred to the model instead of refusing")
     if any(t["status"] == "wrong_reason" for t in traps):
@@ -332,26 +357,28 @@ def evaluate(inst, instance_dir: str, execute: bool = False,
     if any(p["route"] == "model" for p in probes):
         warnings.append("some questions depend on the model fallback")
 
-    ok = (all(p["route"] == "ok" for p in probes)
-          and not bad_args
+    ok = (all(p["route"] in ("ok", "needs-argument") for p in probes)
           and not errors
           and not drifts
-          and not answered_traps)
+          and not answered_declared)
 
     summary = {
         "probes": len(probes),
         "routable": routable,
+        "needs_argument": len(needs_argument),
+        "answered_as_asked": answered_as_asked,
         "args_ok": sum(1 for p in probes if p["args_ok"] is True),
         "executed": len(executed),
         "empty": len(empties),
         "errors": len(errors),
         "shape_drift": len(drifts),
-        "deterministic_share": round(routable / len(probes), 4)
+        "deterministic_share": round(answered_as_asked / len(probes), 4)
         if probes else 0.0,
         "traps": len(traps),
         "traps_refused": sum(1 for t in traps
                              if t["status"] in ("refused", "wrong_reason")),
-        "answered_traps": len(answered_traps),
+        "answered_traps": len(answered_declared),
+        "answered_auto_traps": len(answered_auto),
         "latency_ms": {"p50": latencies[len(latencies) // 2]
                        if latencies else 0,
                        "p95": latencies[min(len(latencies) - 1,
@@ -372,9 +399,11 @@ def evaluate(inst, instance_dir: str, execute: bool = False,
 
 def summary_line(report) -> str:
     s = report["summary"]
-    line = (f"build: {s['routable']}/{s['probes']} routable, "
-            f"{s['executed']} executed, traps {s['traps_refused']}/{s['traps']}"
-            f" refused")
+    line = (f"build: {s['routable']}/{s['probes']} routable"
+            + (f" ({s['needs_argument']} need an argument)"
+               if s.get("needs_argument") else "")
+            + f", {s['executed']} executed, traps {s['traps_refused']}/"
+              f"{s['traps']} refused")
     if s["shape_drift"]:
         line += f", {s['shape_drift']} shape drift"
     if s["answered_traps"]:
@@ -398,11 +427,18 @@ def compare_reports(baseline, current) -> Dict[str, List[str]]:
         if c is None:
             out["fail"].append(f"{name}: missing from this run")
             continue
-        if b.get("route") == "ok" and c.get("route") != "ok":
+        routable_states = ("ok", "needs-argument")
+        if b.get("route") in routable_states \
+                and c.get("route") not in routable_states:
             out["fail"].append(f"{name}: routed before, now "
                                f"{c.get('route')} ({c.get('reason') or '-'})")
-        elif b.get("route") != "ok" and c.get("route") == "ok":
+        elif b.get("route") not in routable_states \
+                and c.get("route") in routable_states:
             out["improved"].append(f"{name}: routes now")
+        if b.get("route") == "ok" and c.get("route") == "needs-argument":
+            out["warn"].append(f"{name}: no longer answers as asked — its "
+                               f"trigger no longer supplies a required "
+                               f"argument")
         if b.get("execute") == "ok" and c.get("execute") == "error":
             out["fail"].append(f"{name}: execution error now "
                                f"({c.get('reason')})")
@@ -426,7 +462,10 @@ def compare_reports(baseline, current) -> Dict[str, List[str]]:
         if b is None:
             continue
         if b.get("status") != "answered" and t.get("status") == "answered":
-            out["fail"].append(f"trap answered now: {t['q']!r}")
+            if t.get("kind", "declared") == "declared":
+                out["fail"].append(f"trap answered now: {t['q']!r}")
+            else:
+                out["warn"].append(f"auto trap answered now: {t['q']!r}")
     if not base_traps:
         return out
     return out

@@ -293,7 +293,9 @@ Answers three questions about ANY instance the moment it exists: does every
 probe win **its own first trigger**, do the traps still refuse, and — with
 `--execute` — what does one cold run of each probe return? Routing uses the
 gate's `dry_run`, so the default mode executes nothing and works even when
-the data source is unreachable. `--execute` runs each routable read-only
+the data source is unreachable. A caged probe whose trigger carries no value
+("details of artist") is reported as **needs-argument** — selected, but not
+answerable as asked — which is a warning, not a dead probe. `--execute` runs each routable read-only
 probe once under the answer caps and reports rows, bytes, latency,
 empty/error and drift against frozen shapes; `confirm=True` probes are
 skipped and `--budget` (seconds, default 60) bounds the battery.

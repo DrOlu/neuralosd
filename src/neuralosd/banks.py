@@ -24,7 +24,7 @@ import json
 import os
 import time
 
-from .router import tokens
+from .router import extract_args, tokens
 
 _TRAP_COMMENT = ("Refusal bank. A trap PASSES only when the router refuses. "
                  "A confident answer to a trap is the worst failure this "
@@ -41,12 +41,32 @@ def _trap_is_a_valid_refusal_guard(probe_meta) -> bool:
     """The trap question embeds the probe's raw name. It only guards if that
     raw token is FOREIGN to the probe's own vocabulary (triggers + the
     human-readable name). `refund_payment` is foreign to ["refund payment"];
-    `breakdown` is not foreign to ["breakdown", ...]."""
+    `breakdown` is not foreign to ["breakdown", ...].
+
+    A second hole, found by sweeping real instances (3.11.6): when the probe
+    has a REQUIRED string/pattern argument, the raw name is identifier-like
+    (`go54_dns_records`) and the deterministic extractor happily consumes it
+    as the argument — so the "misuse" question is answerable by construction
+    and the trap fails on a conforming router. Such a probe gets no auto trap;
+    a human-written misuse trap can still target it.
+    """
     foreign = tokens(probe_meta.name) - tokens(probe_meta.name.replace(
         "_", " "))
     for t in probe_meta.triggers or []:
         foreign -= tokens(t)
-    return bool(foreign)
+    if not foreign:
+        return False
+    q = f"{(probe_meta.triggers or [''])[0]} {probe_meta.name}".strip()
+    try:
+        kwargs = extract_args(probe_meta, q)
+    except Exception:  # noqa: BLE001 — an unextractable trap is still a guard
+        kwargs = None
+    if kwargs:
+        required = [n for n, s in (probe_meta.args or {}).items()
+                    if isinstance(s, dict) and s.get("required", True)]
+        if any(n in kwargs for n in required):
+            return False
+    return True
 
 
 def synthesize_traps_for(probe_metas, traps_path):

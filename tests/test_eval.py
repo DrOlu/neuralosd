@@ -95,14 +95,28 @@ def test_a_probe_that_lost_its_trigger_is_not_ok(tmp_path):
     assert report["summary"]["ok"] is False
 
 
-def test_a_required_argument_the_trigger_cannot_supply_is_a_finding(tmp_path):
+def test_a_caged_trigger_needs_an_argument_rather_than_dying(tmp_path):
+    """The probe IS the selection; its trigger just carries no value. That is
+    how caged probes work — a warning, not a dead probe. Sweeping 23 real
+    instances showed this was labelling most healthy menus as broken."""
     probes = [_probe("store_sales", ["store sales"], args={
         "store": {"type": "string", "required": True}})]
     report = evaluate(_instance(tmp_path, probes), str(tmp_path))
     row = report["probes"][0]
+    assert row["route"] == "needs-argument"
     assert row["args_ok"] is False
     assert "not extractable" in row["args_error"]
+    assert report["summary"]["ok"] is True
+    assert report["summary"]["needs_argument"] == 1
+    assert any("need a value" in w for w in report["summary"]["warnings"])
+
+
+def test_a_probe_that_another_probe_owns_still_fails(tmp_path):
+    probes = [_probe("alpha", ["sales report"]),
+              _probe("beta", ["sales report"])]
+    report = evaluate(_instance(tmp_path, probes), str(tmp_path))
     assert report["summary"]["ok"] is False
+    assert all(p["route"] != "needs-argument" for p in report["probes"])
 
 
 def test_an_override_that_supplies_the_argument_makes_it_pass(tmp_path):
@@ -146,6 +160,31 @@ def test_a_declared_refusal_reason_mismatch_is_a_warning(tmp_path):
     assert trap["status"] == "wrong_reason"
     assert report["summary"]["ok"] is True          # refused is what matters
     assert any("different reason" in w
+               for w in report["summary"]["warnings"])
+
+
+def test_an_answered_auto_trap_is_a_warning_not_a_build_failure(tmp_path):
+    """A synthesized trap can be answerable by construction (its own question
+    supplies an identifier as the required argument). Keep it visible, but do
+    not fail a build on a heuristic the compiler can see is broken."""
+    def store_sales(store):
+        return {"store": store}
+    # the digit makes the raw name identifier-like, which is how the trap
+    # question supplies its own argument
+    probes = [_probe("store2_sales", ["store sales"], fn=store_sales, args={
+        "store": {"type": "string", "required": True}})]
+    inst = _instance(tmp_path, probes)
+    _write_bank(tmp_path / "traps.json", [
+        {"q": "store sales store2_sales", "expect_refusal": True,
+         "note": "auto-synthesized misuse trap for store2_sales"}])
+    report = evaluate(inst, str(tmp_path))
+    trap = next(t for t in report["traps"]
+                if t["q"] == "store sales store2_sales")
+    assert trap["kind"] == "auto" and trap["status"] == "answered"
+    assert report["summary"]["answered_auto_traps"] == 1
+    assert report["summary"]["answered_traps"] == 0
+    assert report["summary"]["ok"] is True
+    assert any("auto-synthesized trap" in w
                for w in report["summary"]["warnings"])
 
 
@@ -520,3 +559,15 @@ def test_doctor_reports_the_build_check(tmp_path, monkeypatch):
     assert "build" in checks
     assert checks["build"]["ok"] is True
     assert "routable" in checks["build"]["detail"]
+
+
+def test_the_trap_guard_skips_a_probe_whose_name_supplies_its_argument():
+    """A required string arg can capture an identifier-like probe name, so the
+    synthesized 'misuse' question would be answerable. No auto trap for it —
+    a human trap still can. Found by sweeping 23 real instances."""
+    from neuralosd.banks import _trap_is_a_valid_refusal_guard
+    caged = _probe("store2_sales", ["store sales"], args={
+        "store": {"type": "string", "required": True}})._probe
+    assert _trap_is_a_valid_refusal_guard(caged) is False
+    plain = _probe("refund_payment", ["refund payment"])._probe
+    assert _trap_is_a_valid_refusal_guard(plain) is True

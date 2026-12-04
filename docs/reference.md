@@ -462,13 +462,22 @@ Report:
 }
 ```
 
-`route` is `ok` (won its own question), `wrong` (another probe won),
-`refused`, `model` (deferred to the fallback), `no-trigger` or `error`.
-`execute` is `ok`, `empty`, `error`, `skipped` (confirm/no arguments),
-`budget` or `not-run`. Trap `status` is `refused`, `wrong_reason`,
-`deferred` or `answered` (a failure). `summary.ok` requires every route to be
-`ok`, no unextractable required argument, no execution error, no shape drift
-and no answered trap.
+`route` is `ok` (won its own question and its arguments extracted),
+`needs-argument` (the probe IS the selection, but its trigger carries no
+value a required argument needs — how caged probes work; a warning),
+`wrong` (another probe won), `refused`, `model` (deferred to the fallback),
+`no-trigger` or `error`. `execute` is `ok`, `empty`, `error`, `skipped`
+(confirm/no arguments), `budget` or `not-run`. Trap `status` is `refused`,
+`wrong_reason`, `deferred` or `answered`; `kind` is `declared` (a
+human-written bank trap) or `auto` (synthesized). An answered DECLARED trap
+fails the build; an answered auto trap is a warning, because a synthesized
+question can supply its own argument by construction.
+
+`summary.ok` requires every route to be `ok` or `needs-argument`, no
+execution error, no shape drift and no answered declared trap. The headline
+counts `routable` (ok + needs-argument), `needs_argument`, and
+`answered_as_asked` (ok only); `deterministic_share` is the latter over the
+total.
 
 ### `compare_reports(baseline, current)`
 
