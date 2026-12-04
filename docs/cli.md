@@ -15,7 +15,7 @@ Conventions used everywhere below:
 | **Create & deploy** | `init` · `deploy` · `door` (`list`/`stop`/`proxy`) · `backends` · `sidecar` |
 | **Ask & serve** | `ask` · `serve` · `reason` · `browser` |
 | **Author capabilities** | `build` · `pi` · `temporal` · `gaps` · `synonyms` · `transfer` · `shadow` · `feedback` · `mothball` · `drift` · `snapshot` |
-| **Verify & observe** | `golden` · `truth` · `invariants` · `calibrate` · `lint` · `openapi` · `diff` · `slo` · `fleet` · `badge` · `doctor` · `audit` |
+| **Verify & observe** | `golden` · `truth` · `invariants` · `shapes` · `calibrate` · `lint` · `openapi` · `diff` · `slo` · `fleet` · `badge` · `doctor` · `audit` |
 | **Act & watch** | `actuate` · `watch` · `roles` · `scrub` |
 | **Plasma (EDR)** | `plasma` (`catalog`/`init`/`probes`/`call`/`plan`/`apply`/`pending`/`health`) |
 | **Plugins** | `plugin` (`list`/`inspect`/`enable`/`disable`/`test`/`new`/`sources`/`providers`/`doctor`/`lock`/`install`) |
@@ -291,6 +291,11 @@ neuralosd golden --dir ./global-sales --receipts --audit --by ada --source "PR #
 
 Every golden question must route to its probe and return the recorded value; `--expect-refusal` pins questions that must keep refusing (traps). `--record` adds new verified Q/A pairs; `--receipts` prints who verified what; `--audit` writes the receipt into the bank.
 
+When the instance has frozen result shapes (`shapes.json`), every answer is
+also compared against them: a removed key or changed type fails the case
+(`SHAPE DRIFT`), an added key is reported as a note. `doctor` counts drift as
+a failure too.
+
 ### `truth` — run the truth oracle
 
 ```sh
@@ -306,6 +311,31 @@ neuralosd invariants --dir ./global-sales
 ```
 
 Property-based checks that must hold for every observation (non-negative totals, referential integrity, `lte_1` expectations for ratio metrics, …).
+
+### `shapes` — observe and freeze each probe's result shape
+
+```sh
+neuralosd shapes ./global-sales --record
+neuralosd shapes ./global-sales
+neuralosd shapes ./global-sales --question 'revenue_by_period=revenue for q3 2026'
+```
+
+`--record` runs every read-only probe once and freezes its answer structure in
+`shapes.json` — types and keys, never values, never row counts. Without
+`--record` it re-observes and diffs against the freeze:
+
+- **DRIFT** — a key disappeared or a type changed. The probe broke the shape
+  its clients rely on; exit 1.
+- **GROWN** — a key was added. Reported as a note, exit 0.
+
+`confirm=True` probes are skipped, never run unconfirmed. A caged argument
+the probe's own first trigger cannot supply is skipped and reported; pass
+`--question name=question` to give it one. The frozen shape is also published
+as the per-instance OpenAPI `results` schema. Nothing is cached or audited,
+and the fingerprint holds no values.
+
+Use it after a `build`/`reason` adds probes, before a release, or in CI to
+catch a bridge change that silently reorganised a digest.
 
 ### `calibrate` — learn per-probe confidence gates
 

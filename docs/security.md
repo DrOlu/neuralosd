@@ -127,7 +127,10 @@ tool). `invalid`, `expired` and `already_used` are distinct.
   audit query, bounded identity strings.
 - Agent state: bounded session rows, trace events per run, idempotency
   entries, run records, budget maps and cached instance counts.
-- The router's row cap and result gate bound probe output.
+- The router's row cap (200) and byte ceiling (1 MiB) bound probe output on
+  every surface; rows are sliced before masking, and a trimmed answer says so
+  in `truncated`. A per-request PII policy disables the shared probe-result
+  cache, so a payload masked for one caller is never served to another.
 
 ## Known limits
 

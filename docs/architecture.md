@@ -238,12 +238,18 @@ Each step is tried before the next; the model is step 5 of 6.
 | **1. Normalize** | Rewrite possessives ("Ireland's top customers" → "top customers in Ireland") from enum values | No |
 | **2. Cache** | Check TTL cache keyed by (normalized question, menu version) | No |
 | **3. Retrieve** | Lexical top-K: score question against probe triggers/name/description | No |
-| **4. Fast path** | If rank-1 probe's required args are extractable with certainty, execute directly | No |
-| **5. Model fallback** | Give the model the top-K subset; it picks and fills the call | **Yes** |
+| **4. Fast path** | If rank-1 probe's required args are extractable with certainty, execute directly; the chosen call also reuses a TTL/LRU cache keyed by (probe, args, menu version) | No |
+| **5. Model fallback** | Give the model the top-K subset with each probe's DECLARED argument schema; it picks the probe and the extractor fills what the question proves | **Yes** |
 | **6. Gate** | If `results` is empty/None → refuse (exit 2 / HTTP 422) | No |
 
 **Steps 1–4 resolve ~80% of questions without the model.** The model is
 needed only for novel phrasings that the lexical retrieval can't pattern-match.
+
+**Every answer is bounded on the way out.** Rows are sliced to
+`NEURALOSD_MAX_ROWS` (200) before the PII mask, then the serialized answer is
+trimmed to `NEURALOSD_MAX_RESULT_BYTES` (1 MiB); both are recorded under
+`truncated`. The model's tool output is capped separately at 50 rows with a
+visible marker. Caches never store an uncapped payload.
 
 ### 5.2 The fast path (step 4)
 

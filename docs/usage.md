@@ -178,6 +178,27 @@ neuralosd ask --instance-dir ./inst --model "what did we earn"   # -> model
 The model routes; it does not answer. It may only call the instance's real
 probes, and those still execute in the data layer, so results stay verified.
 
+**What the model is shown (3.11.4).** Each probe's tool schema is built from
+its declaration — argument names, enums, patterns, ranges and defaults — not
+from the lifted wrapper's `(**kwargs)` signature. Before this, a classic
+`needle_menu.json` instance gave the selector an empty properties block, and
+it had to guess argument names the menu already declared.
+
+**Hybrid arguments.** After the model picks a probe, the deterministic
+extractor runs on the same question and fills what it can *prove*: a grounded
+value replaces an invented one ("year to date" → `2025` for "total sales for
+2025"), and a longer grounded span replaces a shorter one (the year the
+engine dropped from "november 2025"). Extractor defaults that do not appear
+in the question are never substituted, so the engine keeps what only it can
+infer. Anything the declaration cannot validate is refused as
+`invalid_arguments` with the detail.
+
+**Menu/callable drift warns at load.** If a menu entry and its callable
+disagree about arguments — a parameter added to `instance.py` and not to
+`needle_menu.json` — `MenuDriftWarning` is emitted once per probe per process,
+in both directions. A callable default satisfies a menu-declared required
+argument.
+
 **Thread safety.** The on-device engine is not thread-safe — building two
 engines on two threads **segfaults the process** (reproduced with six parallel
 `/ask` calls against `serve --model`). All model work therefore runs behind a

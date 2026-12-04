@@ -146,6 +146,11 @@ curl -s -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
  "menu_version": "272811b192f4", "duration_ms": 12}
 ```
 
+An answer may also carry `probe_cached: true` (served from the
+`(probe, args)` result cache rather than a repeat of the same question) and
+`truncated` when a row/byte cap trimmed the payload. An `invalid_arguments`
+refusal additionally carries the attempted call under `invalid_arguments`.
+
 A refusal is `422` with `ok: false`, `code: "refused"`, the bare
 `refusal_reason`, and the gate/menu versions. The reason is never translated
 into a guess. The four reasons are `no_probe_matches`, `action_intent`,

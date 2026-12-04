@@ -56,6 +56,86 @@ it's what makes it safe for regulated environments.
 | Errors are silent | Discards are **visible** |
 | Deployment = "it should work" | Deployment = **verified end to end** |
 
+## What's new in 3.11 — the declaration is enforced
+
+Five releases (3.11.0–3.11.4; 3.11.5 syncs a component snapshot) turned
+things a probe *promised* into things the runtime *checks*. Each is designed
+for a specific moment in an instance's life.
+
+### Bad tool calls are refused, not crashed
+
+The model fallback's arguments are validated against the probe's declaration
+before the probe runs. An unknown keyword or a missing required argument is a
+typed `invalid_arguments` refusal carrying the probe, the attempted arguments
+and the errors — not a `TypeError` dressed up as data. The check is lenient
+where the menu is narrower than the data layer (an enum miss that matches the
+declared pattern still runs) and never clamps a number.
+
+**Use it when** you run `--model` over a menu with caged arguments: the
+refusal tells you whether the question or the declaration needs fixing.
+
+### Answers cannot flood a client or the model
+
+Every answer is capped at 200 rows (`NEURALOSD_MAX_ROWS`) and 1 MiB
+(`NEURALOSD_MAX_RESULT_BYTES`), applied after the PII mask and before the
+cache; a trimmed answer says so in `truncated`. The on-device model's copy is
+capped at 50 rows with a visible marker. Rows are sliced *before* masking, so
+a 50k-row probe no longer walks the masker to keep 200.
+
+**Use it when** an instance is exposed over HTTP/MCP or to an agent: one
+runaway probe can no longer turn every response into megabytes.
+
+### Result shapes are observed, frozen and published
+
+`neuralosd shapes <dir> --record` runs each read-only probe once and freezes
+its structure in `shapes.json` — types and keys, never values. Self-test
+replays report a removed key or changed type as drift (a broken probe) and an
+added key as a note, and the per-instance OpenAPI publishes the shape as the
+`results` schema for generated clients.
+
+**Use it when** a bridge changes, before a release, or in CI — and to give an
+embedded client real types instead of free-form JSON.
+
+### The model finally sees the menu it is choosing from
+
+The on-device selector's tool schemas are built from the probe declaration
+(enums, patterns, ranges, defaults) instead of the wrapper's blind signature,
+and after a tool call the deterministic extractor fills what the question
+proves better: "total sales for 2025" no longer answers year-to-date, and
+"november 2025" keeps its year.
+
+**Use it when** routing matters more than latency — a fresh menu with caged
+arguments is now legible to a 121M selector.
+
+### One execution per call
+
+Probe results are cached by `(probe, args)`, not by question text, with
+single-flight. "Sales last month" and "revenue last month" cost one 60-second
+report job, not two; concurrent identical asks coalesce. Answers from this
+cache carry `probe_cached: true`.
+
+**Use it when** probes are expensive (ERP reports, large joins) or `serve`
+fields bursty traffic.
+
+### Operational hygiene you can feel
+
+- **Menu/callable drift warns at load.** If `needle_menu.json` and the
+  callable disagree about arguments, `MenuDriftWarning` says so before a
+  question fails.
+- **The model engine cache is LRU-bounded** (4 engines) and keyed on the full
+  argument specs, so a menu edit builds a fresh engine instead of serving a
+  stale schema.
+- **Birth traps are written in one pass**, not one rewrite per probe, and
+  scoring inputs are tokenized once per menu.
+
+## What's new in 3.10 — clean conversations
+
+The model fallback keeps one loaded engine per menu but now clears its
+conversation before every question. Before this, all questions joined one
+thread: on a 24-question check the shipped path picked the right probe 7
+times; with a reset it picked 18. macOS binaries are Arm-only from this
+release.
+
 ## What's new in 3.9.1 — `neuralosd embed` + bounded caches
 
 The embed story is now a first-class CLI surface: `neuralosd embed info`

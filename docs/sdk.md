@@ -85,6 +85,14 @@ message:
 A 422 always carries the full envelope (`probe`, `scores`, `discarded`), so a
 client can explain the refusal instead of printing "error".
 
+**Envelope keys that matter to a client (3.11).** `cached` means the question
+was answered before; `probe_cached` means a *different* question resolved to
+the same `(probe, args)` call and reused its result. `truncated` appears only
+when a cap trimmed the answer (`rows` and/or `bytes`, each with
+`*_total`/`*_returned`), so a shortened answer never looks complete. An
+`invalid_arguments` refusal carries the attempted call under
+`invalid_arguments` — probe, arguments and errors.
+
 **Typed results (3.11.2).** A probe's answer shape is OBSERVED, not declared:
 `neuralosd shapes <instance_dir> --record` freezes each probe's structure in
 `shapes.json` (types and keys, never values), and the per-instance OpenAPI

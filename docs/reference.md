@@ -136,7 +136,7 @@ from neuralosd import (
 
 ## neuralosd.probe
 
-### `@probe(description, triggers, args, pii, conf_gate, tier, name, confirm)`
+### `@probe(description, triggers, args, pii, conf_gate, tier, name, confirm, min_coverage)`
 
 Decorator that turns a function into a routing-ready capability.
 
@@ -150,6 +150,7 @@ Decorator that turns a function into a routing-ready capability.
 | `tier` | `str` | `"in-process"` | Execution tier: `"in-process"`, `"sandbox:boxlite:NAME"`, or `"sandbox:msb:NAME"`. |
 | `name` | `str` | function `__name__` | Override the probe name. |
 | `confirm` | `bool` | `False` | Require HITL confirmation before execution. |
+| `min_coverage` | `float` | `None` | Fraction of the probe's best trigger the question must contain before the deterministic path executes it. |
 
 **Returns:** the decorated function with `._probe` attribute (ProbeMeta).
 
@@ -203,6 +204,29 @@ Dataclass attached to every `@probe`-decorated function as `._probe`.
 | `tier` | `str` | Execution tier. |
 | `confirm` | `bool` | Whether HITL confirmation is required. |
 | `function` | `Callable` | The decorated function. |
+| `min_coverage` | `float` | Minimum trigger coverage for the deterministic path. |
+
+### `validate_args(meta, args, lenient=False)`
+
+Checks a call against the probe's declaration. Returns a list of
+human-readable errors (empty = valid); never clamps a value.
+
+- **strict** (`lenient=False`, the by-name `/probes/<name>/run` path):
+  enum membership, pattern `fullmatch`, integer type and range.
+- **lenient** (`lenient=True`, model-generated calls): an enum miss is
+  accepted when the value matches the declared `pattern` ("nov 2026" for a
+  `november`-only enum) and a numeric string is coerced. Unknown arguments,
+  missing required arguments, non-numeric integers and out-of-range numbers
+  are errors in both modes.
+
+A callable default for an argument removes its "required" obligation in both
+modes.
+
+### `InvalidArgumentsError(details)`
+
+Raised when a model-generated run produced no valid call. `details` is a list
+of `{"probe", "arguments", "errors"}`; the router turns it into a
+`refusal_reason: "invalid_arguments"` envelope carrying the same detail.
 
 ---
 
@@ -319,11 +343,20 @@ Execute the full pipeline for one question.
     "normalized": str,       # possessive-normalized question
     "probe": str,            # probe name that answered
     "menu_version": str,     # menu hash
-    "mode": str,             # "deterministic" | "retrieval" | "full-menu"
+    "mode": str,             # "deterministic" | "model" | "confirmed" | …
     "confidence": float,     # model confidence (None for deterministic)
     "latency_ms": int,       # total latency
-    "cached": bool,          # True if served from cache
+    "cached": bool,          # served from the QUESTION cache
+    "probe_cached": bool,    # served from the (probe, args) result cache
     "results": Any,          # probe output (list, dict, or value)
+    "truncated": {           # only when a cap trimmed the answer
+        "rows": {"rows_total": int, "rows_returned": int},
+        "bytes": {"bytes_total": int, "bytes_returned": int},
+    },
+    "refusal_reason": str,   # bare token on a refusal
+    "invalid_arguments": [   # only on an invalid_arguments refusal
+        {"probe": str, "arguments": dict, "errors": [str]},
+    ],
     "error": str,            # only present on failure
     "verification": {        # the proof band, not a correctness guarantee
         "level": str,        # "golden" | "execution" | "execution-error" | "refused"
@@ -342,6 +375,55 @@ in the human-written `golden.json` bank and routed to the expected probe;
 (a mismatch downgrades the answer to `execution` and reports `failed`).
 `oracle_available` means an independent `truth.json` check exists for the
 probe, not that it ran for this ask.
+
+**Caps.** Every answer is capped at 200 rows
+(`NEURALOSD_MAX_ROWS` / `router.json` `max_rows`) and 1 MiB
+(`NEURALOSD_MAX_RESULT_BYTES`, `0` disables). Rows are sliced before PII
+masking; the byte ceiling then trims row lists only. Both are recorded under
+`truncated`, so a capped answer never looks complete.
+
+**Two caches, two keys.** `cached` means the normalized QUESTION was answered
+before; `probe_cached` means a different question resolved to the same
+`(probe, args)` call and reused its result. The probe cache is in-memory,
+TTL/LRU-bounded (`NEURALOSD_RESULT_CACHE_MAX`, default 256) and coalesces
+concurrent identical calls. `probe_cached` is never set when a per-request
+PII policy is active.
+
+## neuralosd.shapes
+
+Result-shape fingerprints: the structure a probe's answer actually has —
+types and keys, never values.
+
+### `fingerprint(value)`
+
+A JSON-able shape: `{"type": ...}`, objects carry `keys`, arrays carry
+`items` (up to 50 rows merged, absent keys marked `optional`). Nesting is
+capped at four levels; deeper structure is recorded as `any`.
+
+### `diff_shapes(expected, actual, path="results")`
+
+Returns `(drift, notes)`. A key **removed** or a type **changed** is drift (a
+broken probe); a key **added** is a note (the probe grew). Golden and
+`doctor` self-tests fail on drift and report notes.
+
+### `load_shapes(instance_dir)` / `save_shapes(instance_dir, shapes)`
+
+Read and atomically write `shapes.json`. A missing file is an empty freeze;
+an unreadable one is an error (an instance must not silently forget what it
+promised).
+
+### `to_json_schema(fingerprint)`
+
+A loose JSON Schema for the per-instance OpenAPI `results` field. Observed
+keys are never marked `required`, and `any` is the empty schema.
+
+### CLI
+
+```bash
+neuralosd shapes ./global-sales --record     # observe every probe, freeze
+neuralosd shapes ./global-sales              # exit 1 on drift
+neuralosd shapes ./global-sales --question 'revenue_by_period=revenue for q3 2026'
+```
 
 **Raises:** `NoResults` if nothing was produced.
 
