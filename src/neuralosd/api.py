@@ -32,8 +32,8 @@ from .hitl import ConfirmRequired, ConfirmStore
 from .openapi_api import ROUTES, build_spec
 from .probe import validate_args
 from .router import (GATE_VERSION, NoResults, REFUSAL_REASONS,
-                     _cap_result_rows, audit_fields, audit_source, jsonable,
-                     mask_pii)
+                     _cap_result_bytes, _cap_result_rows, audit_fields,
+                     audit_source, jsonable, mask_pii)
 
 MAX_BODY = 1 << 20          # 1 MiB
 MAX_OUTPUT = 8 << 20        # 8 MiB
@@ -810,9 +810,13 @@ class Handler(BaseHTTPRequestHandler):
             results = result
         else:
             results = None
-        results = jsonable(mask_pii(results))
+        router = s.inst.router
         results, truncated = _cap_result_rows(
-            results, getattr(s.inst.router, "max_rows", 200) or 200)
+            results, getattr(router, "max_rows", 200) or 200)
+        results = jsonable(mask_pii(results))
+        results, truncated = _cap_result_bytes(
+            results, getattr(router, "max_result_bytes", 1 << 20),
+            truncated)
         env = {"ask_id": uuid.uuid4().hex[:12], "ts": time.time(),
                "question": name, "normalized": name, "probe": name,
                "menu_version": s.inst.router.menu_version,

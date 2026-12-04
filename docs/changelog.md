@@ -1,5 +1,57 @@
 # Changelog
 
+## 3.11.4 — the model sees the menu; one execution per call
+
+Six optimizations, each removing a measured waste.
+
+- **The on-device model finally receives a menu probe's argument schema.**
+  `menu_backed_probes` wraps every lifted callable in `def wrapper(**kwargs)`,
+  and `model_bridge` built the needle tool schema from that signature — so
+  for every classic `needle_menu.json` instance the model saw
+  `{"type": "object", "properties": {}}` and had to guess argument names,
+  enums and patterns the menu already declared. The schema is now built from
+  `ProbeMeta.args` (`values`→`enum`, `pattern`, `min`/`max`→
+  `minimum`/`maximum`, callable defaults decide `required`) and attached as
+  the tool's `_needle_tool`, bypassing `needle.tool`'s signature rebuild.
+  `inspect.signature` on the wrapper is honest too.
+- **Hybrid arguments: the model picks the probe, the extractor fills what
+  the question proves.** The engine emitted "year to date" for "total sales
+  for 2025" and dropped the year from "november 2025". After a tool call, the
+  deterministic extractor runs per argument: a grounded value replaces an
+  invented one, and a LONGER grounded span replaces a shorter one (the year
+  the engine dropped). Extractor defaults that do not appear in the question
+  are never substituted.
+- **Probe results are cached by `(probe, args)` with single-flight.** The
+  ask cache is keyed by question text, so "sales last month" and "revenue
+  last month" ran the same 60s report twice — probes are pure functions of
+  their args by contract. A TTL/LRU in-memory cache (`NEURALOSD_RESULT_CACHE_MAX`,
+  default 256) now serves the second phrasing, and a per-key lock coalesces
+  concurrent identical calls so N requests do not become N executions. An
+  answer from it carries `probe_cached: true`; a per-request PII policy
+  disables it.
+- **Rows are capped before masking, then a byte ceiling applies.** A probe
+  that returned 50k rows had every row PII-masked before 49,800 were thrown
+  away; the slice now comes first. A row cap never bounded string sizes, so
+  `NEURALOSD_MAX_RESULT_BYTES` (default 1 MiB, `0` disables) trims row lists
+  until the serialized answer fits and records `truncated.bytes`. Both the
+  router and `/probes/<name>/run` apply the same order; a probe-cache hit
+  keeps the truncation markers from when it was stored.
+- **Birth traps are written in one pass.** `_synthesize_birth_traps` called
+  `synthesize_trap_for` per probe, and each call loaded and rewrote the whole
+  `traps.json` — O(n²) bytes at every instance construction. The new
+  `synthesize_traps_for` loads once, adds every missing trap, writes once;
+  `synthesize_trap_for` remains as a one-probe wrapper.
+- **Static scoring inputs are computed once per menu.** `score_probe`
+  re-tokenized every trigger, name and description on every ask, and
+  `_normalize` rebuilt the enum vocabulary from scratch. Both are cached on
+  the `ProbeMeta` / router now (`_lex_tokens`, `_normalize_vocab`), refreshed
+  when probes are added.
+- Tests: `tests/test_optimizations_3114.py` (24) covers the empty-schema
+  regression on a lifted menu probe, required-vs-default, every hybrid rule,
+  cache hit/miss/TTL/disable/PII/single-flight, cap-before-mask, the byte
+  ceiling, marker survival on a cache hit, one-write trap synthesis and
+  one-time tokenization. Full suite 1805 passed, 3 skipped.
+
 ## 3.11.2 — a probe's result shape is observed, frozen and published
 
 - **A probe can now declare its result shape — by observation, not by

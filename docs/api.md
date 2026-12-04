@@ -161,8 +161,11 @@ curl -s -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
 ```
 
 - Unknown probe → `404`; invalid/missing/extra args → `400`.
-- Long row lists are capped (200 by default, `NEURALOSD_MAX_ROWS`); a capped
-  response carries `truncated` with `rows_total` and `rows_returned`.
+- Long row lists are capped (200 by default, `NEURALOSD_MAX_ROWS`) and the
+  serialized answer is byte-capped (1 MiB by default,
+  `NEURALOSD_MAX_RESULT_BYTES`); a capped response carries `truncated` with
+  `rows_total`/`rows_returned` and, when the byte ceiling trimmed it,
+  `bytes_total`/`bytes_returned`.
 - When the instance recorded result-shape fingerprints
   (`neuralosd shapes --record`), the per-instance OpenAPI publishes them as
   the `results` schema, so codegen clients get types from what the probe

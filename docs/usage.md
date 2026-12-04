@@ -822,12 +822,27 @@ truncated, and the envelope says so:
 ```
 
 The default cap is 200 rows (`NEURALOSD_MAX_ROWS`, or `max_rows` in
-`router.json`). The cap applies after PII masking, to the cached answer too,
-and on every surface — CLI, HTTP, MCP, mesh. A structured list under any
-other key (a month series, a schedule) is left whole: shortening a digest
-would answer a different question. The on-device model's tool output is
-capped separately and more tightly (50 rows, `NEURALOSD_MODEL_MAX_ROWS`),
-with a visible `_truncated` marker row.
+`router.json`). Rows are sliced BEFORE PII masking (masking never changes the
+row count, and walking 50k rows to keep 200 was pure waste), then a byte
+ceiling applies (`NEURALOSD_MAX_RESULT_BYTES`, default 1 MiB, `0` disables):
+long row lists are trimmed until the serialized answer fits, and
+`truncated.bytes` records the size before and after. The cap applies to the
+cached answer too and on every surface — CLI, HTTP, MCP, mesh. A structured
+list under any other key (a month series, a schedule) is left whole:
+shortening a digest would answer a different question. The on-device model's
+tool output is capped separately and more tightly (50 rows,
+`NEURALOSD_MODEL_MAX_ROWS`), with a visible `_truncated` marker row.
+
+**Probe results are cached by `(probe, args)`, not by question text.** Probes
+are pure functions of their arguments, so "sales last month" and "revenue
+last month" have the same answer; keying the cache by phrasing ran the same
+60-second report twice. The in-memory cache is TTL-bounded (`ttl`, default
+3600 s), LRU-bounded (`NEURALOSD_RESULT_CACHE_MAX`, default 256, `0`
+disables) and coalesces concurrent identical calls (single-flight): one
+thread runs the probe, the rest take its result. An answer served this way
+carries `probe_cached: true` (distinct from `cached`, the question cache). A
+per-request PII policy disables it, because a payload masked under one policy
+must never be served under another. The cache is per process.
 
 ### Result shapes are observed and frozen
 

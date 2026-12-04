@@ -8,6 +8,8 @@ that to exit 2 / HTTP 422. function_calls is never read (needle 3.0.3 leaves
 it empty even on success); results are the only gate.
 """
 import base64
+import collections
+import copy
 import hashlib
 import json
 import os
@@ -48,6 +50,89 @@ def _max_rows(config=None):
 
 
 ROW_KEYS = frozenset({"rows", "items", "records", "results"})
+
+# A row cap alone does not bound an answer: 200 rows of long strings can still
+# be tens of megabytes, and only `serve` has an output ceiling. The byte cap
+# trims row lists until the serialized answer fits, and says so.
+DEFAULT_MAX_RESULT_BYTES = 1 << 20
+
+
+def _max_result_bytes(config=None):
+    raw = os.environ.get("NEURALOSD_MAX_RESULT_BYTES")
+    if raw is None or str(raw).strip() == "":
+        raw = (config or {}).get("max_result_bytes",
+                                 DEFAULT_MAX_RESULT_BYTES)
+    try:
+        return max(0, int(raw))       # 0 disables the byte ceiling
+    except (TypeError, ValueError):
+        return DEFAULT_MAX_RESULT_BYTES
+
+
+DEFAULT_RESULT_CACHE_MAX = 256
+
+
+def _max_result_cache(config=None):
+    raw = os.environ.get("NEURALOSD_RESULT_CACHE_MAX")
+    if raw is None or str(raw).strip() == "":
+        raw = (config or {}).get("result_cache_max",
+                                 DEFAULT_RESULT_CACHE_MAX)
+    try:
+        return max(0, int(raw))       # 0 disables the probe-result cache
+    except (TypeError, ValueError):
+        return DEFAULT_RESULT_CACHE_MAX
+
+
+def _cap_result_bytes(results, limit, truncations=None):
+    """Trim row lists until the serialized answer fits `limit` bytes.
+
+    Runs AFTER the row cap and masking (masking changes string lengths), so
+    the measurement is what a client actually receives. Binary search on the
+    prefix, not a one-row-at-a-time loop: a 10 MB answer costs a handful of
+    serializations, not thousands. `truncated["bytes"]` records the size
+    before and after, so a byte-trimmed answer never looks complete.
+    """
+    trunc = truncations if truncations is not None else {}
+
+    def size(value):
+        return len(json.dumps(value, default=str,
+                              ensure_ascii=False).encode("utf-8"))
+
+    if not limit or limit <= 0:
+        return results, trunc
+    total = size(results)
+    if total <= limit:
+        return results, trunc
+
+    def shrink(items, make):
+        lo, hi, best = 1, len(items) - 1, 0
+        while lo <= hi:
+            mid = (lo + hi) // 2
+            if size(make(items[:mid])) <= limit:
+                best, lo = mid, mid + 1
+            else:
+                hi = mid - 1
+        return make(items[:best]) if best else make(items[:1])
+
+    for _ in range(10):
+        if isinstance(results, list) and len(results) > 1:
+            results = shrink(results, lambda kept: kept)
+            break
+        target_key = None
+        if isinstance(results, dict):
+            for key, value in results.items():
+                if isinstance(value, list) and len(value) > 1 \
+                        and str(key).lower() in ROW_KEYS:
+                    target_key = key
+                    break
+        if target_key is None:
+            break
+        results = shrink(
+            results[target_key],
+            lambda kept, k=target_key: {**results, k: kept})
+        if size(results) <= limit:
+            break
+    trunc["bytes"] = {"bytes_total": total, "bytes_returned": size(results)}
+    return results, trunc
 
 
 def _cap_result_rows(results, limit):
@@ -471,10 +556,24 @@ class pii_policy:
 
 
 def score_probe(meta: ProbeMeta, q_tokens):
+    # The probe's own tokens are STATIC (triggers, name, description) and
+    # were re-tokenized on every ask — 35 probes x ~10 triggers is a few
+    # hundred regex passes per question. Cache them ON the meta object: a
+    # menu edit produces a fresh ProbeMeta, so the cache cannot go stale.
+    cached = getattr(meta, "_lex_tokens", None)
+    if cached is not None:
+        trig_tokens, name_tokens, desc_tokens = cached
+    else:
+        trig_tokens = [tokens(trig) for trig in meta.triggers]
+        name_tokens = tokens(meta.name.replace("_", " "))
+        desc_tokens = tokens(meta.description)
+        try:
+            meta._lex_tokens = (trig_tokens, name_tokens, desc_tokens)
+        except Exception:  # noqa: BLE001 — a frozen meta just skips the cache
+            pass
     # The BEST single trigger match dominates, so a probe with one exact
     # phrase beats a probe with many partially-overlapping triggers.
     # (e.g. "how many rows" -> row_count, not list_rows.)
-    trig_tokens = [tokens(trig) for trig in meta.triggers]
     overlaps = [len(q_tokens & tt) for tt in trig_tokens]
     best = max(overlaps, default=0)
     s = 4.0 * best
@@ -491,8 +590,8 @@ def score_probe(meta: ProbeMeta, q_tokens):
     for tt in trig_tokens:
         covered_by_any |= (q_tokens & tt)
     s += 1.0 * len(covered_by_any)
-    s += 1.0 * len(q_tokens & tokens(meta.name.replace("_", " ")))
-    s += 0.3 * len(q_tokens & tokens(meta.description))
+    s += 1.0 * len(q_tokens & name_tokens)
+    s += 0.3 * len(q_tokens & desc_tokens)
     # EXACT PHRASE bonus: a trigger the question fully covers. Plural
     # normalisation made token overlaps coarse - "top genres" now matches a
     # probe merely mentioning "genre" as strongly as the probe triggered by
@@ -958,6 +1057,16 @@ class Router:
             cfg.get("refuse_disjunction", True))
         # Row cap applied to every answer (see _cap_result_rows).
         self.max_rows = _max_rows(cfg)
+        self.max_result_bytes = _max_result_bytes(cfg)
+        # Probe-result cache keyed by (probe, args), not by question text.
+        # Probes are pure functions of their args (the @probe contract), so
+        # "sales last month" and "revenue last month" have the same answer;
+        # keying by question paid for a second 60s report job for a synonym.
+        self._result_cache: "collections.OrderedDict[str, Any]" = \
+            collections.OrderedDict()
+        self._result_cache_max = _max_result_cache(cfg)
+        self._inflight: Dict[str, threading.Event] = {}
+        self._inflight_lock = threading.Lock()
         # Frozen result-shape fingerprints (shapes.py), when the instance
         # recorded them — consumed by the self-test diff and the OpenAPI
         # `results` schema, never by the routing decision.
@@ -989,6 +1098,9 @@ class Router:
             | tokens(m.name.replace("_", " "))
             for m in self.metas)) if self.metas else frozenset()
         self.menu_version = self._menu_version()
+        # Enum vocabulary for possessive normalization: static per menu, and
+        # it used to be rebuilt by walking every probe's args on every ask.
+        self._normalize_vocab = self._build_normalize_vocab()
         self._filter_vocab = self._build_filter_vocab()
         # Verification bands: a golden match (and its typed oracle, when the
         # item has one) raises the answer above plain execution. Loaded once;
@@ -1027,6 +1139,7 @@ class Router:
             | tokens(m.name.replace("_", " "))
             for m in self.metas)) if self.metas else frozenset()
         self.menu_version = self._menu_version()
+        self._normalize_vocab = self._build_normalize_vocab()
         self._filter_vocab = self._build_filter_vocab()
         self._load_verification_banks(self.config_dir)
 
@@ -1440,7 +1553,8 @@ class Router:
                         key=lambda x: -x[0])
         return [(m, s) for s, m in scored if s > 0][:k]
 
-    def _normalize(self, q):
+    def _build_normalize_vocab(self):
+        """Enum values worth normalizing possessives against, once per menu."""
         vals = []
         for m in self.metas:
             for spec in m.args.values():
@@ -1448,12 +1562,96 @@ class Router:
                 # raised TypeError before the gate could even run.
                 vals.extend(str(v) for v in (spec.get("values") or [])
                             if v is not None)
-        return normalize_possessive(q, [v for v in dict.fromkeys(vals)
-                                         if len(v) >= 3])
+        return [v for v in dict.fromkeys(vals) if len(v) >= 3]
+
+    def _normalize(self, q):
+        return normalize_possessive(q, self._normalize_vocab)
 
     def _key(self, normalized):
         return hashlib.sha1((normalized.lower() + "|" +
                              self.menu_version).encode()).hexdigest()
+
+    # -- probe-result cache: same call, same answer ------------------------
+    def _result_key(self, meta, kwargs):
+        """Identity of an EXECUTION: probe + arguments + menu version.
+
+        Returns None (no caching) when a per-request PII policy is in force:
+        another request may be allowed to see what this one must not, so a
+        payload masked under one policy must never be served under another.
+        """
+        if _PII_POLICY.get() is not None:
+            return None
+        try:
+            blob = json.dumps(kwargs, sort_keys=True, default=str)
+        except (TypeError, ValueError):
+            return None
+        one = f"{meta.name}|{blob}|{self.menu_version}|{bool(self.pii_mask)}"
+        return hashlib.sha1(one.encode()).hexdigest()
+
+    def _result_cache_get(self, key):
+        if not key or not self._result_cache_max:
+            return None
+        entry = self._result_cache.get(key)
+        if entry is None:
+            return None
+        ts, payload, trunc = entry
+        if time.time() - ts >= self.ttl:
+            self._result_cache.pop(key, None)
+            return None
+        self._result_cache.move_to_end(key)
+        return copy.deepcopy(payload), dict(trunc)
+
+    def _result_cache_put(self, key, payload, trunc):
+        if not key or not self._result_cache_max:
+            return
+        self._result_cache[key] = (time.time(), payload, dict(trunc))
+        self._result_cache.move_to_end(key)
+        while len(self._result_cache) > self._result_cache_max:
+            self._result_cache.popitem(last=False)
+
+    def _run_probe_cached(self, key, fn, kwargs):
+        """(payload, from_cache, truncations) for one probe execution.
+
+        Coalesces concurrent identical calls (single-flight): the first
+        thread runs the probe, the rest wait for its event and take the
+        cached payload. Without it, N identical asks to a 60s report probe
+        became N report jobs — the deterministic path is concurrent.
+        """
+        hit = self._result_cache_get(key)
+        if hit is not None:
+            payload, trunc = hit
+            return payload, True, trunc
+        if not key or not self._result_cache_max:
+            return fn(**kwargs), False, {}
+
+        with self._inflight_lock:
+            event = self._inflight.get(key)
+            leader = event is None
+            if leader:
+                event = threading.Event()
+                self._inflight[key] = event
+        if not leader:
+            # A follower: wait for the leader, then read the cache. If the
+            # leader failed (nothing cached), run the probe rather than
+            # propagate its failure to an unrelated request.
+            event.wait(timeout=min(max(self.ttl, 1), 300))
+            hit = self._result_cache_get(key)
+            if hit is not None:
+                payload, trunc = hit
+                return payload, True, trunc
+            return fn(**kwargs), False, {}
+        try:
+            raw = fn(**kwargs)
+            stored, trunc = _cap_result_rows(raw, self.max_rows)
+            if self.pii_mask:
+                stored = mask_pii(stored)
+            stored = jsonable(stored)
+            self._result_cache_put(key, stored, trunc)
+            return stored, False, trunc
+        finally:
+            with self._inflight_lock:
+                self._inflight.pop(key, None)
+            event.set()
 
     def _cache_load(self, key):
         """A cache hit must be a well-formed entry, or it is a miss.
@@ -1691,11 +1889,13 @@ class Router:
             results = [{"error": f"{type(exc).__name__}: {str(exc)[:200]}",
                         "_tool": meta.name}]
             mode = "confirmed-error"
+        results, truncated = _cap_result_rows(results, self.max_rows)
         _pii = _PII_POLICY.get()
         if (self.pii_mask if _pii is None else _pii):
             results = mask_pii(results)
         results = jsonable(results)
-        results, truncated = _cap_result_rows(results, self.max_rows)
+        results, truncated = _cap_result_bytes(results, self.max_result_bytes,
+                                               truncated)
         empty = results in (None, [], {})
         env = {"ask_id": ask_id, "ts": time.time(), "question": question,
                "normalized": normalized, "probe": meta.name,
@@ -1867,6 +2067,8 @@ class Router:
         retrieved = self._retrieve(normalized, k)
 
         results, used_probe, mode, conf = None, None, "retrieval", None
+        result_trunc: Dict[str, Any] = {}
+        probe_cached = False
         exec_kwargs = {}
         gate_reason_for_audit = None
         args_failed = False   # a probe matched but its args could not be
@@ -2000,7 +2202,8 @@ class Router:
                 mode = "deterministic"
                 used_probe = _meta.name
                 try:
-                    r = fn(**kwargs)
+                    r, probe_cached, result_trunc = self._run_probe_cached(
+                        self._result_key(_meta, kwargs), fn, kwargs)
                     if isinstance(r, dict):
                         r = {**r, "_tool": _meta.name}
                         results = [r]
@@ -2072,17 +2275,26 @@ class Router:
                 self._audit(abstain_env)
                 raise NoResults(abstain_env)
 
+        # Cap ROWS before masking: a probe that ignored its own "small
+        # results" promise used to have every one of 50k rows walked by the
+        # PII masker before 49,800 were thrown away. Masking never changes
+        # the row count, so slicing first is the same answer for less work.
+        results, truncated = _cap_result_rows(results, self.max_rows)
+        if result_trunc:
+            # A probe-cache hit was capped when it was stored; its marker must
+            # survive, or a replayed answer would look complete.
+            truncated = {**result_trunc, **truncated}
         # Per-request policy (an ACL may grant one agent PII visibility);
         # None means "use the instance default".
         _pii = _PII_POLICY.get()
         if (self.pii_mask if _pii is None else _pii):
             results = mask_pii(results)
-        # Mask first (it needs the original key types), then make the payload
-        # encodable: Decimal/date/bytes in a result must not 500 the service.
+        # Then make the payload encodable: Decimal/date/bytes in a result must
+        # not 500 the service.
         results = jsonable(results)
-        # Then cap: every probe promises small results, and an answer that
-        # ignores that promise must not ship a megabyte to every surface.
-        results, truncated = _cap_result_rows(results, self.max_rows)
+        # Finally the byte ceiling: a row cap does not bound string sizes.
+        results, truncated = _cap_result_bytes(results, self.max_result_bytes,
+                                               truncated)
         empty = results in (None, [], {}) or (isinstance(results, list)
                                               and len(results) == 0)
         discarded = self._discarded(used_probe, exec_kwargs, normalized, results)
@@ -2094,6 +2306,12 @@ class Router:
                "results": None if empty else results}
         if truncated:
             env["truncated"] = truncated
+        if probe_cached:
+            # A distinct key from `cached` (the ask cache): this answer was
+            # served from the PROBE-result cache, i.e. another question
+            # resolved to the same probe+args. Conflating them made an
+            # expired question-cache entry look like a hit.
+            env["probe_cached"] = True
         if discarded:
             env["discarded"] = discarded
         if empty:

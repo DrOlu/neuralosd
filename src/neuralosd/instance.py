@@ -109,19 +109,19 @@ class Instance:
         the router starts answering out-of-vocabulary phrasings. Idempotent.
         Golden items are NOT auto-added: they need human verification.
         """
-        from .banks import auto_traps_enabled, synthesize_trap_for
+        from .banks import auto_traps_enabled, synthesize_traps_for
         if not auto_traps_enabled() or not self.probes:
             return
         path = os.path.join(self.state_dir, "traps.json")
-        for p in self.probes:
-            meta = getattr(p, "_probe", None)
-            if meta is None:
-                continue
-            try:
-                synthesize_trap_for(meta, path)
-            except OSError as e:
-                print(f"warning: could not auto-trap {meta.name}: {e}",
-                      file=sys.stderr)
+        metas = [getattr(p, "_probe", None) for p in self.probes]
+        metas = [m for m in metas if m is not None]
+        try:
+            # One load, one write for the whole menu. Per-probe synthesis
+            # rewrote the growing bank n times (O(n²) bytes) at every load.
+            synthesize_traps_for(metas, path)
+        except OSError as e:
+            print(f"warning: could not auto-trap the menu: {e}",
+                  file=sys.stderr)
 
     @property
     def menu(self):

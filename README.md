@@ -226,7 +226,11 @@ The declaration is enforced, not advisory. Since 3.11.0 the runtime:
 - **freezes each probe's result shape** (`neuralosd shapes --record`,
   3.11.2) — types and keys, never values. Self-test replays report a removed
   key or changed type as drift (a broken probe) and an added key as a note,
-  and the per-instance OpenAPI publishes the shape as the `results` schema.
+  and the per-instance OpenAPI publishes the shape as the `results` schema;
+- **gives the on-device model the menu's argument schema** (3.11.4),
+  re-extracts arguments the question proves better than the engine did, and
+  **caches probe results by `(probe, args)`** with single-flight, so two
+  phrasings of a slow report cost one execution.
 
 ## Chains (multi-step answers)
 

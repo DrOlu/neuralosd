@@ -156,9 +156,189 @@ def _evict(limit: int) -> None:
             pass
 
 
+def _arg_defaults(meta) -> Dict[str, bool]:
+    """argname -> whether the CALLABLE gives it a default."""
+    fn = getattr(meta, "function", None)
+    if fn is None:
+        return {}
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return {}
+    return {n: p.default is not p.empty for n, p in sig.parameters.items()}
+
+
+def _declared_signature(meta):
+    """The probe's DECLARED arguments as an inspect.Signature.
+
+    Kept alongside `_needle_tool` so the wrapper is honest under
+    introspection: `inspect.signature(tool)` names the menu's arguments, not
+    the blind `(**kwargs)` of the lifting wrapper.
+    """
+    defaults = _arg_defaults(meta)
+    params = []
+    for name, spec in (meta.args or {}).items():
+        if not isinstance(spec, dict):
+            continue
+        required = spec.get("required", True) and not defaults.get(name, False)
+        default = (inspect.Parameter.empty if required
+                   else spec.get("default"))
+        kind = spec.get("type")
+        annotation = (int if kind in ("integer", "int")
+                      else float if kind in ("number", "float")
+                      else bool if kind == "boolean" else str)
+        params.append(inspect.Parameter(
+            name, inspect.Parameter.KEYWORD_ONLY,
+            default=default, annotation=annotation))
+    return inspect.Signature(params) if params else None
+
+
+def _tool_schema(meta) -> Dict[str, Any]:
+    """The needle tool schema, built from the probe's DECLARATION.
+
+    Building it from the wrapped callable's signature was blind for every
+    classic needle-menu instance: `menu_backed_probes` wraps each callable in
+    `def wrapper(**kwargs)`, so `build_schema` saw no properties and the
+    121M selector had to GUESS argument names, enums and patterns that the
+    menu already declared. The declaration is the contract the router routes
+    and extracts against; the model deserves the same one.
+
+    `values`/`enum` become a JSON-Schema `enum` on a string type, a `pattern`
+    type becomes `string` + `pattern`, and `min`/`max` become
+    `minimum`/`maximum` — exactly what needle uses to drive generation.
+    """
+    defaults = _arg_defaults(meta)
+    props, required = {}, []
+    for name, spec in (meta.args or {}).items():
+        if not isinstance(spec, dict):
+            continue
+        values = spec.get("values")
+        if values is None:
+            values = spec.get("enum")
+        kind = spec.get("type")
+        schema: Dict[str, Any] = {}
+        if values is not None:
+            schema["type"] = kind if kind in ("integer", "number", "boolean") \
+                else "string"
+            schema["enum"] = list(values)
+        elif kind in ("integer", "int"):
+            schema["type"] = "integer"
+        elif kind in ("number", "float"):
+            schema["type"] = "number"
+        elif kind == "boolean":
+            schema["type"] = "boolean"
+        else:
+            schema["type"] = "string"
+        if spec.get("pattern"):
+            schema["pattern"] = spec["pattern"]
+        if spec.get("min") is not None:
+            schema["minimum"] = spec["min"]
+        if spec.get("max") is not None:
+            schema["maximum"] = spec["max"]
+        if spec.get("description"):
+            schema["description"] = spec["description"]
+        if "default" in spec:
+            schema["default"] = spec["default"]
+        props[name] = schema
+        if spec.get("required", True) and not defaults.get(name, False):
+            required.append(name)
+    parameters: Dict[str, Any] = {"type": "object", "properties": props}
+    if required:
+        parameters["required"] = required
+    return {"name": meta.name,
+            "description": meta.description or meta.name,
+            "triggers": list(meta.triggers or []),
+            "parameters": parameters}
+
+
+def _declared_value(spec, question: str):
+    """The value THIS argument's own declaration names in the question.
+
+    `extract_args` refuses the whole probe when a menu marks an argument
+    required but the callable defaults it, so a period the pattern clearly
+    carries ("2025") never reached the hybrid. Here each argument stands on
+    its own: an enum value it names, else a pattern span it matches.
+    """
+    from ..router import match_enum_value
+    pattern = spec.get("pattern")
+    if pattern:
+        import re
+        try:
+            found = re.search(pattern, question)
+        except re.error:
+            found = None
+        if found:
+            # Pattern FIRST, and the FULL match: it copies the span
+            # ("november 2025"), while the enum can only name a value
+            # ("november") and silently drops the year the user wrote. Taking
+            # group(1) instead would keep only the month and lose the rest.
+            return found.group(0).strip()
+    values = spec.get("values")
+    if values is None:
+        values = spec.get("enum")
+    if values:
+        return match_enum_value(list(values), question)
+    return None
+
+
+def _hybrid_args(meta, kwargs: Dict[str, Any], question: str) -> Dict[str, Any]:
+    """Deterministic extraction wins where it is GROUNDED in the question.
+
+    The engine fills arguments from what it can see; the deterministic
+    extractor already parses the question with the declared pattern. On a
+    menu where a period pattern carries the year, the engine emitted
+    "year to date" for "total sales for 2025" while `extract_args` saw
+    "2025". The model picks the PROBE; the extractor fills what it can prove:
+
+    * a deterministic value that appears in the question replaces a model
+      value that does not (the model invented it);
+    * a longer deterministic span replaces a model value it contains (the
+      engine dropped the year: "november 2025" over "november");
+    * optional defaults the extractor fills are never substituted — they are
+      not evidence from the question.
+
+    Anything ambiguous keeps the model's choice, so the engine still owns
+    what it alone can infer.
+    """
+    if not question:
+        return kwargs
+    try:
+        from ..router import extract_args
+        det = extract_args(meta, question)
+    except Exception:  # noqa: BLE001 — extraction is an optimisation, not a gate
+        det = None
+    det = det or {}
+    ql = question.lower()
+    merged = dict(kwargs)
+    for name in (meta.args or {}):
+        dval = det.get(name)
+        spec = (meta.args or {}).get(name) or {}
+        if isinstance(spec, dict):
+            # Per-argument fallback: the declaration may name a LONGER span
+            # than extract_args (its enum branch returns "november" while the
+            # pattern sees "november 2025"), so prefer the declared span.
+            span = _declared_value(spec, question)
+            if span is not None and (dval is None
+                                     or len(str(span)) > len(str(dval))):
+                dval = span
+        if dval is None:
+            continue
+        mval = merged.get(name)
+        if mval is not None and dval == mval:
+            continue
+        ds = str(dval).strip().lower()
+        ms = str(mval).strip().lower() if mval is not None else ""
+        if not ds or ds not in ql:
+            continue           # not grounded: an extractor default
+        if mval is None or (ms and ms not in ql) or (ms and ms in ds):
+            merged[name] = dval
+    return merged
+
+
 def _wrap_probe(meta, called: List[str],
                 invalid: Optional[List[Dict[str, Any]]] = None,
-                order: Optional[List[str]] = None):
+                order: Optional[List[str]] = None,
+                holder: Optional[Dict[str, Any]] = None):
     """Expose one probe as a callable tool, recording that the model used it.
 
     Arguments are validated against the probe's declaration BEFORE the probe
@@ -171,7 +351,9 @@ def _wrap_probe(meta, called: List[str],
     and the router refuses with a typed reason.
 
     `order` records every attempt (valid or not) in call order, so result
-    attribution survives an invalid call that never ran a probe.
+    attribution survives an invalid call that never ran a probe. `holder`
+    carries the question being answered: the hybrid resolver needs it, and
+    engine runs are serialised under the model lock, so one slot is enough.
     """
     fn = getattr(meta, "function", None)
     if fn is None:
@@ -180,9 +362,12 @@ def _wrap_probe(meta, called: List[str],
         invalid = []
     if order is None:
         order = []
+    if holder is None:
+        holder = {}
 
     def call(**kwargs):
         order.append(meta.name)
+        kwargs = _hybrid_args(meta, kwargs, str(holder.get("question") or ""))
         errors = validate_args(meta, kwargs, lenient=True)
         if errors:
             invalid.append({"probe": meta.name,
@@ -200,10 +385,11 @@ def _wrap_probe(meta, called: List[str],
 
     call.__name__ = meta.name
     call.__doc__ = meta.description or meta.name
-    try:
-        call.__signature__ = inspect.signature(fn)
-    except (TypeError, ValueError):
-        pass
+    # The declaration, not the wrapper's blind (**kwargs) signature.
+    call._needle_tool = _tool_schema(meta)
+    sig = _declared_signature(meta)
+    if sig is not None:
+        call.__signature__ = sig
     call._neuralosd_probe = meta.name
     return call
 
@@ -224,18 +410,21 @@ def _get_engine(metas):
     called: List[str] = []
     invalid: List[Dict[str, Any]] = []
     order: List[str] = []
+    holder: Dict[str, Any] = {}
     tools = []
     for m in metas:
-        c = _wrap_probe(m, called, invalid, order)
+        # The wrapper carries its own `_needle_tool` (built from the probe
+        # declaration). `needle.tool(...)` would REBUILD the schema from the
+        # wrapper's signature and throw it away — the empty-schema bug.
+        c = _wrap_probe(m, called, invalid, order, holder)
         if c is None:
             continue
-        tools.append(needle.tool(
-            c, triggers=list(getattr(m, "triggers", []) or [])))
+        tools.append(c)
     if not tools:
         return None
 
     entry = {"engine": needle.Needle(tools=tools), "called": called,
-             "invalid": invalid, "order": order}
+             "invalid": invalid, "order": order, "holder": holder}
     _CACHE[key] = entry
     _evict(_cache_max())
     return entry
@@ -262,6 +451,7 @@ def model_ask(question: str, metas, max_steps: int = 8,
         called.clear()
         entry["invalid"].clear()
         entry["order"].clear()
+        entry["holder"]["question"] = question
         engine.reset()     # independent questions: drop earlier turns
         out = engine.run(question, max_steps=max_steps,
                          max_new_tokens=max_new_tokens)

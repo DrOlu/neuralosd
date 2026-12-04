@@ -49,6 +49,44 @@ def _trap_is_a_valid_refusal_guard(probe_meta) -> bool:
     return bool(foreign)
 
 
+def synthesize_traps_for(probe_metas, traps_path):
+    """Append every missing misuse trap in ONE read and ONE write.
+
+    `synthesize_trap_for` per probe rewrote the whole bank n times at every
+    instance construction — O(n²) bytes, and a 100-probe menu paid it before
+    it could answer a question. Returns the items it added.
+    """
+    if not auto_traps_enabled():
+        return []
+    path = os.fspath(traps_path)
+    bank = _load_bank(path)
+    if not isinstance(bank, dict):
+        bank = {"items": []}
+    items = bank.setdefault("items", [])
+    existing = {i.get("q") for i in items if isinstance(i, dict)}
+    added = []
+    for probe_meta in probe_metas:
+        if not _trap_is_a_valid_refusal_guard(probe_meta):
+            continue
+        first = (probe_meta.triggers or [""])[0]
+        q = f"{first} {probe_meta.name}".strip()
+        if q in existing:
+            continue
+        item = {"q": q, "expect_refusal": True,
+                "note": f"auto-synthesized misuse trap for {probe_meta.name}"}
+        items.append(item)
+        existing.add(q)
+        added.append(item)
+    if added:
+        bank.setdefault("_comment", _TRAP_COMMENT)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(bank, fh, indent=2, ensure_ascii=False)
+            fh.write("\n")
+        os.replace(tmp, path)
+    return added
+
+
 def synthesize_trap_for(probe_meta, traps_path):
     """Append probe_meta's misuse trap to the traps.json bank at traps_path.
 
@@ -56,30 +94,16 @@ def synthesize_trap_for(probe_meta, traps_path):
     the call is idempotent, deduped by q), or None when the gate is off or
     the probe cannot carry a valid auto trap.
     """
-    if not auto_traps_enabled():
+    added = synthesize_traps_for([probe_meta], traps_path)
+    if added:
+        return added[0]
+    if not auto_traps_enabled() or not _trap_is_a_valid_refusal_guard(
+            probe_meta):
         return None
-    if not _trap_is_a_valid_refusal_guard(probe_meta):
-        return None
+    # Already present: return the item so callers keep the old contract.
     first = (probe_meta.triggers or [""])[0]
-    q = f"{first} {probe_meta.name}".strip()
-    item = {"q": q, "expect_refusal": True,
+    return {"q": f"{first} {probe_meta.name}".strip(), "expect_refusal": True,
             "note": f"auto-synthesized misuse trap for {probe_meta.name}"}
-    path = os.fspath(traps_path)
-    bank = {}
-    if os.path.isfile(path):
-        with open(path, encoding="utf-8") as fh:
-            bank = json.load(fh) or {}
-    items = bank.setdefault("items", [])
-    if any(i.get("q") == q for i in items):
-        return item
-    items.append(item)
-    bank.setdefault("_comment", _TRAP_COMMENT)
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(bank, fh, indent=2, ensure_ascii=False)
-        fh.write("\n")
-    os.replace(tmp, path)
-    return item
 
 
 # ── v2.3.0: negative-feedback ingestion + oracle provenance ──────────
