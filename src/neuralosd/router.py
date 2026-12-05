@@ -1973,6 +1973,7 @@ class Router:
                          for m, s in retrieved[:3]]
 
         best, oor, args_failed, exec_cands = None, None, False, []
+        top_missing = False
         if retrieved:
             for _meta, _score in retrieved:
                 try:
@@ -1982,6 +1983,8 @@ class Router:
                     continue
                 if kwargs is None:
                     args_failed = True
+                    if _meta is retrieved[0][0]:
+                        top_missing = True
                     continue
                 if not _passes_coverage(_meta, tokens(normalized)):
                     continue
@@ -1997,6 +2000,18 @@ class Router:
                                    "score": round(_score, 3)})
                 if best is None or effective > best[0]:
                     best = (effective, _score, _meta, kwargs)
+
+        if (best is not None and top_missing
+                and best[2] is not retrieved[0][0]
+                and best[1] < retrieved[0][1]):
+            # The best-ranked probe is the RIGHT one but needs an argument
+            # the question does not carry ("dns records" for a probe that
+            # takes a zone). Answering with a STRICTLY lower-ranked
+            # executable probe is answering a DIFFERENT question — the
+            # substitution this system refuses elsewhere. A tie is genuine
+            # ambiguity, not substitution: the executable candidate is the
+            # one that can answer the question as asked.
+            best = None
 
         if best is None and oor is not None:
             return _done("out_of_range")
@@ -2092,6 +2107,7 @@ class Router:
                               # ambiguity is judged between THESE, not between
                               # the chosen one and a higher-scoring probe whose
                               # arguments did not extract
+            top_missing = False
             for _meta, _score in retrieved:
                 try:
                     kwargs = extract_args(_meta, normalized)
@@ -2100,6 +2116,8 @@ class Router:
                     continue
                 if kwargs is None:
                     args_failed = True
+                    if _meta is retrieved[0][0]:
+                        top_missing = True
                     continue
                 # A probe that opts into min_coverage must be substantially
                 # present in the question, not merely touching it.
@@ -2125,6 +2143,16 @@ class Router:
                 exec_cands.append((effective, _score, _meta, kwargs))
                 if best is None or effective > best[0]:
                     best = (effective, _score, _meta, kwargs)
+
+            if (best is not None and top_missing
+                    and best[2] is not retrieved[0][0]
+                    and best[1] < retrieved[0][1]):
+                # Never substitute a STRICTLY lower-ranked executable probe
+                # for the best-ranked one that merely needs an argument;
+                # refuse (or let the model fill it) instead of answering a
+                # different question. A tie is resolved in favour of the
+                # executable candidate.
+                best = None
 
             if best is None and oor is not None:
                 # The user named a value outside every candidate's declared

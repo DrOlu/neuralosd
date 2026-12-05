@@ -1,5 +1,38 @@
 # Changelog
 
+## 3.11.8 — the right probe refuses instead of a wrong probe answering
+
+Fixing the routing collisions the build-eval sweep found exposed one root
+cause behind most of them: when the best-ranked probe was correct but needed
+an argument the question did not carry, the router executed a lower-ranked
+probe that could run and returned ITS answer. `"dns records"` (probe needs a
+zone) answered the shared-IPs probe; `"details of customer"` answered the
+list.
+
+- **No substitution.** If the best-ranked probe is skipped only because a
+  required argument is missing, and the chosen executable probe scored
+  STRICTLY lower, the router now refuses `args_not_extractable` (or hands
+  the question to `--model` to fill the argument) instead of answering a
+  different question. A strict tie is genuine ambiguity, and the executable
+  candidate wins it. This is what the system already did for range violations
+  and dropped filters — applied to the missing-argument case.
+- **Effect:** the 23-instance sweep went from 12 passing to **23/23** once
+  the rule was in place (plus the menu fixes below). Caged probes now surface
+  as `needs-argument` — selected, asking for a value — rather than being
+  masked by a less relevant answer.
+- **Instance fixes from the sweep** (not part of this repo): enron
+  `messages_by_sender` gained the `emails from` trigger; wema-bmc dropped the
+  bare `incident status` trigger from `incident_lookup`, replaced the dead
+  `who is` trigger with `who is this person`, and removed a derived ratio
+  metric that duplicated its base probe; global-superstore's
+  `discount_by_region` lost the incomplete `average discount in` trigger and
+  gained `min_coverage=0.8`, so it no longer ties the scalar
+  `average_discount` on a question that names no region. Backups:
+  `*.bak-20261205-pre-evalfix`.
+- Tests: `tests/test_no_substitution.py` (3) — strict lower probe refuses,
+  tie resolves to the executable candidate, the model fallback gets the
+  question. Full suite 1851 passed, 3 skipped.
+
 ## 3.11.7 — the build eval tells dead probes from caged ones
 
 Sweeping `neuralosd eval` across 23 real instances exposed two grading

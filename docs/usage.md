@@ -851,6 +851,15 @@ misses the enum but matches the declared `pattern` still runs (`nov 2026` for
 a `november`-only enum), and a numeric string is coerced. It never clamps a
 number: out-of-range is refused, never silently corrected.
 
+**A different question is never substituted.** If the best-ranked probe is
+the right one but needs an argument the question does not carry — "dns
+records" for a probe that takes a zone — the router refuses
+`args_not_extractable` (or lets `--model` fill the argument) instead of
+executing a lower-ranked probe and returning its answer. A strict tie is
+genuine ambiguity, and the executable candidate wins it. Sweeping 23 real
+instances, this was the difference between `"account details"` answering
+about one account and silently answering "list accounts".
+
 **Every answer is row-capped.** A probe's docstring promises small results;
 since 3.11.0 the runtime enforces it. A top-level list (or a list under a
 `rows` / `items` / `records` / `results` key) longer than the cap is
