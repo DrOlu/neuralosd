@@ -33,7 +33,7 @@ from typing import Any, Dict, List, Optional
 
 from .banks import _trap_is_a_valid_refusal_guard, auto_traps_enabled
 from .router import ArgOutOfRange, extract_args
-from .shapes import diff_shapes, fingerprint
+from .shapes import client_view, diff_shapes, fingerprint
 
 EVAL_VERSION = 1
 BASELINE_FILE = "build_eval.json"
@@ -141,7 +141,11 @@ def _execute(meta, kwargs, shapes_map, budget_left):
                            "bytes": _bytes(out), "ms": ms, "shape": None}
     expected = (shapes_map or {}).get(meta.name)
     if expected is not None and not empty:
-        drift, notes = diff_shapes(expected, fingerprint(out))
+        # The freeze is what a CLIENT sees; compare like with like. `_rows`/
+        # `_bytes` deliberately keep measuring the raw return value (answer-cap
+        # compliance), which is a different question.
+        drift, notes = diff_shapes(expected,
+                                   fingerprint(client_view(meta.name, out)))
         row["shape"] = "drift" if drift else "ok"
         if drift:
             row["shape_drift"] = drift

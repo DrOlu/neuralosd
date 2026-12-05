@@ -40,6 +40,26 @@ _SCALARS = {bool: "boolean", int: "integer", float: "number", str: "string",
             type(None): "null"}
 
 
+def client_view(name: str, out):
+    """The answer a client receives for one probe's return value.
+
+    A dict result is a single row, so it is wrapped in a one-row list and
+    tagged with `_tool` — the same envelope the router returns
+    (router.py:1882, api.py:808, sidecar.py:157). A list is already a result
+    list and passes through. Anything else is not a result list and passes
+    through unchanged (the caller decides what that means).
+
+    Shape freezes and shape diffs MUST both go through this function: a
+    fingerprint of the raw return value describes something no client ever
+    sees, and compares as drift against a freeze recorded the client's way.
+    That was the eval false positive of 3.11.6–3.11.8: a dict probe froze as
+    an ARRAY of one tagged row, but eval fingerprinted the bare OBJECT.
+    """
+    if isinstance(out, dict):
+        return [{**out, "_tool": name}]
+    return out
+
+
 def fingerprint(value, depth: int = 0):
     """The structure of a result: types and keys, never values.
 

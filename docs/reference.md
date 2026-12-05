@@ -400,6 +400,14 @@ A JSON-able shape: `{"type": ...}`, objects carry `keys`, arrays carry
 `items` (up to 50 rows merged, absent keys marked `optional`). Nesting is
 capped at four levels; deeper structure is recorded as `any`.
 
+### ### `client_view(name, out)`
+
+The answer a client receives for one probe's return value: a dict becomes a
+one-row list tagged `_tool` (the router's envelope), a list passes through,
+anything else passes through unchanged. Freezes and diffs must both use it —
+fingerprinting the raw return value describes something no client sees.
+`shapes --record` and `eval --execute` both call it.
+
 ### `diff_shapes(expected, actual, path="results")`
 
 Returns `(drift, notes)`. A key **removed** or a type **changed** is drift (a

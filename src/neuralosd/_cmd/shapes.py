@@ -13,7 +13,8 @@ added is a note.
 """
 import json
 
-from ..shapes import diff_shapes, fingerprint, load_shapes, save_shapes
+from ..shapes import (client_view, diff_shapes, fingerprint, load_shapes,
+                      save_shapes)
 
 
 def _samples(inst, overrides):
@@ -44,14 +45,7 @@ def _samples(inst, overrides):
 
 def _observe(meta, kwargs):
     """Run one probe and return the fingerprint of what a client would see."""
-    out = meta.function(**kwargs)
-    if isinstance(out, dict):
-        results = [{**out, "_tool": meta.name}]
-    elif isinstance(out, list):
-        results = out
-    else:
-        results = out
-    return fingerprint(results)
+    return fingerprint(client_view(meta.name, meta.function(**kwargs)))
 
 
 def run(a):

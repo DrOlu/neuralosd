@@ -477,7 +477,9 @@ violated. Cheap, deterministic, and safe to run in CI.""",
         """Observes the ANSWER each probe actually returns and freezes its
 structure in `shapes.json` — types and keys, never values, never row counts.
 `--record` re-observes and saves; without it, compares every probe's live
-answer against the freeze and exits 1 on drift. A REMOVED key or a CHANGED
+answer against the freeze and exits 1 on drift. The fingerprint is the CLIENT
+view — a dict result is one row in a list tagged `_tool`, exactly what the
+router returns. A REMOVED key or a CHANGED
 type is drift (the probe broke its promise to clients); an ADDED key is a
 note, never a failure. `confirm=True` probes are skipped, never run
 unconfirmed; a caged argument its own first trigger cannot supply is skipped
@@ -507,7 +509,9 @@ are skipped and a time budget bounds the battery. --seed-golden appends the
 routings the run PROVED to golden.json as expect_probe cases — never a value.
 --save writes build_eval.json; --compare exits 1 when a previously routable
 probe stops routing, an executed probe errors, a result shape drifts, or a
-trap is answered.""",
+trap is answered. Shape drift is compared in the CLIENT envelope that
+`neuralosd shapes` froze — a dict result is the one-row list the router
+returns — so the two commands cannot disagree.""",
         "neuralosd eval DIR [--execute] [--budget SECONDS] "
         "[--question NAME=QUESTION ...] [--seed-golden] [--save] "
         "[--compare] [--json]",

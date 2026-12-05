@@ -1,5 +1,28 @@
 # Changelog
 
+## 3.11.9 — eval compares the shape a client actually receives
+
+- **The false shape drift is gone.** `eval --execute` fingerprinted the raw
+  return value of a probe, while `shapes --record` froze the CLIENT view — a
+  dict result becomes a one-row list tagged `_tool`, exactly what the router
+  returns. Every dict probe therefore reported `results: type array ->
+  object`: a scaffold whose `shapes` check said "0 drifted" had
+  `shape_drift: 8` and `ok: false` under eval. Both paths now call one helper,
+  `shapes.client_view(name, out)`, so they cannot diverge again.
+- **The drift gate is untouched.** A genuinely removed key or changed type
+  still fails both `shapes DIR` and `eval --execute`; renaming a probe's key
+  is the anti-cheat test. `_rows`/`_bytes` deliberately keep measuring the raw
+  return value (answer-cap compliance), and `shapes.json` is byte-identical
+  for existing instances — no re-freeze needed.
+- **Pinned from both sides:** the freeze for a dict probe carries `_tool`;
+  a CLI `--record` followed by `eval --execute` reports zero drift; lists
+  pass through unrescanned; scalars and strings pass; empty answers make no
+  shape claim; real drift still fails both commands; a pre-fix baseline that
+  said `drift` now saying `ok` is not treated as a regression.
+- Tests: 1856 passed, 3 skipped. Five new tests in `tests/test_eval.py` plus
+  two rewritten to freeze the client view (they had encoded the buggy
+  object-shaped contract).
+
 ## 3.11.8 — the right probe refuses instead of a wrong probe answering
 
 Fixing the routing collisions the build-eval sweep found exposed one root

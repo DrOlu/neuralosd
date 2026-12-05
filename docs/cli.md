@@ -307,7 +307,9 @@ skipped and `--budget` (seconds, default 60) bounds the battery.
 - `--save` writes `build_eval.json`; `--compare` keeps the baseline's OLD
   questions under test, so a trigger edit that breaks a client is caught,
   and exits 1 when a routable probe stops routing, an executed probe errors,
-  a shape drifts, or a trap is answered.
+  a shape drifts, or a trap is answered. Shape drift is compared in the
+  CLIENT envelope `neuralosd shapes` froze — a dict result is the one-row
+  list the router returns — so `eval` and `shapes` cannot disagree.
 
 This is a **build health** report, not an accuracy score: without a truth
 oracle or a value receipt it cannot know whether a number is right. `init`

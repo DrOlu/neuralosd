@@ -287,11 +287,19 @@ def test_execute_uses_the_question_override(tmp_path):
 
 # ── shape fingerprints ─────────────────────────────────────────────────────
 
+# What `shapes --record` actually writes for a dict-returning probe: the
+# CLIENT view — a one-row array whose object carries `_tool` (the router's
+# envelope). Freezing a bare object here was the bug: eval fingerprinted the
+# raw return value, so every dict probe "drifted" array -> object.
+DICT_FREEZE = {"type": "array",
+               "items": {"type": "object",
+                         "keys": {"count": {"type": "integer"},
+                                  "_tool": {"type": "string"}}}}
+
+
 def test_execute_reports_shape_drift_against_a_freeze(tmp_path):
     from neuralosd.shapes import save_shapes
-    save_shapes(str(tmp_path), {
-        "row_count": {"type": "object",
-                      "keys": {"count": {"type": "integer"}}}})
+    save_shapes(str(tmp_path), {"row_count": DICT_FREEZE})
     probes = [_probe("row_count", ["how many rows"],
                      fn=lambda: {"total": 5})]
     report = evaluate(_instance(tmp_path, probes), str(tmp_path),
@@ -304,15 +312,105 @@ def test_execute_reports_shape_drift_against_a_freeze(tmp_path):
 
 def test_a_matching_shape_is_ok(tmp_path):
     from neuralosd.shapes import save_shapes
-    save_shapes(str(tmp_path), {
-        "row_count": {"type": "object",
-                      "keys": {"count": {"type": "integer"}}}})
+    save_shapes(str(tmp_path), {"row_count": DICT_FREEZE})
     probes = [_probe("row_count", ["how many rows"],
                      fn=lambda: {"count": 5})]
     report = evaluate(_instance(tmp_path, probes), str(tmp_path),
                       execute=True)
     assert report["probes"][0]["shape"] == "ok"
     assert report["summary"]["ok"] is True
+
+
+def _write_probe_module(path, expr):
+    path.write_text(
+        "from neuralosd import probe\n"
+        "@probe(description='count rows', triggers=['how many rows'], "
+        "name='row_count')\n"
+        f"def row_count():\n    return {expr}\n", encoding="utf-8")
+
+
+def _record_via_cli(path):
+    from neuralosd._cmd import shapes as cmd
+    cmd.run(SimpleNamespace(dir=str(path), record=True, question=None,
+                            json=False))
+
+
+def test_eval_and_shapes_agree_on_a_recorded_dict_probe(tmp_path):
+    """THE regression: record through the CLI, then eval --execute. Before
+    the fix this was shape_drift == 1 on every dict probe."""
+    from neuralosd.shapes import load_shapes
+    from neuralosd._cmd._common import load_instance
+    _write_probe_module(tmp_path / "probes.py", "{'count': 5}")
+    _record_via_cli(tmp_path)
+    frozen = load_shapes(str(tmp_path))
+    assert frozen["row_count"]["items"]["keys"]["_tool"] == {"type": "string"}
+    assert frozen["row_count"]["items"]["keys"]["count"] == \
+        {"type": "integer"}
+    report = evaluate(load_instance(str(tmp_path)), str(tmp_path),
+                      execute=True)
+    assert report["summary"]["shape_drift"] == 0
+    assert report["summary"]["ok"] is True
+
+
+def test_a_list_probe_still_matches_its_freeze(tmp_path):
+    from neuralosd.shapes import fingerprint, save_shapes
+    rows = [{"id": 1, "amount": 2.0}]
+    save_shapes(str(tmp_path), {"rows_list": fingerprint(rows)})
+    probes = [_probe("rows_list", ["list rows"], fn=lambda: rows)]
+    report = evaluate(_instance(tmp_path, probes), str(tmp_path),
+                      execute=True)
+    assert report["probes"][0]["shape"] == "ok"
+    assert report["summary"]["shape_drift"] == 0
+
+
+def test_scalars_pass_through_and_empty_answers_make_no_claim(tmp_path):
+    from neuralosd.shapes import fingerprint, save_shapes
+    save_shapes(str(tmp_path), {"scalar_probe": fingerprint(5),
+                                "text_probe": fingerprint("five")})
+    probes = [_probe("scalar_probe", ["scalar probe"], fn=lambda: 5),
+              _probe("text_probe", ["text probe"], fn=lambda: "five"),
+              _probe("empty_probe", ["empty probe"], fn=lambda: {})]
+    report = evaluate(_instance(tmp_path, probes), str(tmp_path),
+                      execute=True)
+    by = _by_probe(report)
+    assert by["scalar_probe"]["shape"] == "ok"
+    assert by["scalar_probe"]["rows"] == 1
+    assert by["text_probe"]["shape"] == "ok"
+    assert by["empty_probe"]["shape"] is None
+    assert report["summary"]["shape_drift"] == 0
+
+
+def test_real_drift_still_fails_in_both_commands(tmp_path):
+    """The anti-cheat case: a renamed key must trip BOTH the shapes check
+    and eval --execute."""
+    from neuralosd._cmd import shapes as cmd
+    from neuralosd._cmd._common import load_instance
+    _write_probe_module(tmp_path / "probes.py", "{'count': 5}")
+    _record_via_cli(tmp_path)
+    _write_probe_module(tmp_path / "probes.py", "{'total': 5}")
+    # Invalidate the bytecode cache: a same-second rewrite with the same size
+    # otherwise loads the OLD module.
+    import shutil
+    shutil.rmtree(tmp_path / "__pycache__", ignore_errors=True)
+    with pytest.raises(SystemExit) as e:
+        cmd.run(SimpleNamespace(dir=str(tmp_path), record=False,
+                                question=None, json=False))
+    assert e.value.code == 1
+    report = evaluate(load_instance(str(tmp_path)), str(tmp_path),
+                      execute=True)
+    row = report["probes"][0]
+    assert row["shape"] == "drift"
+    assert any("count" in line for line in row["shape_drift"])
+
+
+def test_compare_does_not_fail_a_drift_to_ok_transition():
+    """A baseline written before the fix may say drift while the fixed run
+    says ok. That is an improvement, not a regression."""
+    base = {"probes": [{"probe": "a", "route": "ok", "execute": "ok",
+                        "shape": "drift", "ms": 5}], "traps": []}
+    cur = {"probes": [{"probe": "a", "route": "ok", "execute": "ok",
+                       "shape": "ok", "ms": 5}], "traps": []}
+    assert compare_reports(base, cur)["fail"] == []
 
 
 # ── golden seeding, baseline, comparison ───────────────────────────────────
