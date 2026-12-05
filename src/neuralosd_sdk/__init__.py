@@ -6,4 +6,4 @@ from .client import (  # noqa: F401
     RefusalError,
     TransportError,
 )
-__version__ = "3.11.9"
+__version__ = "3.11.10"
