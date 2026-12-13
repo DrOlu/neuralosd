@@ -34,6 +34,8 @@ ROUTES = [
      "Ask a natural-language question"),
     ("POST", "/v1/instances/{instance}/confirm/{token}", "ask",
      "Complete a pending HITL confirmation"),
+    ("POST", "/v1/confirm/{token}", "ask",
+     "Complete a pending HITL confirmation (single-instance shorthand)"),
     ("POST", "/v1/instances/{instance}/probes/{probe}/run", "probes",
      "Run one typed probe with explicit arguments"),
     ("GET", "/v1/instances/{instance}/requests/{request_id}", "ask",

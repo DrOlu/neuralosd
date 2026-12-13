@@ -1,5 +1,19 @@
 # Changelog
 
+## 3.11.15 — a refused apply is a refusal, and the shorthand confirms
+
+- **404 meant the wrong thing.** A write confirm that hit a change freeze (or
+  the daily cap) returned `not_found`, sending the caller to look for a missing
+  token. It now returns 409 with the envelope's bare `refusal_reason`; only an
+  unknown or already-used token stays 404. Both the first-class API and the
+  service route share the rule.
+- **The documented shorthand works.** `POST /v1/confirm/<token>` is the primary
+  instance's handler on a single-instance `serve`; the per-instance route is the
+  same code. Both are tested.
+- Tests: 2 new in `tests/test_api.py` (ask → 409 plan → shorthand confirm →
+  applied; frozen confirm → 409 `write_frozen`). Full suite 1889 passed,
+  3 skipped.
+
 ## 3.11.14 — write probes: plan, apply once, undo, refuse
 
 - **A write is a refusal-first capability, not a tool invocation.** A probe

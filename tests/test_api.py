@@ -66,6 +66,13 @@ def slow_probe():
        confirm=True)
 def submit_payroll():
     return {"submitted": True}
+
+
+@probe(description="Provision access", triggers=["provision access"],
+       confirm=True, write=True,
+       undo=lambda target, reason: None)
+def provision_access():
+    return {"ok": True, "_target": "usr-1"}
 '''
 
 GOLDEN = {"items": [
@@ -228,7 +235,7 @@ def test_health_is_ready_when_the_gate_refuses(tmp_path):
     code, body = _req(base, "GET", "/v1/instances/fake/health")
     assert code == 200, body
     assert body["ready"] is True
-    assert body["probes"] == 8
+    assert body["probes"] == 9
 
 
 def test_health_is_degraded_not_down_when_the_source_is_slow(tmp_path):
@@ -294,6 +301,35 @@ def test_hitl_confirm_flow(tmp_path):
     # single use
     code, _ = _req(base, "POST", f"/v1/instances/fake/confirm/{token}", {})
     assert code == 404
+
+
+def test_write_ask_returns_a_plan_and_confirm_applies_once(tmp_path):
+    base, _d, _p, _s = _start(tmp_path)
+    code, body = _req(base, "POST", "/v1/instances/fake/ask",
+                      {"question": "provision access"})
+    assert code == 409
+    assert body["probe"] == "provision_access"
+    assert body["plan_id"].startswith("plan-")
+    token = body["confirm_token"]
+    # the documented single-instance shorthand
+    code, done = _req(base, "POST", "/v1/confirm/" + token, {})
+    assert code == 200
+    assert done["mode"] == "applied"
+    assert done["write"]["state"] == "applied"
+    code, _ = _req(base, "POST", f"/v1/instances/fake/confirm/{token}", {})
+    assert code == 404
+
+
+def test_a_refused_apply_is_409_not_404(tmp_path):
+    base, d, _p, _s = _start(tmp_path)
+    code, body = _req(base, "POST", "/v1/instances/fake/ask",
+                      {"question": "provision access"})
+    token = body["confirm_token"]
+    (d / "write_freeze").write_text("1", encoding="utf-8")
+    code, body = _req(base, "POST", f"/v1/instances/fake/confirm/{token}",
+                      {})
+    assert code == 409
+    assert body["refusal_reason"] == "write_frozen"
 
 
 def test_probe_run_valid_invalid_unknown(tmp_path):

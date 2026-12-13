@@ -362,7 +362,11 @@ def serve(instance, port: int = 8877, host: str = "127.0.0.1",
             if path.startswith("/v1/confirm/"):
                 token = raw_path[len("/v1/confirm/"):].strip("/")
                 result = _confirms.confirm(token)
-                if isinstance(result, dict) and result.get("error"):
+                if isinstance(result, dict) and result.get("mode") == "refused":
+                    # A refused apply is a policy answer (freeze, cap,
+                    # policy hook), not a missing token.
+                    self._send(409, result)
+                elif isinstance(result, dict) and result.get("error"):
                     self._send(404, result)
                 else:
                     result = dict(result) if isinstance(result, dict) else {

@@ -455,6 +455,7 @@ class Handler(BaseHTTPRequestHandler):
             ("GET", "/v1/instances/{instance}/stats"): self._h_stats,
             ("POST", "/v1/instances/{instance}/ask"): self._h_ask,
             ("POST", "/v1/instances/{instance}/confirm/{token}"): self._h_confirm,
+            ("POST", "/v1/confirm/{token}"): self._h_confirm_primary,
             ("POST", "/v1/instances/{instance}/probes/{probe}/run"): self._h_probe_run,
             ("GET", "/v1/instances/{instance}/requests/{request_id}"): self._h_request,
             ("GET", "/v1/instances/{instance}/requests/{request_id}/envelope"): self._h_request_env,
@@ -769,6 +770,15 @@ class Handler(BaseHTTPRequestHandler):
         self._require_mutable()
         s = self.api.state(params["instance"])
         result = s.confirm.confirm(params["token"])
+        if isinstance(result, dict) and result.get("mode") == "refused":
+            # A refused APPLY (a change freeze, a cap, a policy hook) is a
+            # policy answer, not a missing token — 404 sends the caller to
+            # the wrong problem. The envelope carries the bare reason.
+            raise _HttpError(
+                409, result.get("refusal_reason") or "conflict",
+                result.get("error") or "refused",
+                extra={"refusal_reason": result.get("refusal_reason"),
+                       "write": result.get("write")})
         if isinstance(result, dict) and result.get("error"):
             raise _HttpError(404, "not_found", result["error"])
         result = dict(result) if isinstance(result, dict) else {
@@ -776,6 +786,11 @@ class Handler(BaseHTTPRequestHandler):
         result["ok"] = True
         result["request_id"] = rid
         return 200, result, {"instance": s.name}
+
+    def _h_confirm_primary(self, params, body, query, rid):
+        """The documented shorthand for a single-instance server."""
+        return self._h_confirm({"instance": self.api.primary().name,
+                                "token": params["token"]}, body, query, rid)
 
     def _store(self, state, response, envelope):
         try:
