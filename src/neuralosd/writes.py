@@ -346,8 +346,17 @@ def plan(meta, args: Dict[str, Any], instance_dir: str, question: str = "",
         state = state_of(rows, plan_id)
         masked = _mask(dict(args))
         if state in ("planned", "applied", "undone"):
+            # Re-minting an existing plan must return the SAME risk metadata;
+            # an early return without it made a re-plan look unclassified.
+            row = next((r for r in rows
+                        if r.get("plan_id") == plan_id
+                        and r.get("op") == "plan"), {})
             return {"plan_id": plan_id, "state": state, "probe": meta.name,
-                    "args": masked}
+                    "args": masked,
+                    "risk_class": row.get("risk_class"),
+                    "amount": row.get("amount"),
+                    "checks": row.get("checks") or [],
+                    "diff": row.get("diff") or []}
         if is_frozen(instance_dir):
             record_exception(instance_dir, plan_id, meta.name,
                              "change freeze", args=masked)

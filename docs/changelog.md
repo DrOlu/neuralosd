@@ -1,5 +1,16 @@
 # Changelog
 
+## 3.11.18 — a re-plan keeps its risk metadata
+
+- **Re-minting an existing plan lost its risk record.** `writes.plan` returned the
+  state and masked arguments but not `risk_class`, `amount`, `checks` or `diff`, so a
+  second `plan` or a flow step on an already-planned write looked unclassified. It now
+  reads the plan row and returns the same metadata, including the diff.
+- **`neuralosd plan` reports a routing refusal by name** and exits 1 instead of
+  printing "not a write probe".
+- Tests: 1 new in `tests/test_31117.py` (re-plan metadata). Full suite 1983 passed,
+  3 skipped.
+
 ## 3.11.17 — the operational layer
 
 - **Write risk is code, not prompt.** A write probe may declare

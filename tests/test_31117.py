@@ -94,6 +94,21 @@ def test_plan_records_risk_amount_checks_and_diff(tmp_path):
     assert plan["diff"][0]["field"] == "amount"
 
 
+def test_replanning_returns_the_same_risk_metadata(tmp_path):
+    meta = _write_probe(
+        risk_class="payment", amount_arg="amount", max_amount="500",
+        args={"amount": {"type": "integer"}},
+        preflight=lambda a: {"ok": True, "checks": ["period open"],
+                              "before": {"amount": 0},
+                              "after": {"amount": a["amount"]}})._probe
+    first = writes.plan(meta, {"amount": 100}, str(tmp_path))
+    again = writes.plan(meta, {"amount": 100}, str(tmp_path))
+    assert again["risk_class"] == "payment"
+    assert again["amount"] == "100"
+    assert again["checks"] == ["period open"]
+    assert again["diff"] and again["diff"][0]["field"] == "amount"
+
+
 def test_the_amount_ceiling_refuses_and_queues(tmp_path):
     meta = _write_probe(amount_arg="amount", max_amount="400",
                         args={"amount": {"type": "integer"}})._probe

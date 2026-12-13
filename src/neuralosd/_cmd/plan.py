@@ -16,6 +16,10 @@ def run(a):
     routed = inst.router.dry_run(question)
     meta = next((m for m in inst.router.metas
                   if m.name == routed.get("probe")), None)
+    if routed.get("would") == "refused" or routed.get("refusal_reason"):
+        print(json.dumps(routed, indent=2, ensure_ascii=False, default=str))
+        print("\nrefused — nothing to plan")
+        return 1
     if meta is None or not getattr(meta, "write", False):
         print(json.dumps(routed, indent=2, ensure_ascii=False, default=str))
         print("\nnot a write probe — nothing to plan")
