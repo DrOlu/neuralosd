@@ -14,6 +14,7 @@ Contract pinned here:
 * `eval --execute` and `shapes --record` skip writes — they never fire one.
 """
 import json
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -21,10 +22,11 @@ import pytest
 
 from neuralosd import probe as probe_dec
 from neuralosd import writes
+from neuralosd._cmd import writes as writes_cmd
 from neuralosd.eval import evaluate
 from neuralosd.hitl import ConfirmRequired, ConfirmStore
 from neuralosd.instance import Instance
-from neuralosd.router import Router
+from neuralosd.router import NoResults, Router
 
 
 # ── helpers ───────────────────────────────────────────────────────────────
@@ -348,3 +350,91 @@ def test_list_plans_reports_the_last_state(tmp_path):
     assert rows[0]["plan_id"] == plan["plan_id"]
     assert rows[0]["state"] == "applied"
     assert rows[0]["target"] == "usr-1"
+
+
+# ── the state machine's implicit edges ────────────────────────────────────
+
+def test_a_read_probe_cannot_be_planned_or_applied(tmp_path):
+    read = probe_dec(description="x", triggers=["x"], name="read_probe")(
+        lambda: {"count": 1})
+    with pytest.raises(writes.WriteRefused) as exc:
+        writes.plan(read._probe, {}, str(tmp_path))
+    assert exc.value.reason == "write_illegal"
+    with pytest.raises(writes.WriteRefused) as exc:
+        writes.apply(read._probe, {}, str(tmp_path))
+    assert exc.value.reason == "write_illegal"
+
+
+def test_concurrent_plans_append_exactly_one_row(tmp_path):
+    meta = _write_probe()._probe
+    barrier = threading.Barrier(8)
+    ids = []
+
+    def go():
+        barrier.wait()
+        ids.append(writes.plan(meta, {}, str(tmp_path))["plan_id"])
+
+    threads = [threading.Thread(target=go) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(set(ids)) == 1
+    plans = [r for r in writes.read_journal(str(tmp_path))
+             if r["op"] == "plan"]
+    assert len(plans) == 1
+
+
+def test_asking_again_after_apply_refuses_duplicate(tmp_path):
+    fired = []
+    meta_probe = _write_probe(fn=lambda: fired.append(1) or
+                              {"_target": "usr-1"})
+    router = _router(tmp_path, [meta_probe])
+    router.confirm_store = ConfirmStore()
+    with pytest.raises(ConfirmRequired) as exc:
+        router.ask("disable stale accounts")
+    router.confirm_store.confirm(exc.value.token)
+    with pytest.raises(NoResults) as exc:
+        router.ask("disable stale accounts")
+    assert exc.value.envelope["refusal_reason"] == "write_duplicate"
+    assert fired == [1]
+
+
+def test_reapply_after_undo_reverses_the_newest_target(tmp_path):
+    targets = ["u1", "u2"]
+    undone = []
+
+    def fn():
+        return {"_target": targets.pop(0)}
+
+    meta = _write_probe(fn=fn,
+                        undo=lambda target, reason: undone.append(target))._probe
+    plan = _plan(tmp_path, meta)
+    writes.apply(meta, {}, str(tmp_path), plan_id=plan["plan_id"])
+    writes.undo(meta, str(tmp_path), plan["plan_id"])
+    writes.apply(meta, {}, str(tmp_path), plan_id=plan["plan_id"])
+    writes.undo(meta, str(tmp_path), plan["plan_id"])
+    assert undone == ["u1", "u2"]
+
+
+def test_exceptions_tolerate_a_torn_trailing_row(tmp_path):
+    writes.record_exception(str(tmp_path), "plan-1", "p", "freeze")
+    with open(writes.exceptions_path(str(tmp_path)), "a",
+              encoding="utf-8") as fh:
+        fh.write('{"op": "exception"')
+    rows = writes.exceptions(str(tmp_path))
+    assert len(rows) == 1
+
+
+def test_writes_cli_reports_a_corrupt_journal_without_a_traceback(tmp_path):
+    meta = _write_probe()._probe
+    _plan(tmp_path, meta)
+    with open(writes.journal_path(str(tmp_path)), "a",
+              encoding="utf-8") as fh:
+        fh.write("not json\n")
+        fh.write(json.dumps({"op": "plan", "plan_id": "plan-x"}) + "\n")
+    with pytest.raises(SystemExit) as exc:
+        writes_cmd.run(SimpleNamespace(
+            instance_dir=str(tmp_path), list=True, show=None, undo=None,
+            reason=None, operator=None, exceptions=False, json=False))
+    assert "corrupt" in str(exc.value)

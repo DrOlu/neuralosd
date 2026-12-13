@@ -2280,6 +2280,16 @@ class Router:
                         self._refuse(ask_id, time.time(), question,
                                      normalized, exc.reason, retrieved,
                                      extra={"error": str(exc)})
+                    if plan["state"] == "applied":
+                        # Minting a confirmation for a plan that already fired
+                        # is a false positive: the token could only ever be
+                        # refused. Say so at ask time.
+                        self._refuse(
+                            ask_id, time.time(), question, normalized,
+                            "write_duplicate", retrieved,
+                            extra={"error": (f"plan {plan['plan_id']} is "
+                                             f"already applied — undo it "
+                                             f"before applying again")})
                     exc = ConfirmRequired(
                         _meta.name, dict(kwargs),
                         f"write probe {_meta.name} requires approval",

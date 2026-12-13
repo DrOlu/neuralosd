@@ -59,8 +59,11 @@ journal can reverse **that specific object** later, never "the last write".
 * A plan is **deterministic**: the same probe and arguments name the same
   `plan-…` id, so asking twice returns the same plan, not a second one.
 * Apply is **one-shot**. A replayed apply is refused while the plan is
-  APPLIED.
+  APPLIED, and `ask` itself refuses `write_duplicate` for an applied plan —
+  a confirmation that could only end in a refusal is never minted.
 * An UNDONE plan may be applied again — a deliberate re-grant after rollback.
+  Undo reverses the **newest** apply's target, and is allowed during a change
+  freeze: remediation is not a new change.
 
 The journal stores a **masked** copy of the plan arguments and the apply
 result. The raw arguments never leave the pending confirmation, which is
@@ -83,6 +86,11 @@ in-memory and expires with its token.
 
 A refused apply is written to `write_exceptions.jsonl` with why it was refused
 and what was proposed. It is **queued, never retried**.
+
+The journal and the exception queue both tolerate a torn trailing append — the
+normal result of a crash mid-write. Damage anywhere else is reported as
+`write_journal_corrupt`; `writes --list` and `writes --exceptions` exit with
+a named error rather than a traceback.
 
 ## Caps and the kill switch
 
@@ -133,5 +141,11 @@ neuralosd writes --instance-dir ./provisioning --exceptions
 * Execute a write during `ask`, `eval --execute`, or `shapes --record`.
 * Fire a write over the per-probe HTTP endpoint `/probes/{name}`.
 * Retry a refused or failed write automatically.
+* Mint a confirmation for a plan that already applied.
+* Plan or apply a probe that is not declared `write=True`.
 * Guess an argument or a target.
 * Reverse a write the probe did not declare how to undo.
+
+The journal lock is per process. Two processes serving the same instance
+directory are not serialised by it; run one writer, or a shared store, before
+scaling out.

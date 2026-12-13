@@ -199,37 +199,46 @@ def record_exception(instance_dir: str, plan_id: str, probe_name: str,
 
 def plan(meta, args: Dict[str, Any], instance_dir: str, question: str = "",
          policy_hooks: Iterable[Callable] = ()) -> Dict[str, Any]:
-    """Mint (or re-mint) the plan for one write probe. Nothing fires."""
+    """Mint (or re-mint) the plan for one write probe. Nothing fires.
+
+    The per-instance lock makes the state check and the plan append one step:
+    two threads planning the same request used to both read "no plan" and append
+    two plan rows.
+    """
     from .probe import validate_args
 
+    if not getattr(meta, "write", False):
+        raise WriteRefused(f"probe {meta.name!r} is not a write probe",
+                           "write_illegal")
     errors = validate_args(meta, args)
     if errors:
         raise WriteRefused("; ".join(errors), "invalid_arguments")
 
-    plan_id = plan_id_for(meta.name, args)
-    rows = read_journal(instance_dir)
-    state = state_of(rows, plan_id)
-    masked = _mask(dict(args))
-    if state in ("planned", "applied", "undone"):
-        return {"plan_id": plan_id, "state": state, "probe": meta.name,
-                "args": masked}
-    if is_frozen(instance_dir):
-        record_exception(instance_dir, plan_id, meta.name, "change freeze",
-                         args=masked)
-        raise WriteRefused(
-            "change freeze is on — planning new writes is refused",
-            "write_frozen")
-    verdict = _policy(question, meta.name, args, policy_hooks)
-    if verdict:
-        record_exception(instance_dir, plan_id, meta.name, verdict,
-                         args=masked)
-        raise WriteRefused(verdict, "write_refused")
+    with _lock_for(instance_dir):
+        plan_id = plan_id_for(meta.name, args)
+        rows = read_journal(instance_dir)
+        state = state_of(rows, plan_id)
+        masked = _mask(dict(args))
+        if state in ("planned", "applied", "undone"):
+            return {"plan_id": plan_id, "state": state, "probe": meta.name,
+                    "args": masked}
+        if is_frozen(instance_dir):
+            record_exception(instance_dir, plan_id, meta.name,
+                             "change freeze", args=masked)
+            raise WriteRefused(
+                "change freeze is on — planning new writes is refused",
+                "write_frozen")
+        verdict = _policy(question, meta.name, args, policy_hooks)
+        if verdict:
+            record_exception(instance_dir, plan_id, meta.name, verdict,
+                             args=masked)
+            raise WriteRefused(verdict, "write_refused")
 
-    _append(journal_path(instance_dir),
-            {"op": "plan", "plan_id": plan_id, "probe": meta.name,
-             "args": masked, "ts": time.time()})
-    return {"plan_id": plan_id, "state": "planned", "probe": meta.name,
-            "args": masked}
+        _append(journal_path(instance_dir),
+                {"op": "plan", "plan_id": plan_id, "probe": meta.name,
+                 "args": masked, "ts": time.time()})
+        return {"plan_id": plan_id, "state": "planned", "probe": meta.name,
+                "args": masked}
 
 
 def apply(meta, args: Dict[str, Any], instance_dir: str,
@@ -237,6 +246,9 @@ def apply(meta, args: Dict[str, Any], instance_dir: str,
           policy_hooks: Iterable[Callable] = (),
           operator: str = "agent") -> Dict[str, Any]:
     """Apply a PLANNED plan once. The effect fires before the claim."""
+    if not getattr(meta, "write", False):
+        raise WriteRefused(f"probe {meta.name!r} is not a write probe",
+                           "write_illegal")
     with _lock_for(instance_dir):
         computed = plan_id_for(meta.name, args)
         if plan_id and plan_id != computed:
@@ -300,6 +312,9 @@ def apply(meta, args: Dict[str, Any], instance_dir: str,
 def undo(meta, instance_dir: str, plan_id: str, reason: str = "",
          operator: str = "agent") -> Dict[str, Any]:
     """Reverse one APPLIED plan through the probe's declared `undo` callable."""
+    if not getattr(meta, "write", False):
+        raise WriteRefused(f"probe {meta.name!r} is not a write probe",
+                           "write_illegal")
     with _lock_for(instance_dir):
         rows = read_journal(instance_dir)
         state = state_of(rows, plan_id)
@@ -352,9 +367,27 @@ def list_plans(instance_dir: str) -> List[Dict[str, Any]]:
 
 
 def exceptions(instance_dir: str) -> List[Dict[str, Any]]:
+    """Refused transitions, tolerating a torn trailing append."""
     path = exceptions_path(instance_dir)
     try:
         with open(path, encoding="utf-8") as fh:
-            return [json.loads(line) for line in fh if line.strip()]
+            lines = fh.readlines()
     except FileNotFoundError:
         return []
+    rows: List[Dict[str, Any]] = []
+    for i, line in enumerate(lines):
+        if not line.strip():
+            continue
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            # A torn tail is a crash mid-append; damage elsewhere is not
+            # something a "list the exceptions" command may silently drop.
+            if any(l.strip() for l in lines[i + 1:]):
+                raise WriteRefused(
+                    f"exception queue is corrupt at line {i + 1}",
+                    "write_journal_corrupt")
+            continue
+        if isinstance(obj, dict):
+            rows.append(obj)
+    return rows

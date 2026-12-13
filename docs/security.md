@@ -142,6 +142,11 @@ capability, and the runtime enforces the boundary:
   fires a write without a confirmation.
 - The journal stores masked arguments and a masked result, never the raw
   payload. The raw arguments stay in the in-memory pending confirmation.
+- The journal lock is per process; two server processes sharing an instance
+  directory are not serialised by it. Run one writer per instance directory,
+  or add a shared store, before scaling out.
+- Undo is allowed during a change freeze (remediation is not a new change);
+  planning and applying are refused.
 
 ## Denial-of-service bounds
 

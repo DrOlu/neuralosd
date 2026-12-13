@@ -1,5 +1,26 @@
 # Changelog
 
+## 3.11.16 — the write state machine's edges are closed
+
+- **Ask on an applied plan refuses instead of tokenising.** Asking for the
+  same write twice used to mint a confirmation that could only end in
+  `write_duplicate`; `ask` now refuses `write_duplicate` immediately, so a
+  pending token always has a legal transition ahead of it.
+- **Concurrent plans append once.** `plan` now takes the per-instance lock:
+  two threads planning the same request could both read "no plan" and append
+  two plan rows. Re-apply after undo is tested to reverse the **newest**
+  target, not "the last write".
+- **Library misuse is named.** `plan`, `apply` and `undo` refuse a probe that
+  is not declared `write=True` (`write_illegal`) instead of journaling a read
+  probe as if it were an action.
+- **Corruption is a named error, not a traceback.** `writes --list` and
+  `writes --exceptions` report `write_journal_corrupt`; the exception queue
+  tolerates a torn trailing append exactly as the journal does. Undo is allowed
+  during a change freeze (remediation is not a new change).
+- Tests: 6 new in `tests/test_writes.py` (read-probe guard, concurrent
+  plans, ask-after-apply, re-apply/undo, torn exception row, corrupt CLI).
+  Full suite 1895 passed, 3 skipped.
+
 ## 3.11.15 — a refused apply is a refusal, and the shorthand confirms
 
 - **404 meant the wrong thing.** A write confirm that hit a change freeze (or

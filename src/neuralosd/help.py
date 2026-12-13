@@ -689,7 +689,9 @@ and returns a pending confirmation. `--list` shows every plan with its last
 state (planned, applied, undone); `--show` prints one; `--exceptions` lists
 the refused transitions (freeze, daily cap, policy) that were queued rather
 than retried. `--undo` reverses one APPLIED target through the probe's own
-declared undo. Nothing here is a generic write: the probes are the capability.""",
+declared undo. Asking again for an applied plan is refused as a duplicate,
+and a corrupt journal is a named error rather than a traceback. Nothing here
+is a generic write: the probes are the capability.""",
         "neuralosd writes --instance-dir DIR [--list | --show PLAN_ID | "
         "--undo PLAN_ID [--reason R] | --exceptions]",
         ["neuralosd writes --instance-dir ./provisioning --list",

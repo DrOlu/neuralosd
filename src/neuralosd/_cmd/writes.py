@@ -39,7 +39,10 @@ def run(a):
         a.list = True
 
     if getattr(a, "exceptions", False):
-        rows = writes.exceptions(a.instance_dir)
+        try:
+            rows = writes.exceptions(a.instance_dir)
+        except writes.WriteRefused as exc:
+            raise SystemExit(f"error: {exc}")
         if getattr(a, "json", False):
             print(json.dumps({"exceptions": rows}, indent=2,
                              ensure_ascii=False, default=str))
@@ -76,7 +79,10 @@ def run(a):
             print("undone %s (%s)" % (out["plan_id"], out["target"]))
         return 0
 
-    rows = writes.list_plans(a.instance_dir)
+    try:
+        rows = writes.list_plans(a.instance_dir)
+    except writes.WriteRefused as exc:
+        raise SystemExit(f"error: {exc}")
     if getattr(a, "show", None):
         rows = [r for r in rows if r.get("plan_id") == a.show]
         if not rows:
