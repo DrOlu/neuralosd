@@ -111,10 +111,11 @@ effect and both queue an exception instead of retrying.
  "expires_in": 300}
 ```
 
-Complete it over `POST /v1/confirm/<token>` (refused in `--read-only`) or the
-MCP `confirm` tool. The CLI has no confirm command: a shell cannot approve a
-write. For SOX, make the approver an object — a change ticket the probe reads
-and journals — rather than a free-text name.
+Complete it over `POST /v1/instances/<instance>/confirm/<token>` on
+`neuralosd serve` (refused in `--read-only`) or the MCP `confirm` tool. The
+CLI has no confirm command: a shell cannot approve a write. For SOX, make the
+approver an object — a change ticket the probe reads and journals — rather
+than a free-text name.
 
 ## Operator commands
 
