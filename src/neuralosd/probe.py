@@ -23,6 +23,17 @@ class ProbeMeta:
     # one applied target; a write without one is journaled but not reversible.
     write: bool = False
     undo: Optional[Callable] = None
+    # Risk is declared in code, never in a prompt: the class, the money
+    # argument and its ceilings, and a READ-ONLY preflight callable.
+    risk_class: Optional[str] = None
+    amount_arg: Optional[str] = None
+    max_amount: Optional[str] = None
+    daily_amount: Optional[str] = None
+    preflight: Optional[Callable] = None
+    require_ticket: bool = False
+    # The target system's own limits, so the agent cannot lock humans out.
+    target_rate: Optional[float] = None
+    target_burst: Optional[int] = None
 
     def _vocab_tokens(self):
         """Every token this probe can be said to know: triggers, name,
@@ -87,7 +98,15 @@ def probe(description: str, triggers: List[str],
           confirm: bool = False,
           min_coverage: Optional[float] = None,
           write: bool = False,
-          undo: Optional[Callable] = None) -> Callable:
+          undo: Optional[Callable] = None,
+          risk_class: Optional[str] = None,
+          amount_arg: Optional[str] = None,
+          max_amount: Optional[str] = None,
+          daily_amount: Optional[str] = None,
+          preflight: Optional[Callable] = None,
+          require_ticket: bool = False,
+          target_rate: Optional[float] = None,
+          target_burst: Optional[int] = None) -> Callable:
     """Declare a typed capability.
 
     The decorated function must be a PURE function of its args -> the data
@@ -107,6 +126,14 @@ def probe(description: str, triggers: List[str],
             min_coverage=min_coverage,
             write=write,
             undo=undo,
+            risk_class=risk_class,
+            amount_arg=amount_arg,
+            max_amount=max_amount,
+            daily_amount=daily_amount,
+            preflight=preflight,
+            require_ticket=require_ticket,
+            target_rate=target_rate,
+            target_burst=target_burst,
         )
         return fn
     return deco

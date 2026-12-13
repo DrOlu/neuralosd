@@ -3,10 +3,61 @@ import json
 import sys
 
 
+def _pending(exc):
+    env = {"mode": "pending_confirmation", "confirm_token": exc.token,
+           "probe": exc.probe_name, "reason": exc.reason,
+           "expires_in": 300,
+           "note": "confirm this token over `neuralosd serve` "
+                   "(POST /v1/confirm/<token>) or the MCP confirm tool"}
+    if getattr(exc, "plan_id", ""):
+        env["plan_id"] = exc.plan_id
+    return env
+
+
+def _batch(a):
+    import json
+
+    from ._common import load_instance
+    from ..hitl import ConfirmRequired
+    from ..router import NoResults
+
+    inst = load_instance(a.instance_dir)
+    try:
+        fh = open(a.batch, encoding="utf-8")
+    except OSError as exc:
+        raise SystemExit(f"error: cannot read batch: {exc}")
+    with fh:
+        for line in fh:
+            if not line.strip():
+                continue
+            try:
+                item = json.loads(line)
+            except ValueError:
+                print(json.dumps({"error": "invalid json line"}))
+                continue
+            q = item.get("question") if isinstance(item, dict) else str(item)
+            if not isinstance(q, str) or not q.strip():
+                print(json.dumps({"error": "line has no question"}))
+                continue
+            try:
+                env = inst.ask(q)
+            except ConfirmRequired as exc:
+                env = _pending(exc)
+            except NoResults as exc:
+                env = getattr(exc, "envelope", None) or {
+                    "question": q, "probe": None, "results": None}
+                env.setdefault("note", "no probe matched")
+            print(json.dumps(env, ensure_ascii=False, default=str))
+    return 0
+
+
 def run(a):
     from ._common import load_instance
     from ..hitl import ConfirmRequired
     from ..router import NoResults
+
+    if getattr(a, "batch", None):
+        return _batch(a)
 
     # v2.4.0 time travel: --as-of answers from a pinned snapshot
     if getattr(a, "as_of", None):
@@ -39,13 +90,7 @@ def run(a):
         # has no token store to complete, so it prints the pending
         # envelope for a `serve`/MCP client to approve. A shell that
         # silently applied it would be the write path this release removes.
-        env = {"mode": "pending_confirmation", "confirm_token": e.token,
-               "probe": e.probe_name, "reason": e.reason,
-               "expires_in": 300,
-               "note": "confirm this token over `neuralosd serve` "
-                       "(POST /v1/confirm/<token>) or the MCP confirm tool"}
-        if getattr(e, "plan_id", ""):
-            env["plan_id"] = e.plan_id
+        env = _pending(e)
     except NoResults as e:
         env = getattr(e, "envelope", None) or {"question": question,
                                                "probe": None, "results": None}

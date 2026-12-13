@@ -32,6 +32,10 @@ nav:
   - API Reference: reference.md
   - HTTP API: api.md
   - Write Probes: writes.md
+  - Risk & Approval: risk.md
+  - Connectors: connectors.md
+  - Operations: operations.md
+  - Vertical Cookbook: cookbook-verticals.md
   - Plasma EDR: plasma.md
   - Plugins: plugins.md
   - Cookbook: cookbook.md

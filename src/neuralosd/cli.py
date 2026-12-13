@@ -148,6 +148,9 @@ def build_parser():
     p_ask.add_argument("--model", action="store_true",
                        help="Load the on-device model as a fallback when no "
                             "probe matches (slower startup)")
+    p_ask.add_argument("--batch", default=None, metavar="FILE",
+                       help="ask every question in a JSONL file, one envelope "
+                            "per line; refusals do not stop the batch")
     p_ask.add_argument("--strict", action="store_true",
                        help="Refuse when the answer would have dropped a "
                             "filter named in the question, instead of "
@@ -167,7 +170,7 @@ def build_parser():
     p_ask.add_argument("--plugin-dir", action="append", default=None,
                        help="load a plugin directory for this call "
                             "(repeatable)")
-    p_ask.add_argument("question", nargs="+")
+    p_ask.add_argument("question", nargs="*")
 
     # serve
     p_serve = sub.add_parser("serve",
@@ -244,6 +247,11 @@ def build_parser():
     p_golden.add_argument("--by", default=None, help="who verified it")
     p_golden.add_argument("--source", default=None,
                           help="where the value came from (invoice, ledger...)")
+    p_golden.add_argument("--weight", type=float, default=1.0,
+                          help="how much this case counts in the weighted score")
+    p_golden.add_argument("--risk", default=None,
+                          choices=["critical", "standard"],
+                          help="a critical case fails the build even at weight 0")
     p_golden.add_argument("--method", default=None,
                           help="how it was verified (manual count, SQL...)")
     p_golden.add_argument("--audit", default=None,
@@ -485,6 +493,55 @@ def build_parser():
                       help="refused transitions queued for review")
     p_wr.add_argument("--json", dest="json", action="store_true")
 
+    # plan / confirm / metrics / backup / restore / migrate / flow / cdc (v3.11.17)
+    p_plan = sub.add_parser(
+        "plan", help="Show what a write question would change (never confirms)")
+    p_plan.add_argument("--instance-dir", required=True)
+    p_plan.add_argument("question", nargs="+")
+
+    p_conf = sub.add_parser(
+        "confirm", help="Approve a pending token on a running server")
+    p_conf.add_argument("--token", required=True)
+    p_conf.add_argument("--url", default=None,
+                        help="server base URL (default http://127.0.0.1:8080)")
+    p_conf.add_argument("--api-key", default=None)
+    p_conf.add_argument("--timeout", type=float, default=30.0)
+
+    p_met = sub.add_parser("metrics", help="Prometheus metrics, local or remote")
+    p_met.add_argument("--url", default=None,
+                       help="server base URL (default: render this process)")
+    p_met.add_argument("--api-key", default=None)
+    p_met.add_argument("--timeout", type=float, default=30.0)
+
+    p_bk = sub.add_parser("backup", help="Verifiable tarball of one instance")
+    p_bk.add_argument("--instance-dir", required=True)
+    p_bk.add_argument("--out", default=None)
+    p_bk.add_argument("--verify", default=None, metavar="ARCHIVE",
+                      help="verify an archive instead of creating one")
+
+    p_rs = sub.add_parser("restore", help="Verify and restore an instance tarball")
+    p_rs.add_argument("--instance-dir", required=True)
+    p_rs.add_argument("--file", required=True)
+    p_rs.add_argument("--force", action="store_true",
+                       help="write into a non-empty directory")
+
+    p_mig = sub.add_parser("migrate", help="Run the schema steps an instance needs")
+    p_mig.add_argument("--instance-dir", required=True)
+
+    p_fl = sub.add_parser("flow", help="Run a bounded, declared multi-step flow")
+    p_fl.add_argument("--instance-dir", required=True)
+    p_fl.add_argument("--file", required=True)
+
+    p_cdc = sub.add_parser("cdc", help="One SQL change-data-capture poll")
+    p_cdc.add_argument("--instance-dir", required=True)
+    p_cdc.add_argument("--db", required=True, help="sqlite:///path.db")
+    p_cdc.add_argument("--table", default=None)
+    p_cdc.add_argument("--query", default=None,
+                       help="SELECT to poll (else SELECT * FROM --table)")
+    p_cdc.add_argument("--watermark", required=True, metavar="COLUMN")
+    p_cdc.add_argument("--name", default="default")
+    p_cdc.add_argument("--cap", type=int, default=200)
+
     # watch — streaming ingestion (v2.8.1)
     p_w = sub.add_parser(
         "watch", help="Stream sources into a bounded buffer; alert on rules")
@@ -510,6 +567,12 @@ def build_parser():
     p_rl.add_argument("--row-filter", default=None,
                       help="'column=in:value1,value2' — rows served to "
                            "this role are filtered to these values")
+    p_rl.add_argument("--data-user", default=None,
+                      help="the database user this role connects as")
+    p_rl.add_argument("--data-secret-ref", default=None,
+                      help="vault REFERENCE for that user (scrt:/op:/env:)")
+    p_rl.add_argument("--tenant", default=None,
+                      help="the tenant/database this role is scoped to")
     p_rl.add_argument("--json", dest="as_json", action="store_true")
 
     # doctor — environment health check (v2.7.0)
@@ -1062,6 +1125,30 @@ def main():
     elif a.command == "writes":
         from ._cmd import writes as writes_cmd
         raise SystemExit(writes_cmd.run(a) or 0)
+    elif a.command == "plan":
+        from ._cmd import plan
+        raise SystemExit(plan.run(a) or 0)
+    elif a.command == "confirm":
+        from ._cmd import confirm
+        raise SystemExit(confirm.run(a) or 0)
+    elif a.command == "metrics":
+        from ._cmd import metrics as metrics_cmd
+        raise SystemExit(metrics_cmd.run(a) or 0)
+    elif a.command == "backup":
+        from ._cmd import backup
+        raise SystemExit(backup.run(a) or 0)
+    elif a.command == "restore":
+        from ._cmd import restore
+        raise SystemExit(restore.run(a) or 0)
+    elif a.command == "migrate":
+        from ._cmd import migrate
+        raise SystemExit(migrate.run(a) or 0)
+    elif a.command == "flow":
+        from ._cmd import flow
+        raise SystemExit(flow.run(a) or 0)
+    elif a.command == "cdc":
+        from ._cmd import cdc
+        raise SystemExit(cdc.run(a) or 0)
     elif a.command == "build":
         from ._cmd import build
         raise SystemExit(build.run(a) or 0)

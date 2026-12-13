@@ -147,6 +147,14 @@ capability, and the runtime enforces the boundary:
   or add a shared store, before scaling out.
 - Undo is allowed during a change freeze (remediation is not a new change);
   planning and applying are refused.
+- A connector is trusted code, like a plugin: it runs with the runtime's
+  privileges. The registry is closed (only registered connectors), the vendor maps
+  are endpoint declarations (not vendor SDKs), and every SQL value is bound.
+- A role's `data_identity` is resolved through the vault at ask time and is never
+  written to the menu, the ledger or a prompt. A target `rate`/`burst` is a local
+  token bucket, not a guarantee about the target's own limits.
+- `metrics` exposes counts and latency, never questions, arguments or results.
+  `audit --export` writes the same masked rows the ledger stores.
 
 ## Denial-of-service bounds
 

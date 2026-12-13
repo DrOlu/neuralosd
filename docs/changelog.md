@@ -1,5 +1,36 @@
 # Changelog
 
+## 3.11.17 — the operational layer
+
+- **Write risk is code, not prompt.** A write probe may declare
+  `risk_class`, `amount_arg`, `max_amount`, `daily_amount`, `preflight` and a
+  target `rate`/`burst`. Per-action and per-day amounts, the read-only
+  preflight and the target token bucket all refuse in code; a refusal is queued,
+  never retried. Plans record the class, amount, checks and a MASKED
+  before/after; `neuralosd plan` prints the same diff.
+- **Plan expiry and a queue someone can run.** `NEURALOSD_PLAN_TTL` turns a stale
+  PLANNED plan into EXPIRED (re-plan it), `writes --gc` marks stale plans, and
+  `write_exceptions.jsonl` gains sinks (file/webhook), acknowledgement and
+  `open_exceptions`. Undo is allowed during a freeze; planning and applying are not.
+- **Audit pack.** `audit --export/--prune`: row ledgers are pruned by row, the
+  hash-chained `audit.jsonl` is archived WHOLE with a `chain_break` row, and every
+  exported row carries engine, model and weights stamps.
+- **Per-agent data identity.** A role may name its own database user + vault
+  `secret_ref`; `ask --role` binds it, and a bridge opens the connection as that
+  user. Plus a target rate governor, so the agent cannot lock humans out.
+- **Connector SDK + registry.** One `Connector` contract, a closed `Registry`, a
+  SQLite/DB-API connector, an HTTP/JSON connector with idempotency keys, and
+  declarative endpoint maps for ServiceNow, Jira, Salesforce, Okta, Slack and S3.
+  `FileSink`/`WebhookSink` deliver the exception row.
+- **Evals with weights and risk classes**, a critical case fails the build even at
+  weight 0; **human shadow** compares plans to what humans did and **override
+  capture** turns an undo/feedback into a bank candidate.
+- **Operations:** `neuralosd plan`, `confirm`, `metrics`, `backup`, `restore`,
+  `migrate`, `flow`, `cdc`, `ask --batch`; `/v1/metrics`, plan diff and
+  exceptions over HTTP; SQL change-data-capture; bounded multi-step flows; a local
+  character-trigram reranker (`embed_alpha=0` by default).
+- Tests: 32 new in `tests/test_31117.py`. Full suite 1982 passed, 3 skipped.
+
 ## 3.11.16 — the write state machine's edges are closed
 
 - **Ask on an applied plan refuses instead of tokenising.** Asking for the

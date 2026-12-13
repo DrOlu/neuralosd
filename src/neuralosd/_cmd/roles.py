@@ -112,9 +112,18 @@ def run(a):
         row_filter = _parse_row_filter(a.row_filter) if a.row_filter \
             else None
         acl = _load_acl(instance_dir)
+        existing = (acl.get("roles") or {}).get(role) or {}
+        data_identity = dict(existing.get("data_identity") or {})
+        if getattr(a, "data_user", None):
+            data_identity["user"] = a.data_user
+        if getattr(a, "data_secret_ref", None):
+            data_identity["secret_ref"] = a.data_secret_ref
+        if getattr(a, "tenant", None):
+            data_identity["tenant"] = a.tenant
         acl.setdefault("roles", {})[role] = {
             "allow": allow or None,
-            "row_filter": row_filter}
+            "row_filter": row_filter,
+            "data_identity": data_identity or None}
         acl["roles"][role] = {k: v for k, v in
                               acl["roles"][role].items()
                               if v is not None}
@@ -122,6 +131,7 @@ def run(a):
         _journal(instance_dir, {"ts": time.time(), "op": "set",
                                 "role": role, "allow": allow,
                                 "row_filter": row_filter,
+                                "data_identity": data_identity or None,
                                 "by": os.environ.get("USER", "")})
         print(json.dumps({role: acl["roles"][role]}, indent=2,
                          ensure_ascii=False))

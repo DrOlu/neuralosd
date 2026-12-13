@@ -463,6 +463,10 @@ class Handler(BaseHTTPRequestHandler):
             ("GET", "/v1/instances/{instance}/plans/{plan_id}"): self._h_plan,
             ("POST", "/v1/instances/{instance}/plans/{plan_id}/apply"): self._h_apply,
             ("POST", "/v1/instances/{instance}/plans/{plan_id}/undo"): self._h_undo,
+            ("GET", "/v1/instances/{instance}/plans/{plan_id}/diff"): self._h_plan_diff,
+            ("GET", "/v1/instances/{instance}/exceptions"): self._h_exceptions,
+            ("POST", "/v1/instances/{instance}/exceptions/{plan_id}/ack"): self._h_exception_ack,
+            ("GET", "/v1/metrics"): self._h_metrics_global,
             ("GET", "/v1/instances/{instance}/plans/{plan_id}/events"): self._h_events,
             ("GET", "/v1/instances/{instance}/audit"): self._h_audit,
             ("GET", "/v1/instances/{instance}/audit/{event_id}"): self._h_audit_event,
@@ -717,11 +721,14 @@ class Handler(BaseHTTPRequestHandler):
         include = bool(options.get("include_envelope", False))
         question_sha = hashlib.sha256(question.encode()).hexdigest()
         start = time.time()
+        role = self.headers.get("X-NeuralOS-Role") or None
         with audit_source("serve"), audit_fields(
                 agent_id=f"api:{getattr(self, 'key_id', None)}",
                 surface="api"):
             try:
-                env = self._call(lambda: s.inst.ask(question), timeout)
+                from . import identity as _identity
+                with _identity.bound(role):
+                    env = self._call(lambda: s.inst.ask(question), timeout)
             except NoResults as exc:
                 env = dict(exc.envelope)
                 env["mode"] = "refused"
@@ -969,6 +976,39 @@ class Handler(BaseHTTPRequestHandler):
         plan = self._plan_or_error(s, params["plan_id"])
         return 200, {"ok": True, "plan_id": plan["plan_id"],
                      "events": plan["events"]}, {}
+
+    def _h_plan_diff(self, params, body, query, rid):
+        from . import writes
+        s = self.api.state(params["instance"])
+        try:
+            out = writes.plan_diff(s.path, params["plan_id"])
+        except writes.WriteRefused as exc:
+            raise _HttpError(404, "not_found", str(exc))
+        return 200, {"ok": True, **out}, {"instance": s.name,
+                                            "plan_id": params["plan_id"]}
+
+    def _h_exceptions(self, params, body, query, rid):
+        from . import writes
+        s = self.api.state(params["instance"])
+        return 200, {"ok": True,
+                     "exceptions": writes.open_exceptions(s.path)}, {
+                         "instance": s.name}
+
+    def _h_exception_ack(self, params, body, query, rid):
+        from . import writes
+        self._require_mutable()
+        s = self.api.state(params["instance"])
+        by = body.get("by") or f"api:{getattr(self, 'key_id', None)}"
+        note = body.get("note") or ""
+        row = writes.ack_exception(s.path, params["plan_id"], by=str(by),
+                                    note=str(note))
+        return 200, {"ok": True, "ack": row}, {"instance": s.name,
+                                                  "plan_id": params["plan_id"]}
+
+    def _h_metrics_global(self, params, body, query, rid):
+        from . import metrics
+        return 200, metrics.get().render(), {
+            "content_type": "text/plain; version=0.0.4"}
 
     def _require_mutable(self):
         if self.api.read_only:

@@ -273,7 +273,7 @@ def apply_feedback(instance_dir):
 
 def record_golden(instance_dir, q, expect_probe=None, expect_refusal=False,
                   value=None, by=None, source=None, method=None, ts=None,
-                  shape=None):
+                  shape=None, weight=1.0, risk=None):
     """Append a golden item WITH its receipt: who verified the expected
     value, when, from what source, and how. An oracle value without these
     four fields is a number nobody can defend.
@@ -285,7 +285,10 @@ def record_golden(instance_dir, q, expect_probe=None, expect_refusal=False,
     item = {"q": q, "oracle": {"value": value, "by": by,
                                "when": ts if ts is not None else time.time(),
                                "source": source, "method": method,
-                               "shape": shape}}
+                               "shape": shape},
+            "weight": max(0.0, float(weight or 1.0))}
+    if risk:
+        item["risk"] = str(risk)
     if expect_refusal:
         item["expect_refusal"] = True
     else:

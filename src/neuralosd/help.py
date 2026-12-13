@@ -704,6 +704,98 @@ is a generic write: the probes are the capability.""",
         safety="`--undo` reverses a specific target; the journal records it.",
         see=["actuate", "ask", "serve"], mutates=True),
 
+    "plan": _t(
+        "Show what a write question would change (never confirms).",
+        """Routes a write question, mints the plan and prints its risk class,
+amount, read-only checks and masked before/after diff. It never confirms and
+never fires the write; the plan is IDENTICAL to the one `ask` mints, so the diff
+a human reviews is the diff `confirm` applies.""",
+        "neuralosd plan --instance-dir DIR QUESTION",
+        ["neuralosd plan --instance-dir ./provisioning "
+         "'provision jane@acme.com for crm as editor'"],
+        exits="0 planned (or not a write probe); 1 refused",
+        see=["writes", "confirm", "ask"]),
+
+    "confirm": _t(
+        "Approve a pending token on a running server.",
+        """The token lives in the SERVER's memory, so this command posts to a
+running `neuralosd serve`; it cannot confirm from a local store. `--url`
+defaults to the loopback server, and `--api-key` is the server's key.""",
+        "neuralosd confirm --token TOKEN [--url URL] [--api-key KEY]",
+        ["neuralosd confirm --token 8e45a342adda41ea "
+         "--url http://127.0.0.1:8080 --api-key \"$KEY\""],
+        exits="0 applied; 1 refused or unreachable",
+        see=["plan", "serve", "writes"]),
+
+    "metrics": _t(
+        "Prometheus metrics, local or remote.",
+        """Renders this process's counters and histograms (asks by mode,
+refusals by reason, write plans by state, write exceptions, ask latency) in
+Prometheus text format, or fetches the same document from a running server.""",
+        "neuralosd metrics [--url URL] [--api-key KEY]",
+        ["neuralosd metrics",
+         "neuralosd metrics --url http://127.0.0.1:8080 --api-key \"$KEY\""],
+        exits="0 rendered/fetched; 1 unreachable",
+        see=["slo", "fleet", "doctor"]),
+
+    "backup": _t(
+        "Verifiable tarball of one instance.",
+        """Writes the instance's code, banks, menu and state into a tarball with
+a manifest of SHA-256 digests. `--verify` checks an archive instead of creating
+one; nothing is extracted here.""",
+        "neuralosd backup --instance-dir DIR --out ARCHIVE | "
+        "--instance-dir DIR --verify ARCHIVE",
+        ["neuralosd backup --instance-dir ./fin --out fin-2026-12-14.tar.gz",
+         "neuralosd backup --instance-dir ./fin "
+         "--verify fin-2026-12-14.tar.gz"],
+        exits="0 written/verified; 1 unreadable or mismatched",
+        see=["restore", "migrate"]),
+
+    "restore": _t(
+        "Verify and restore an instance tarball.",
+        """Verifies every file against its manifest digest BEFORE writing, then
+restores into an empty directory. A non-empty target is refused unless --force.""",
+        "neuralosd restore --file ARCHIVE --instance-dir DIR [--force]",
+        ["neuralosd restore --file fin-2026-12-14.tar.gz "
+         "--instance-dir ./fin-restored"],
+        exits="0 restored; 1 unverified, unsafe target or unreadable",
+        safety="Writes files; --force overwrites a non-empty directory.",
+        see=["backup", "migrate"], mutates=True),
+
+    "migrate": _t(
+        "Run the schema steps an instance needs.",
+        """Reads state.json's schema version and runs the steps an older
+instance needs; a NEWER schema is refused by name instead of guessed around.
+A fresh instance is stamped with the current version.""",
+        "neuralosd migrate --instance-dir DIR",
+        ["neuralosd migrate --instance-dir ./fin"],
+        exits="0 migrated; 1 schema newer or unreadable",
+        safety="Rewrites state.json's schema version.",
+        see=["backup", "restore"], mutates=True),
+
+    "flow": _t(
+        "Run a bounded, declared multi-step flow.",
+        """Executes a JSON flow of asks, plans and writes: every step is a
+named capability, a write is applied only when the caller's `approve(plan_id)`
+returns true, and the flow stops at the first failure unless on_failure says
+continue. Steps are capped by max_steps.""",
+        "neuralosd flow --instance-dir DIR --file FLOW.json",
+        ["neuralosd flow --instance-dir ./fin --file ap_invoice.json"],
+        exits="0 every step passed; 1 a step failed or the flow is invalid",
+        see=["ask", "plan", "writes"]),
+
+    "cdc": _t(
+        "One SQL change-data-capture poll.",
+        """Queries rows above a stored watermark in a SQLite table, prints them,
+and advances the watermark only after they are handed back. The table/column
+come from the flow definition, never from a question; values are bound.""",
+        "neuralosd cdc --instance-dir DIR --db sqlite:///x.db "
+        "--table T --watermark COLUMN [--once]",
+        ["neuralosd cdc --instance-dir ./fin --db sqlite:///fin.db "
+         "--table invoices --watermark updated_at"],
+        exits="0 polled; 1 invalid source, table or query",
+        see=["watch", "flow"]),
+
     "watch": _t(
         "Stream sources into a bounded buffer and alert on rules.",
         """Tails a source (syslog, HTTP, journald, wevtutil), keeps a bounded

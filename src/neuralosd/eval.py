@@ -226,7 +226,9 @@ def _golden_routing_questions(instance_dir) -> List[Dict[str, Any]]:
             continue
         q, expect = item.get("q"), item.get("expect_probe")
         if isinstance(q, str) and isinstance(expect, str):
-            out.append({"probe": expect, "question": q, "source": "golden"})
+            out.append({"probe": expect, "question": q, "source": "golden",
+                        "weight": float(item.get("weight") or 1.0),
+                        "risk": item.get("risk") or "standard"})
     return out
 
 
@@ -318,7 +320,9 @@ def evaluate(inst, instance_dir: str, execute: bool = False,
             return
         claimed.add(key)
         row = {"probe": item["probe"], "question": item["question"],
-               "source": source}
+               "source": source,
+               "weight": float(item.get("weight") or 1.0),
+               "risk": item.get("risk") or "standard"}
         row.update(_question_route(router, item["question"], item["probe"]))
         row.update({"args_ok": None, "execute": "not-run", "rows": 0,
                     "bytes": 0, "ms": 0, "shape": None})
@@ -363,10 +367,18 @@ def evaluate(inst, instance_dir: str, execute: bool = False,
     if any(p["route"] == "model" for p in probes):
         warnings.append("some questions depend on the model fallback")
 
+    weighted_total = sum(float(p.get("weight") or 1.0) for p in probes
+                          if p["route"] in ("ok", "needs-argument"))
+    weighted_passed = sum(float(p.get("weight") or 1.0) for p in probes
+                           if p["route"] == "ok")
+    critical_failed = [p for p in probes
+                        if p.get("risk") == "critical"
+                        and p["route"] not in ("ok", "needs-argument")]
     ok = (all(p["route"] in ("ok", "needs-argument") for p in probes)
           and not errors
           and not drifts
-          and not answered_declared)
+          and not answered_declared
+          and not critical_failed)
 
     summary = {
         "probes": len(probes),
@@ -380,6 +392,9 @@ def evaluate(inst, instance_dir: str, execute: bool = False,
         "shape_drift": len(drifts),
         "deterministic_share": round(answered_as_asked / len(probes), 4)
         if probes else 0.0,
+        "weighted_score": round(weighted_passed / weighted_total, 4)
+        if weighted_total else 0.0,
+        "critical_failures": len(critical_failed),
         "traps": len(traps),
         "traps_refused": sum(1 for t in traps
                              if t["status"] in ("refused", "wrong_reason")),

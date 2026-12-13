@@ -389,6 +389,63 @@ TTL/LRU-bounded (`NEURALOSD_RESULT_CACHE_MAX`, default 256) and coalesces
 concurrent identical calls. `probe_cached` is never set when a per-request
 PII policy is active.
 
+## neuralosd.risk
+
+`money(value)`, `amount_of(meta, args)`, `preflight(meta, args)`, `diff(before, after)`,
+`assert_within(meta, amount, daily_used)`. Amounts are `Decimal`; a preflight is
+read-only and a refusal is `RiskRefused(reason)`.
+
+## neuralosd.throttle
+
+`TokenBucket(rate, burst, now=None)`, `guard(instance_dir, target, rate, burst=None,
+tokens=1.0, now=None, max_wait=0.0)`. A probe that would wait is refused with
+`ThrottleRefused(wait_s)`; the registry is bounded.
+
+## neuralosd.identity
+
+`bound(role)`, `current_role()`, `policy(instance_dir, role=None)`,
+`credentials(instance_dir, role=None)`. A role's `data_identity` is a user, a vault
+`secret_ref`, a tenant and an optional row filter.
+
+## neuralosd.metrics
+
+`Metrics.inc(name, labels, value)`, `Metrics.observe(name, value, labels)`,
+`Metrics.render()`, `record(env)`, `get()`. `record(env)` is called by the router's
+audit choke point for every ask.
+
+## neuralosd.audit_bundle
+
+`stamp()`, `export_rows(instance_dir, since, until)`, `write_export(...)`,
+`retention_days()`, `prune(instance_dir, now, days, apply)`, `archive_chain(...)`.
+
+## neuralosd.shadows
+
+`compare_humans(plans, humans)`, `capture_override(...)`, `candidates(instance_dir)`.
+
+## neuralosd.cdc
+
+`poll(conn, query, watermark_col, since, cap)`, `run_once(instance_dir, dsn, query,
+watermark_col, name, cap)`.
+
+## neuralosd.flows
+
+`run_flow(inst, instance_dir, flow, approve=None, max_steps=20)`.
+
+## neuralosd.retrieval
+
+`Index(metas).score(question, meta)` — a local character-trigram cosine; the router
+adds `embed_alpha * score` when `embed_alpha` is set.
+
+## neuralosd.backup
+
+`create(instance_dir, out_path)`, `verify(path)`, `restore(path, instance_dir, force)`,
+`migrate(instance_dir)`.
+
+## neuralosd.connectors
+
+`Connector` (read/write/undo/preflight), `Registry`, `SQLConnector`, `HTTPConnector`,
+`FileSink`, `WebhookSink`, `vendors.VENDORS`/`spec`/`connector`.
+
 ## neuralosd.writes
 
 Write probes: plan, apply once, undo, and refuse. `ask` never executes a

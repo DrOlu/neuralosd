@@ -418,7 +418,8 @@ REFUSAL_REASONS = frozenset({
     # gate itself is unchanged, so GATE_VERSION stays 1.
     "write_refused", "write_frozen", "write_capped", "write_duplicate",
     "write_unplanned", "write_illegal", "write_not_reversible",
-    "write_no_target", "write_journal_corrupt",
+    "write_no_target", "write_journal_corrupt", "write_expired",
+    "write_amount", "write_rate_limited", "preflight_failed",
 })
 
 # ── audit provenance ──────────────────────────────────────────────────────────
@@ -1066,6 +1067,14 @@ class Router:
         self.refuse_disjunction = bool(
             refuse_disjunction if refuse_disjunction is not None else
             cfg.get("refuse_disjunction", True))
+        # Local trigram rerank weight. 0 keeps the lexical ranking untouched;
+        # the index is built only when a deployment opts in.
+        self.embed_alpha = float(cfg.get("embed_alpha",
+                                         _envf("NEURALOSD_EMBED_ALPHA", 0.0)))
+        self.embed_index = None
+        if self.embed_alpha:
+            from .retrieval import Index
+            self.embed_index = Index(self.metas)
         # Row cap applied to every answer (see _cap_result_rows).
         self.max_rows = _max_rows(cfg)
         self.max_result_bytes = _max_result_bytes(cfg)
@@ -1570,7 +1579,14 @@ class Router:
         qt = tokens(q)
         scored = sorted(((score_probe(m, qt), m) for m in self.metas),
                         key=lambda x: -x[0])
-        return [(m, s) for s, m in scored if s > 0][:k]
+        out = [(m, s) for s, m in scored if s > 0][:k]
+        if getattr(self, "embed_alpha", 0.0) and out:
+            # The local trigram index is the second opinion on the long tail.
+            # alpha=0 (default) leaves the old ranking byte-identical.
+            out = [(m, s + self.embed_alpha * self.embed_index.score(q, m))
+                   for m, s in out]
+            out.sort(key=lambda x: -x[1])
+        return out
 
     def _build_normalize_vocab(self):
         """Enum values worth normalizing possessives against, once per menu."""
@@ -1863,6 +1879,11 @@ class Router:
         rec = {**provenance, **fields, **rec,
                "source": rec.get("source") or src}
         try:
+            from . import metrics as _metrics
+            _metrics.record(rec)
+        except Exception:      # metrics cannot break an answer
+            pass
+        try:
             rec = self._for_storage(rec)
             ledger = _AUDIT_FILE.get() or self.audit_file
             with open(ledger, "a", encoding="utf-8") as fh:
@@ -1969,7 +1990,9 @@ class Router:
                "latency_ms": int((time.time() - t0) * 1000),
                "results": results,
                "write": {"plan_id": out.get("plan_id"), "state": "applied",
-                         "target": out.get("target")}}
+                         "target": out.get("target"),
+                         "risk_class": getattr(meta, "risk_class", None),
+                         "amount": out.get("amount")}}
         if truncated:
             env["truncated"] = truncated
         self._audit(env)

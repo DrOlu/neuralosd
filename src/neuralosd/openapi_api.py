@@ -63,6 +63,8 @@ ROUTES = [
      "Reload menu/model/config (mutating)"),
     ("GET", "/v1/instances/{instance}/metrics", "admin",
      "Prometheus-style metrics"),
+    ("GET", "/v1/metrics", "admin",
+     "Process metrics in Prometheus text format"),
     # Maintenance and operator reads (fixed allowlist; typed, not a shell).
     ("GET", "/v1/instances/{instance}/lint", "discovery",
      "Trigger-collision lint"),

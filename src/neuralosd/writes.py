@@ -40,6 +40,9 @@ import time
 from datetime import date
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
+from . import risk as _risk
+from . import throttle as _throttle
+
 # The legal transitions, one table shared by the guard and the error text.
 LEGAL: Dict[Optional[str], Tuple[str, ...]] = {
     None: ("plan",),
@@ -48,7 +51,20 @@ LEGAL: Dict[Optional[str], Tuple[str, ...]] = {
     "undone": ("apply",),
 }
 
-STATE_OF = {"plan": "planned", "apply": "applied", "undo": "undone"}
+STATE_OF = {"plan": "planned", "apply": "applied", "undo": "undone",
+             "expire": "expired"}
+
+# Exception rows are sinks: a file by default, plus any registered sink
+# (ServiceNow, Jira, Slack, a webhook). A sink never breaks the write path.
+_SINKS: List[Callable] = []
+
+
+def add_sink(sink: Callable) -> None:
+    _SINKS.append(sink)
+
+
+def set_sinks(sinks: Iterable[Callable]) -> None:
+    _SINKS[:] = list(sinks)
 
 _LOCKS: Dict[str, threading.Lock] = {}
 _LOCKS_GUARD = threading.Lock()
@@ -92,6 +108,25 @@ def max_per_day() -> int:
         return max(0, int(os.environ.get("NEURALOSD_MAX_WRITES_PER_DAY", "25")))
     except ValueError:
         return 25
+
+
+def plan_ttl() -> int:
+    """Seconds a PLANNED plan stays approvable. 0 disables expiry."""
+    try:
+        return max(0, int(os.environ.get("NEURALOSD_PLAN_TTL", "0")))
+    except ValueError:
+        return 0
+
+
+def plan_expires_at(rows: Iterable[Dict[str, Any]],
+                    plan_id: str) -> Optional[float]:
+    ttl = plan_ttl()
+    if not ttl:
+        return None
+    for row in rows:
+        if row.get("plan_id") == plan_id and row.get("op") == "plan":
+            return float(row.get("ts") or 0) + ttl
+    return None
 
 
 def is_frozen(instance_dir: str) -> bool:
@@ -156,13 +191,44 @@ def read_journal(instance_dir: str) -> List[Dict[str, Any]]:
     return rows
 
 
-def state_of(rows: Iterable[Dict[str, Any]], plan_id: str) -> Optional[str]:
+def state_of(rows: Iterable[Dict[str, Any]], plan_id: str,
+             now: Optional[float] = None,
+             ttl: Optional[int] = None) -> Optional[str]:
+    """The plan's last transition; an old PLANNED plan reads as EXPIRED.
+
+    A plan is a human promise about a change at a point in time. One that sat
+    unapproved past `NEURALOSD_PLAN_TTL` is no longer the plan anyone reviewed.
+    """
     state = None
+    last_ts = None
     for row in rows:
         if row.get("plan_id") != plan_id:
             continue
-        state = STATE_OF.get(str(row.get("op")), state)
+        op = str(row.get("op"))
+        if op in STATE_OF:
+            state = STATE_OF[op]
+            last_ts = row.get("ts")
+    if state == "planned":
+        ttl = plan_ttl() if ttl is None else ttl
+        if ttl and last_ts is not None \
+                and (now if now is not None else time.time()) - last_ts > ttl:
+            return "expired"
     return state
+
+
+def amount_used(rows: Iterable[Dict[str, Any]],
+                risk_class: Optional[str] = None):
+    """The APPLIED money total, per risk class when one is named."""
+    total = _risk.money(0)
+    for row in rows:
+        if row.get("op") != "apply":
+            continue
+        if risk_class is not None and row.get("risk_class") != risk_class:
+            continue
+        amount = _risk.money(row.get("amount"))
+        if amount is not None:
+            total += amount
+    return total
 
 
 def _count_today(rows: Iterable[Dict[str, Any]]) -> int:
@@ -194,7 +260,67 @@ def record_exception(instance_dir: str, plan_id: str, probe_name: str,
            "reason": reason, "ts": time.time()}
     row.update(extra)
     _append(exceptions_path(instance_dir), row)
+    for sink in list(_SINKS):
+        try:
+            sink(dict(row))
+        except Exception:      # a sink cannot break the write path
+            pass
     return row
+
+
+def ack_exception(instance_dir: str, plan_id: str, by: str = "",
+                  note: str = "") -> Dict[str, Any]:
+    """Acknowledge one exception row; `--exceptions` then shows it closed."""
+    row = {"op": "ack", "plan_id": plan_id, "by": by, "note": note,
+           "ts": time.time()}
+    _append(exceptions_path(instance_dir), row)
+    return row
+
+
+def open_exceptions(instance_dir: str) -> List[Dict[str, Any]]:
+    """Unacknowledged exception rows: what a team still has to handle."""
+    rows = exceptions(instance_dir)
+    acked = {r.get("plan_id") for r in rows if r.get("op") == "ack"}
+    return [r for r in rows
+            if r.get("op") != "ack" and r.get("plan_id") not in acked]
+
+
+def gc_plans(instance_dir: str, now: Optional[float] = None) -> int:
+    """Mark stale PLANNED plans EXPIRED. A plan is a promise with a date."""
+    ttl = plan_ttl()
+    if not ttl:
+        return 0
+    now = now if now is not None else time.time()
+    with _lock_for(instance_dir):
+        rows = read_journal(instance_dir)
+        expired = 0
+        for plan_id in {r.get("plan_id") for r in rows if r.get("plan_id")}:
+            if state_of(rows, plan_id, now=now, ttl=ttl) == "expired":
+                plan = next(r for r in rows
+                            if r.get("plan_id") == plan_id
+                            and r.get("op") == "plan")
+                if float(plan.get("ts") or 0) + ttl <= now:
+                    _append(journal_path(instance_dir),
+                            {"op": "expire", "plan_id": plan_id,
+                             "probe": plan.get("probe"), "ts": now})
+                    expired += 1
+        return expired
+
+
+def plan_diff(instance_dir: str, plan_id: str) -> Dict[str, Any]:
+    """One plan's risk class, amount, checks and masked before/after."""
+    rows = read_journal(instance_dir)
+    plan = next((r for r in rows
+                  if r.get("plan_id") == plan_id and r.get("op") == "plan"),
+                 None)
+    if plan is None:
+        raise WriteRefused(f"no plan {plan_id!r}", "write_unplanned")
+    return {"plan_id": plan_id, "probe": plan.get("probe"),
+            "state": state_of(rows, plan_id),
+            "risk_class": plan.get("risk_class"),
+            "amount": plan.get("amount"),
+            "checks": plan.get("checks") or [],
+            "diff": plan.get("diff") or []}
 
 
 def plan(meta, args: Dict[str, Any], instance_dir: str, question: str = "",
@@ -234,11 +360,37 @@ def plan(meta, args: Dict[str, Any], instance_dir: str, question: str = "",
                              args=masked)
             raise WriteRefused(verdict, "write_refused")
 
+        # Risk policy: a read-only preflight, an amount ceiling and a
+        # before/after diff. A refused preflight is queued, never retried.
+        try:
+            checks = _risk.preflight(meta, args)
+            amount = _risk.amount_of(meta, args)
+            _risk.assert_within(
+                meta, amount,
+                amount_used(rows, getattr(meta, "risk_class", None)))
+        except _risk.RiskRefused as exc:
+            record_exception(instance_dir, plan_id, meta.name, str(exc),
+                             args=masked, risk_class=getattr(
+                                 meta, "risk_class", None))
+            raise WriteRefused(str(exc), exc.reason)
+
         _append(journal_path(instance_dir),
                 {"op": "plan", "plan_id": plan_id, "probe": meta.name,
-                 "args": masked, "ts": time.time()})
+                 "args": masked, "ts": time.time(),
+                 "risk_class": getattr(meta, "risk_class", None),
+                 "amount": None if amount is None else str(amount),
+                 "checks": checks.get("checks") or [],
+                 "before": _risk._clean(meta, checks.get("before")),
+                 "after": _risk._clean(meta, checks.get("after")),
+                 "diff": _risk.diff(checks.get("before"),
+                                    checks.get("after"))})
         return {"plan_id": plan_id, "state": "planned", "probe": meta.name,
-                "args": masked}
+                "args": masked, "risk_class": getattr(meta, "risk_class",
+                                                     None),
+                "amount": None if amount is None else str(amount),
+                "checks": checks.get("checks") or [],
+                "diff": _risk.diff(checks.get("before"),
+                                   checks.get("after"))}
 
 
 def apply(meta, args: Dict[str, Any], instance_dir: str,
@@ -267,6 +419,12 @@ def apply(meta, args: Dict[str, Any], instance_dir: str,
             raise WriteRefused(
                 f"plan {plan_id!r} is APPLIED — re-applying would fire "
                 f"the action twice", "write_duplicate")
+        if state == "expired":
+            record_exception(instance_dir, plan_id, meta.name,
+                             "plan expired before approval",
+                             args=_mask(dict(args)))
+            raise WriteRefused(
+                f"plan {plan_id!r} EXPIRED — plan it again", "write_expired")
         if state not in ("planned", "undone"):
             raise WriteRefused(
                 f"plan {plan_id!r} is {state.upper()} — apply refused",
@@ -283,6 +441,27 @@ def apply(meta, args: Dict[str, Any], instance_dir: str,
             raise WriteRefused(
                 f"daily apply cap reached ({cap}) — queued, not retried",
                 "write_capped")
+        amount = _risk.amount_of(meta, args)
+        try:
+            _risk.assert_within(
+                meta, amount,
+                amount_used(rows, getattr(meta, "risk_class", None)))
+        except _risk.RiskRefused as exc:
+            record_exception(instance_dir, plan_id, meta.name, str(exc),
+                             args=_mask(dict(args)),
+                             risk_class=getattr(meta, "risk_class", None))
+            raise WriteRefused(str(exc), exc.reason)
+        if getattr(meta, "target_rate", None):
+            try:
+                _throttle.guard(
+                    instance_dir,
+                    getattr(meta, "target_name", None) or meta.name,
+                    meta.target_rate, getattr(meta, "target_burst", None),
+                    max_wait=0.0)
+            except _throttle.ThrottleRefused as exc:
+                record_exception(instance_dir, plan_id, meta.name, str(exc),
+                                 args=_mask(dict(args)))
+                raise WriteRefused(str(exc), exc.reason)
         verdict = _policy(question, meta.name, args, policy_hooks)
         if verdict:
             record_exception(instance_dir, plan_id, meta.name, verdict,
@@ -304,7 +483,9 @@ def apply(meta, args: Dict[str, Any], instance_dir: str,
                 {"op": "apply", "plan_id": plan_id, "probe": meta.name,
                  "target": target, "result": _mask(result),
                  "operator": operator, "ts": time.time(),
-                 "day": date.today().isoformat()})
+                 "day": date.today().isoformat(),
+                 "risk_class": getattr(meta, "risk_class", None),
+                 "amount": None if amount is None else str(amount)})
         return {"applied": True, "plan_id": plan_id, "state": "applied",
                 "probe": meta.name, "target": target, "result": result}
 
@@ -356,13 +537,19 @@ def list_plans(instance_dir: str) -> List[Dict[str, Any]]:
         plan_id = row.get("plan_id")
         if not plan_id:
             continue
-        entry = out.setdefault(plan_id, {"plan_id": plan_id, "probe": row.get("probe"),
-                                        "state": None, "target": None})
+        entry = out.setdefault(plan_id, {"plan_id": plan_id,
+                                        "probe": row.get("probe"),
+                                        "state": None, "target": None,
+                                        "risk_class": None, "amount": None})
         state = STATE_OF.get(str(row.get("op")))
         if state:
             entry["state"] = state
         if row.get("target"):
             entry["target"] = row["target"]
+        if row.get("risk_class") is not None:
+            entry["risk_class"] = row["risk_class"]
+        if row.get("amount") is not None:
+            entry["amount"] = row["amount"]
     return list(out.values())
 
 
