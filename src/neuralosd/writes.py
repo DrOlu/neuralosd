@@ -534,6 +534,16 @@ def undo(meta, instance_dir: str, plan_id: str, reason: str = "",
                 {"op": "undo", "plan_id": plan_id, "probe": meta.name,
                  "target": target, "reason": reason, "operator": operator,
                  "ts": time.time()})
+        # A human override is a bank candidate with the before/after. It is
+        # captured, never promoted here: `feedback --apply` still reviews it.
+        try:
+            from . import shadows
+            shadows.capture_override(
+                instance_dir, plan_id=plan_id, probe=meta.name,
+                before={"target": target}, after=None, by=operator,
+                reason=reason)
+        except Exception:      # capture cannot break the undo
+            pass
         return {"undone": True, "plan_id": plan_id, "state": "undone",
                 "probe": meta.name, "target": target}
 

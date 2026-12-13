@@ -18,6 +18,23 @@ def run(a):
 
     instance_dir = os.path.abspath(a.instance_dir)
 
+    if getattr(a, "candidates", False) or getattr(a, "compare_humans", None):
+        from .. import shadows, writes
+        if getattr(a, "candidates", False):
+            print(json.dumps({"candidates": shadows.candidates(instance_dir)},
+                             indent=2, ensure_ascii=False, default=str))
+            return 0
+        try:
+            with open(a.compare_humans, encoding="utf-8") as fh:
+                humans = [json.loads(line) for line in fh if line.strip()]
+        except (OSError, ValueError) as exc:
+            raise SystemExit(f"error: cannot read human actions: {exc}")
+        plans = [{"plan_id": p["plan_id"], "probe": p["probe"],
+                  "target": p["target"]} for p in writes.list_plans(instance_dir)]
+        report = shadows.compare_humans(plans, humans)
+        print(json.dumps(report, indent=2, ensure_ascii=False, default=str))
+        return 0
+
     if getattr(a, "evaluate", False) or getattr(a, "promote", False):
         names = shadow_report(instance_dir)["shadowed"]
         if not names:

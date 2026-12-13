@@ -15,10 +15,36 @@ import os
 import sys
 
 
+def _ts(value):
+    if value is None:
+        return None
+    try:
+        return float(value)
+    except ValueError:
+        import datetime
+        return datetime.datetime.strptime(value, "%Y-%m-%d").timestamp()
+
+
 def run(a):
     from ..instance_audit import audit_instance, audit_root, print_report, to_json
 
     instance_dir = getattr(a, "instance_dir", None)
+    if getattr(a, "export", None) or getattr(a, "prune", False):
+        from .. import audit_bundle
+        if not instance_dir:
+            raise SystemExit("error: --export/--prune need --instance-dir")
+        if getattr(a, "export", None):
+            n = audit_bundle.write_export(
+                instance_dir, a.export, since=_ts(a.since),
+                until=_ts(a.until))
+            print(json.dumps({"export": a.export, "rows": n},
+                             ensure_ascii=False))
+            return 0
+        report = audit_bundle.prune(
+            instance_dir, days=a.older_than,
+            apply=bool(getattr(a, "apply", False)))
+        print(json.dumps(report, indent=2, ensure_ascii=False, default=str))
+        return 0
     root = getattr(a, "root", None)
     host_exe = getattr(a, "host_python", None) or os.environ.get(
         "NEURALOSD_SIDECAR") or None

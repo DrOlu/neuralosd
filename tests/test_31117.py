@@ -164,6 +164,54 @@ def test_plan_diff_names_the_before_and_after(tmp_path):
                               "after": "editor"}
 
 
+def test_undo_captures_an_override_candidate(tmp_path):
+    meta = _write_probe(undo=lambda target, reason: None)._probe
+    plan = writes.plan(meta, {}, str(tmp_path))
+    writes.apply(meta, {}, str(tmp_path), plan_id=plan["plan_id"])
+    writes.undo(meta, str(tmp_path), plan["plan_id"], reason="wrong target")
+    rows = shadows.candidates(str(tmp_path))
+    assert rows[0]["plan_id"] == plan["plan_id"]
+    assert rows[0]["reason"] == "wrong target"
+
+
+def test_the_audit_cli_exports_and_prunes(tmp_path):
+    from neuralosd._cmd import audit as audit_cmd
+
+    now = time.time()
+    (tmp_path / "ask_audit.jsonl").write_text(
+        json.dumps({"ts": now, "question": "q"}) + "\n", encoding="utf-8")
+    out = tmp_path / "export.jsonl"
+    audit_cmd.run(SimpleNamespace(
+        instance_dir=str(tmp_path), export=str(out), since=None, until=None,
+        prune=False, older_than=None, apply=False, json=True, root=None,
+        host_python=None))
+    assert out.read_text(encoding="utf-8").count("\n") == 1
+    report = audit_cmd.run(SimpleNamespace(
+        instance_dir=str(tmp_path), export=None, since=None, until=None,
+        prune=True, older_than=0, apply=False, json=True, root=None,
+        host_python=None))
+    assert report in (0, None)
+
+
+def test_the_shadow_cli_compares_humans_and_lists_candidates(tmp_path):
+    from neuralosd._cmd import shadow as shadow_cmd
+
+    meta = _write_probe()._probe
+    plan = writes.plan(meta, {}, str(tmp_path))
+    humans = tmp_path / "humans.jsonl"
+    humans.write_text(json.dumps({"plan_id": plan["plan_id"],
+                                    "target": "usr-1"}) + "\n",
+                      encoding="utf-8")
+    assert shadow_cmd.run(SimpleNamespace(
+        instance_dir=str(tmp_path), candidates=False,
+        compare_humans=str(humans), evaluate=False, promote=False,
+        min_agreement=0.9, min_runs=1, max_age_days=1)) in (0, None)
+    assert shadow_cmd.run(SimpleNamespace(
+        instance_dir=str(tmp_path), candidates=True, compare_humans=None,
+        evaluate=False, promote=False, min_agreement=0.9, min_runs=1,
+        max_age_days=1)) in (0, None)
+
+
 def test_an_exception_can_be_acknowledged(tmp_path):
     writes.record_exception(str(tmp_path), "plan-1", "p", "freeze")
     assert len(writes.open_exceptions(str(tmp_path))) == 1

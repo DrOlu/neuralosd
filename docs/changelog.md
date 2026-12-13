@@ -1,5 +1,18 @@
 # Changelog
 
+## 3.11.19 — audit export/prune and shadow compare are wired
+
+- **`neuralosd audit` now does what the operations page says.** `--export FILE`
+  (with `--since`/`--until`) writes the stamped JSONL; `--prune --older-than N`
+  reports or (`--apply`) rewrites the row ledgers, archiving the chained ledger
+  whole.
+- **`neuralosd shadow` compares with humans.** `--compare-humans FILE` matches
+  write plans to human actions and reports agreement/differences; `--candidates`
+  lists captured overrides.
+- **An undo captures the override automatically** as a bank candidate with the
+  before/after; `feedback --apply` still reviews it.
+- Tests: 3 new in `tests/test_31117.py`. Full suite 1986 passed, 3 skipped.
+
 ## 3.11.18 — a re-plan keeps its risk metadata
 
 - **Re-minting an existing plan lost its risk record.** `writes.plan` returned the

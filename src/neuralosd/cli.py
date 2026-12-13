@@ -392,6 +392,10 @@ def build_parser():
     p_sh.add_argument("--min-agreement", type=float, default=0.9)
     p_sh.add_argument("--min-runs", type=int, default=3)
     p_sh.add_argument("--max-age-days", type=int, default=14)
+    p_sh.add_argument("--compare-humans", default=None, metavar="FILE",
+                      help="JSONL of human actions to compare with write plans")
+    p_sh.add_argument("--candidates", action="store_true",
+                      help="list captured override candidates")
 
     # browser — agent-browser session passthrough (v2.4.0)
     p_br = sub.add_parser(
@@ -860,6 +864,18 @@ def build_parser():
                          help="sidecar/host python (default: $NEURALOSD_SIDECAR, "
                               "or this runtime when not frozen)")
     p_audit.add_argument("--json", action="store_true", help="machine-readable report")
+    p_audit.add_argument("--export", default=None, metavar="FILE",
+                         help="export ledger rows (JSONL) for the window")
+    p_audit.add_argument("--since", default=None,
+                         help="YYYY-MM-DD or epoch seconds")
+    p_audit.add_argument("--until", default=None,
+                         help="YYYY-MM-DD or epoch seconds")
+    p_audit.add_argument("--prune", action="store_true",
+                         help="report rows older than --older-than")
+    p_audit.add_argument("--older-than", type=int, default=None,
+                         help="retention days (default $NEURALOSD_RETENTION_DAYS)")
+    p_audit.add_argument("--apply", action="store_true",
+                         help="with --prune: rewrite the row ledgers")
 
     # sidecar
     p_sc = sub.add_parser(
