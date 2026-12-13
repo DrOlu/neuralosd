@@ -121,6 +121,28 @@ A probe declared `confirm=True` does not execute. `ask` returns
 probe runs only through `POST /v1/confirm/{token}` (or the MCP `confirm`
 tool). `invalid`, `expired` and `already_used` are distinct.
 
+## Write probes
+
+A probe declared `write=True` changes a system. It is a **refusal-first**
+capability, and the runtime enforces the boundary:
+
+- `ask` never executes it. The router mints a deterministic plan
+  (`write_journal.jsonl`) and returns a pending confirmation carrying the
+  plan id.
+- Apply is one-shot per plan, inside a daily cap
+  (`NEURALOSD_MAX_WRITES_PER_DAY`, default 25), and refuses in code when a
+  change freeze is on (`write_freeze` file or `NEURALOSD_WRITE_FREEZE`).
+- A refusal is queued to `write_exceptions.jsonl` with its reason; it is
+  never retried automatically.
+- `undo` reverses **one** applied target through the probe's declared
+  `undo=` callable. A write without one is journaled but reported as not
+  reversible; a write that records no `_target` cannot be undone.
+- The per-probe HTTP endpoint `/probes/{name}` refuses a write probe, and
+  `eval --execute` and `shapes --record` skip it. There is no path that
+  fires a write without a confirmation.
+- The journal stores masked arguments and a masked result, never the raw
+  payload. The raw arguments stay in the in-memory pending confirmation.
+
 ## Denial-of-service bounds
 
 - HTTP: 1 MB body, 64 concurrent requests, 30 s socket timeout, bounded

@@ -612,6 +612,8 @@ def _call(inst, name, arguments):
                            "reason": exc.reason,
                            "expires_in": _confirm_store(
                                os.path.abspath(inst.state_dir)).ttl}
+                if getattr(exc, "plan_id", ""):
+                    pending["plan_id"] = exc.plan_id
                 _trace_event(inst, run_id, "ask", agent_id, session_id,
                              pending)
                 return pending, False, None

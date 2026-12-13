@@ -680,7 +680,27 @@ nothing here executes arbitrary commands.""",
          "--undo-plan PLAN-8f3"],
         exits="0 planned/applied/undone; 1 refused or plan invalid",
         safety="`--apply` performs the side effect; undo needs the plan id.",
-        see=["serve"], mutates=True),
+        see=["serve", "writes"], mutates=True),
+
+    "writes": _t(
+        "Inspect write plans and undo one applied target.",
+        """A write probe never executes on `ask`: it mints a deterministic plan
+and returns a pending confirmation. `--list` shows every plan with its last
+state (planned, applied, undone); `--show` prints one; `--exceptions` lists
+the refused transitions (freeze, daily cap, policy) that were queued rather
+than retried. `--undo` reverses one APPLIED target through the probe's own
+declared undo. Nothing here is a generic write: the probes are the capability.""",
+        "neuralosd writes --instance-dir DIR [--list | --show PLAN_ID | "
+        "--undo PLAN_ID [--reason R] | --exceptions]",
+        ["neuralosd writes --instance-dir ./provisioning --list",
+         "neuralosd writes --instance-dir ./provisioning --show plan-8f3a1c02d4e5",
+         "neuralosd writes --instance-dir ./provisioning --undo "
+         "plan-8f3a1c02d4e5 --reason 'wrong role requested'",
+         "neuralosd writes --instance-dir ./provisioning --exceptions"],
+        exits="0 listed/shown/undone; 1 plan missing, illegal transition or "
+              "no declared undo",
+        safety="`--undo` reverses a specific target; the journal records it.",
+        see=["actuate", "ask", "serve"], mutates=True),
 
     "watch": _t(
         "Stream sources into a bounded buffer and alert on rules.",
@@ -1263,7 +1283,7 @@ def render_index(stream=None):
         ("Verify & observe", ["golden", "truth", "invariants", "calibrate",
                               "lint", "openapi", "diff", "slo", "fleet",
                               "badge", "doctor", "audit"]),
-        ("Act & watch", ["actuate", "watch", "roles", "scrub"]),
+        ("Act & watch", ["actuate", "writes", "watch", "roles", "scrub"]),
         ("Plasma (EDR)", ["plasma"]),
         ("Plugins", ["plugin"]),
         ("Mesh (Synapse)", ["mesh"]),

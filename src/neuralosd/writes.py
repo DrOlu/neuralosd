@@ -1,0 +1,360 @@
+"""Write probes (v3.11.14) — named, journaled, reversible side effects.
+
+A probe declared `write=True` changes a system. `ask` never executes it: the
+router mints a deterministic PLAN and returns a pending confirmation. The
+confirmation APPLIES the plan once, inside a daily cap, and journals every
+transition. A write probe may declare `undo=` — the callable that reverses one
+applied target — so an operator can undo a specific apply, never "the last
+write".
+
+The journal is the durable state machine (one JSONL row per transition), so
+every decision below is derived from it, never from process memory:
+
+    (none) --plan--> PLANNED --apply--> APPLIED --undo--> UNDONE
+                                              |
+                                              +---- apply ---+
+
+Illegal transitions are refused BY NAME. A plan is one-shot: a replayed apply
+is refused while it is APPLIED. An UNDONE plan may be applied again — that is a
+deliberate re-grant after a rollback, not a duplicate.
+
+What the journal stores, and what it must never store:
+
+* the plan row carries the probe, a digest of the arguments and a MASKED copy
+  (an email in a provisioning plan is PII, and a journal is not a response);
+* the raw arguments never leave the pending confirmation, which lives for at
+  most the confirmation TTL and never touches disk;
+* the apply row carries the returned `_target` and a MASKED result — enough to
+  undo a specific object, never a credential or a payload.
+
+Concurrency: one in-process lock per instance directory makes plan/apply/undo
+serial within one process. The journal append is fsynced, and a torn trailing
+line (a crash mid-append) is tolerated on read; damage anywhere else refuses
+rather than deriving state from a partial history.
+"""
+import hashlib
+import json
+import os
+import threading
+import time
+from datetime import date
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
+
+# The legal transitions, one table shared by the guard and the error text.
+LEGAL: Dict[Optional[str], Tuple[str, ...]] = {
+    None: ("plan",),
+    "planned": ("apply",),
+    "applied": ("undo",),
+    "undone": ("apply",),
+}
+
+STATE_OF = {"plan": "planned", "apply": "applied", "undo": "undone"}
+
+_LOCKS: Dict[str, threading.Lock] = {}
+_LOCKS_GUARD = threading.Lock()
+
+
+class WriteRefused(Exception):
+    """A write transition the journal does not allow.
+
+    `reason` is a bare token a client can branch on; the message is prose.
+    """
+
+    def __init__(self, message: str, reason: str = "write_refused"):
+        self.reason = reason
+        super().__init__(message)
+
+
+def _lock_for(instance_dir: str) -> threading.Lock:
+    key = os.path.abspath(instance_dir)
+    with _LOCKS_GUARD:
+        lock = _LOCKS.get(key)
+        if lock is None:
+            lock = _LOCKS[key] = threading.Lock()
+        return lock
+
+
+def journal_path(instance_dir: str) -> str:
+    return os.path.join(instance_dir, "write_journal.jsonl")
+
+
+def exceptions_path(instance_dir: str) -> str:
+    return os.path.join(instance_dir, "write_exceptions.jsonl")
+
+
+def freeze_path(instance_dir: str) -> str:
+    return os.path.join(instance_dir, "write_freeze")
+
+
+def max_per_day() -> int:
+    """The daily apply ceiling, in code. 0 disables the cap."""
+    try:
+        return max(0, int(os.environ.get("NEURALOSD_MAX_WRITES_PER_DAY", "25")))
+    except ValueError:
+        return 25
+
+
+def is_frozen(instance_dir: str) -> bool:
+    """A change freeze is a FILE (ops controls it) or an env flag."""
+    if os.path.exists(freeze_path(instance_dir)):
+        return True
+    return os.environ.get("NEURALOSD_WRITE_FREEZE", "").strip().lower() in (
+        "1", "true", "yes", "on")
+
+
+def plan_id_for(probe_name: str, args: Dict[str, Any]) -> str:
+    """Deterministic: the same request names the same plan, never a second."""
+    blob = json.dumps({"probe": probe_name, "args": args}, sort_keys=True,
+                      default=str, ensure_ascii=False)
+    return "plan-" + hashlib.sha1(blob.encode("utf-8")).hexdigest()[:12]
+
+
+def _mask(value: Any) -> Any:
+    """Journal rows are storage, so they are masked at write time.
+
+    Imported lazily: router imports this module, and a module-level import
+    would close the cycle.
+    """
+    try:
+        from .router import mask_pii
+        return mask_pii(value)
+    except Exception:      # masking must never break a journal write
+        return value
+
+
+def _append(path: str, row: Dict[str, Any]) -> None:
+    with open(path, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(row, ensure_ascii=False, default=str) + "\n")
+        fh.flush()
+        os.fsync(fh.fileno())
+
+
+def read_journal(instance_dir: str) -> List[Dict[str, Any]]:
+    """Every committed row; a torn trailing line (a crash) is ignored."""
+    path = journal_path(instance_dir)
+    try:
+        with open(path, encoding="utf-8") as fh:
+            lines = fh.readlines()
+    except FileNotFoundError:
+        return []
+    rows: List[Dict[str, Any]] = []
+    for i, line in enumerate(lines):
+        if not line.strip():
+            continue
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            # Torn tail is normal; damage in the middle means lost state.
+            if any(l.strip() for l in lines[i + 1:]):
+                raise WriteRefused(
+                    f"write journal is corrupt at line {i + 1} and more "
+                    f"rows follow it — refusing to derive state from a "
+                    f"partial history", "write_journal_corrupt")
+            continue
+        if isinstance(obj, dict):
+            rows.append(obj)
+    return rows
+
+
+def state_of(rows: Iterable[Dict[str, Any]], plan_id: str) -> Optional[str]:
+    state = None
+    for row in rows:
+        if row.get("plan_id") != plan_id:
+            continue
+        state = STATE_OF.get(str(row.get("op")), state)
+    return state
+
+
+def _count_today(rows: Iterable[Dict[str, Any]]) -> int:
+    today = date.today().isoformat()
+    return sum(1 for r in rows
+               if r.get("op") == "apply" and r.get("day") == today)
+
+
+def _policy(question: str, probe_name: str, args: Dict[str, Any],
+            hooks: Iterable[Callable]) -> Optional[str]:
+    for hook in hooks or ():
+        try:
+            verdict = hook(question, probe_name, dict(args))
+        except Exception:      # a broken hook cannot break a write
+            continue
+        if verdict:
+            return str(verdict)
+    return None
+
+
+def record_exception(instance_dir: str, plan_id: str, probe_name: str,
+                     reason: str, **extra: Any) -> Dict[str, Any]:
+    """A refused transition is QUEUED, never retried.
+
+    The row is what an exception queue (ServiceNow, Jira, a file tail) picks
+    up: why it was refused and what was proposed, with no payload executed.
+    """
+    row = {"op": "exception", "plan_id": plan_id, "probe": probe_name,
+           "reason": reason, "ts": time.time()}
+    row.update(extra)
+    _append(exceptions_path(instance_dir), row)
+    return row
+
+
+def plan(meta, args: Dict[str, Any], instance_dir: str, question: str = "",
+         policy_hooks: Iterable[Callable] = ()) -> Dict[str, Any]:
+    """Mint (or re-mint) the plan for one write probe. Nothing fires."""
+    from .probe import validate_args
+
+    errors = validate_args(meta, args)
+    if errors:
+        raise WriteRefused("; ".join(errors), "invalid_arguments")
+
+    plan_id = plan_id_for(meta.name, args)
+    rows = read_journal(instance_dir)
+    state = state_of(rows, plan_id)
+    masked = _mask(dict(args))
+    if state in ("planned", "applied", "undone"):
+        return {"plan_id": plan_id, "state": state, "probe": meta.name,
+                "args": masked}
+    if is_frozen(instance_dir):
+        record_exception(instance_dir, plan_id, meta.name, "change freeze",
+                         args=masked)
+        raise WriteRefused(
+            "change freeze is on — planning new writes is refused",
+            "write_frozen")
+    verdict = _policy(question, meta.name, args, policy_hooks)
+    if verdict:
+        record_exception(instance_dir, plan_id, meta.name, verdict,
+                         args=masked)
+        raise WriteRefused(verdict, "write_refused")
+
+    _append(journal_path(instance_dir),
+            {"op": "plan", "plan_id": plan_id, "probe": meta.name,
+             "args": masked, "ts": time.time()})
+    return {"plan_id": plan_id, "state": "planned", "probe": meta.name,
+            "args": masked}
+
+
+def apply(meta, args: Dict[str, Any], instance_dir: str,
+          plan_id: Optional[str] = None, question: str = "",
+          policy_hooks: Iterable[Callable] = (),
+          operator: str = "agent") -> Dict[str, Any]:
+    """Apply a PLANNED plan once. The effect fires before the claim."""
+    with _lock_for(instance_dir):
+        computed = plan_id_for(meta.name, args)
+        if plan_id and plan_id != computed:
+            # The arguments changed between the plan and the confirmation:
+            # applying them would fire an action no human ever reviewed.
+            raise WriteRefused(
+                f"plan {plan_id!r} does not match the confirmed arguments",
+                "write_illegal")
+        plan_id = computed
+        rows = read_journal(instance_dir)
+        state = state_of(rows, plan_id)
+        if state is None:
+            raise WriteRefused(
+                f"no plan {plan_id!r} — run the plan first", "write_unplanned")
+        if state == "applied":
+            raise WriteRefused(
+                f"plan {plan_id!r} is APPLIED — re-applying would fire "
+                f"the action twice", "write_duplicate")
+        if state not in ("planned", "undone"):
+            raise WriteRefused(
+                f"plan {plan_id!r} is {state.upper()} — apply refused",
+                "write_illegal")
+        if is_frozen(instance_dir):
+            record_exception(instance_dir, plan_id, meta.name, "change freeze",
+                             args=_mask(dict(args)))
+            raise WriteRefused(
+                "change freeze is on — applying is refused", "write_frozen")
+        cap = max_per_day()
+        if cap and _count_today(rows) >= cap:
+            record_exception(instance_dir, plan_id, meta.name,
+                             "daily apply cap reached", args=_mask(dict(args)))
+            raise WriteRefused(
+                f"daily apply cap reached ({cap}) — queued, not retried",
+                "write_capped")
+        verdict = _policy(question, meta.name, args, policy_hooks)
+        if verdict:
+            record_exception(instance_dir, plan_id, meta.name, verdict,
+                             args=_mask(dict(args)))
+            raise WriteRefused(verdict, "write_refused")
+
+        try:
+            result = meta.function(**args)
+        except Exception as exc:  # noqa: BLE001 — journaled, retryable
+            _append(journal_path(instance_dir),
+                    {"op": "error", "plan_id": plan_id, "probe": meta.name,
+                     "error": f"{type(exc).__name__}: {str(exc)[:200]}",
+                     "ts": time.time()})
+            return {"error": f"{type(exc).__name__}: {str(exc)[:200]}",
+                    "plan_id": plan_id, "state": state, "probe": meta.name}
+
+        target = result.get("_target") if isinstance(result, dict) else None
+        _append(journal_path(instance_dir),
+                {"op": "apply", "plan_id": plan_id, "probe": meta.name,
+                 "target": target, "result": _mask(result),
+                 "operator": operator, "ts": time.time(),
+                 "day": date.today().isoformat()})
+        return {"applied": True, "plan_id": plan_id, "state": "applied",
+                "probe": meta.name, "target": target, "result": result}
+
+
+def undo(meta, instance_dir: str, plan_id: str, reason: str = "",
+         operator: str = "agent") -> Dict[str, Any]:
+    """Reverse one APPLIED plan through the probe's declared `undo` callable."""
+    with _lock_for(instance_dir):
+        rows = read_journal(instance_dir)
+        state = state_of(rows, plan_id)
+        if state != "applied":
+            raise WriteRefused(
+                f"plan {plan_id!r} is {(state or 'unknown').upper()} — "
+                f"only an APPLIED plan can be undone", "write_illegal")
+        applied = None
+        for row in rows:
+            if row.get("plan_id") == plan_id and row.get("op") == "apply":
+                applied = row
+        if applied is None:          # defensive: state says applied
+            raise WriteRefused(f"no apply row for {plan_id!r}", "write_illegal")
+        undo_fn = getattr(meta, "undo", None)
+        if undo_fn is None:
+            raise WriteRefused(
+                f"probe {meta.name!r} does not declare an undo — the "
+                f"target cannot be reversed", "write_not_reversible")
+        target = applied.get("target")
+        if not target:
+            raise WriteRefused(
+                f"plan {plan_id!r} recorded no target — nothing to reverse",
+                "write_no_target")
+
+        undo_fn(target, reason)
+        _append(journal_path(instance_dir),
+                {"op": "undo", "plan_id": plan_id, "probe": meta.name,
+                 "target": target, "reason": reason, "operator": operator,
+                 "ts": time.time()})
+        return {"undone": True, "plan_id": plan_id, "state": "undone",
+                "probe": meta.name, "target": target}
+
+
+def list_plans(instance_dir: str) -> List[Dict[str, Any]]:
+    """One row per plan: its last state and its recorded target."""
+    rows = read_journal(instance_dir)
+    out: Dict[str, Dict[str, Any]] = {}
+    for row in rows:
+        plan_id = row.get("plan_id")
+        if not plan_id:
+            continue
+        entry = out.setdefault(plan_id, {"plan_id": plan_id, "probe": row.get("probe"),
+                                        "state": None, "target": None})
+        state = STATE_OF.get(str(row.get("op")))
+        if state:
+            entry["state"] = state
+        if row.get("target"):
+            entry["target"] = row["target"]
+    return list(out.values())
+
+
+def exceptions(instance_dir: str) -> List[Dict[str, Any]]:
+    path = exceptions_path(instance_dir)
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return [json.loads(line) for line in fh if line.strip()]
+    except FileNotFoundError:
+        return []

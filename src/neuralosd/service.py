@@ -509,6 +509,8 @@ def serve(instance, port: int = 8877, host: str = "127.0.0.1",
                                "probe": exc.probe_name,
                                "reason": exc.reason,
                                "expires_in": _confirms.ttl}
+                        if getattr(exc, "plan_id", ""):
+                            env["plan_id"] = exc.plan_id
                 env = _annotate(env, agent_id, session_id, run_id,
                                 _router_of(role_inst).menu_version)
                 if session_id:

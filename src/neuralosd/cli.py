@@ -469,6 +469,22 @@ def build_parser():
                        help="reverse a previously applied action")
     p_act.add_argument("--undo-plan", default=None, metavar="PLAN_ID")
 
+    # writes — write-probe journal (v3.11.14)
+    p_wr = sub.add_parser(
+        "writes", help="Inspect write plans and undo one applied target")
+    p_wr.add_argument("--instance-dir", required=True)
+    p_wr.add_argument("--list", action="store_true",
+                      help="every plan with its last state (default)")
+    p_wr.add_argument("--show", default=None, metavar="PLAN_ID")
+    p_wr.add_argument("--undo", default=None, metavar="PLAN_ID",
+                      help="reverse one APPLIED plan through its probe's "
+                           "declared undo")
+    p_wr.add_argument("--reason", default=None, help="why the undo")
+    p_wr.add_argument("--operator", default=None)
+    p_wr.add_argument("--exceptions", action="store_true",
+                      help="refused transitions queued for review")
+    p_wr.add_argument("--json", dest="json", action="store_true")
+
     # watch — streaming ingestion (v2.8.1)
     p_w = sub.add_parser(
         "watch", help="Stream sources into a bounded buffer; alert on rules")
@@ -1043,6 +1059,9 @@ def main():
     elif a.command == "actuate":
         from ._cmd import actuate
         raise SystemExit(actuate.run(a) or 0)
+    elif a.command == "writes":
+        from ._cmd import writes as writes_cmd
+        raise SystemExit(writes_cmd.run(a) or 0)
     elif a.command == "build":
         from ._cmd import build
         raise SystemExit(build.run(a) or 0)

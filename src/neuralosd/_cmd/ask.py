@@ -5,6 +5,7 @@ import sys
 
 def run(a):
     from ._common import load_instance
+    from ..hitl import ConfirmRequired
     from ..router import NoResults
 
     # v2.4.0 time travel: --as-of answers from a pinned snapshot
@@ -33,11 +34,28 @@ def run(a):
         return 0
     try:
         env = inst.ask(question)
+    except ConfirmRequired as e:
+        # A write (or confirm=True) probe does not execute here: the CLI
+        # has no token store to complete, so it prints the pending
+        # envelope for a `serve`/MCP client to approve. A shell that
+        # silently applied it would be the write path this release removes.
+        env = {"mode": "pending_confirmation", "confirm_token": e.token,
+               "probe": e.probe_name, "reason": e.reason,
+               "expires_in": 300,
+               "note": "confirm this token over `neuralosd serve` "
+                       "(POST /v1/confirm/<token>) or the MCP confirm tool"}
+        if getattr(e, "plan_id", ""):
+            env["plan_id"] = e.plan_id
     except NoResults as e:
         env = getattr(e, "envelope", None) or {"question": question,
                                                "probe": None, "results": None}
         env.setdefault("note", "no probe matched")
     print(json.dumps(env, indent=2, ensure_ascii=False, default=str))
+    # A pending confirmation is not a refusal: the plan was minted and the
+    # caller must approve it over serve/MCP. Exit 2 stays for refusals, so a
+    # script can still tell "not answered" from "refused".
+    if env.get("mode") == "pending_confirmation":
+        return 0
     # Exit 2 on a refusal so scripts and CI can tell an answer from a refusal.
     # Printing a JSON envelope and exiting 0 made a refusal look like success.
     if env.get("results") is None:

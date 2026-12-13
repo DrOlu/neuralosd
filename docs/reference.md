@@ -389,6 +389,39 @@ TTL/LRU-bounded (`NEURALOSD_RESULT_CACHE_MAX`, default 256) and coalesces
 concurrent identical calls. `probe_cached` is never set when a per-request
 PII policy is active.
 
+## neuralosd.writes
+
+Write probes: plan, apply once, undo, and refuse. `ask` never executes a
+`write=True` probe.
+
+### `plan(meta, args, instance_dir, question="", policy_hooks=())`
+
+Validate the arguments, mint a deterministic `plan-…` id and journal a plan row.
+Nothing fires. A freeze, a policy hook or an argument error raises
+`WriteRefused` with a bare `reason`.
+
+### `apply(meta, args, instance_dir, plan_id=None, question="", policy_hooks=(), operator="agent")`
+
+Apply a PLANNED plan once. A replayed apply raises `WriteRefused`
+(`write_duplicate`); a changed argument set raises `write_illegal`. The side
+effect fires before the journal claim, so a failed probe stays retryable.
+
+### `undo(meta, instance_dir, plan_id, reason="", operator="agent")`
+
+Reverse one APPLIED target through `meta.undo(target, reason)`. Refuses
+`write_not_reversible` when the probe declares no undo and
+`write_no_target` when the apply row recorded none.
+
+### `read_journal(instance_dir)` / `list_plans(instance_dir)` / `exceptions(instance_dir)`
+
+The journal is the durable state machine; a torn trailing row is tolerated,
+damage in the middle raises `write_journal_corrupt`. `list_plans` reports each
+plan's last state and target; `exceptions` lists the refused transitions.
+
+### `journal_path(instance_dir)` / `exceptions_path(instance_dir)` / `freeze_path(instance_dir)`
+
+`write_journal.jsonl`, `write_exceptions.jsonl` and the `write_freeze` marker.
+
 ## neuralosd.shapes
 
 Result-shape fingerprints: the structure a probe's answer actually has —

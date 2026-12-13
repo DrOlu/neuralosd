@@ -413,6 +413,12 @@ REFUSAL_REASONS = frozenset({
     # corrects the declaration; it introduces no new semantics, so
     # GATE_VERSION stays 1.
     "below_floor", "ambiguous", "comparative",
+    # Write probes (v3.11.14): a write is a refusal-first capability. These
+    # are bare tokens a client can branch on, added with the write path; the
+    # gate itself is unchanged, so GATE_VERSION stays 1.
+    "write_refused", "write_frozen", "write_capped", "write_duplicate",
+    "write_unplanned", "write_illegal", "write_not_reversible",
+    "write_no_target", "write_journal_corrupt",
 })
 
 # ── audit provenance ──────────────────────────────────────────────────────────
@@ -1031,6 +1037,11 @@ class Router:
         self.ttl = ttl
         self.name = name
         self.config_dir = config_dir
+        # The instance directory a write probe's journal lives in. `config_dir`
+        # is the state dir when the Instance constructed us; the audit file's
+        # directory is the fallback for a bare Router.
+        self.state_dir = config_dir or os.path.dirname(
+            os.path.abspath(audit_file)) or "."
         self.plugin_provenance = {}
         self.audit_sinks = []          # additive, never replace the ledger
         self.policy_hooks = []         # refusal-only
@@ -1291,6 +1302,10 @@ class Router:
             if req:
                 entry["parameters"]["required"] = req
             entry["triggers"] = m.triggers
+            if getattr(m, "write", False):
+                # A generated manifest must not present a write as a plain
+                # POST a client may fire: the per-probe HTTP path refuses it.
+                entry["write"] = True
             out.append(entry)
         return out
 
@@ -1330,11 +1345,15 @@ class Router:
                         "properties": {
                             "results": to_json_schema(
                                 self.shapes[m.name])}}}}}
-            paths[f"/probes/{m.name}"] = {
-                "post": {"operationId": m.name, "summary": m.description,
-                         "requestBody": {"content": {"application/json": {
-                             "schema": {"type": "object", "properties": props}}}},
-                         "responses": {"200": response}}}
+            op = {"operationId": m.name, "summary": m.description,
+                  "requestBody": {"content": {"application/json": {
+                      "schema": {"type": "object", "properties": props}}}},
+                  "responses": {"200": response}}
+            if getattr(m, "write", False):
+                op["summary"] = (m.description + " — write probe: `ask` mints "
+                                 "a plan; confirm through /ask")
+                op["x-neuralos-write"] = True
+            paths[f"/probes/{m.name}"] = {"post": op}
         return {"openapi": "3.1.0", "info": {"title": title, "version": "1.0.0"},
                 "paths": paths}
 
@@ -1911,6 +1930,51 @@ class Router:
         self._audit(env)
         return env
 
+    def _execute_write(self, meta, args, plan_id, question, normalized, ask_id):
+        """Apply a confirmed plan through the write journal.
+
+        The journal is the state machine: apply is one-shot, capped and
+        journaled. A refusal here (freeze, cap, replay) is a refusal
+        envelope with its own token — never a retry, never a second fire.
+        """
+        t0 = time.time()
+        from . import writes as _writes
+        try:
+            out = _writes.apply(meta, args, self.state_dir,
+                                plan_id=plan_id, question=normalized,
+                                policy_hooks=self.policy_hooks)
+        except _writes.WriteRefused as exc:
+            env = {"ask_id": ask_id, "ts": time.time(), "question": question,
+                   "normalized": normalized, "probe": meta.name,
+                   "menu_version": self.menu_version, "mode": "refused",
+                   "error": str(exc), "results": None,
+                   "refusal_reason": exc.reason,
+                   "write": {"plan_id": plan_id, "state": "refused"}}
+            self._audit(env)
+            return env
+        results = out.get("result")
+        if isinstance(results, dict):
+            results = [{**results, "_tool": meta.name}]
+        results, truncated = _cap_result_rows(results, self.max_rows)
+        _pii = _PII_POLICY.get()
+        if (self.pii_mask if _pii is None else _pii):
+            results = mask_pii(results)
+        results = jsonable(results)
+        results, truncated = _cap_result_bytes(results, self.max_result_bytes,
+                                               truncated)
+        env = {"ask_id": ask_id, "ts": time.time(), "question": question,
+               "normalized": normalized, "probe": meta.name,
+               "menu_version": self.menu_version, "mode": "applied",
+               "confidence": None,
+               "latency_ms": int((time.time() - t0) * 1000),
+               "results": results,
+               "write": {"plan_id": out.get("plan_id"), "state": "applied",
+                         "target": out.get("target")}}
+        if truncated:
+            env["truncated"] = truncated
+        self._audit(env)
+        return env
+
     # -- public retrieval --------------------------------------------------
     def retrieve(self, query: str, k: int = 8):
         """Rank the probes for a query WITHOUT executing anything.
@@ -2199,6 +2263,37 @@ class Router:
                 _meta, kwargs = best[2], best[3]
                 exec_kwargs = dict(kwargs)
                 fn = self.by_name[_meta.name]
+                # WRITE: a probe that declared write=True NEVER executes on
+                # ask. Mint a deterministic plan (masked in the journal) and
+                # return a pending confirmation. Without a confirm store the
+                # plan is still minted and refused as pending — a write is
+                # never silently executed, even by a plain library caller.
+                if getattr(_meta, "write", False):
+                    from .hitl import ConfirmRequired
+                    from . import writes as _writes
+                    try:
+                        plan = _writes.plan(
+                            _meta, dict(kwargs), self.state_dir,
+                            question=normalized,
+                            policy_hooks=self.policy_hooks)
+                    except _writes.WriteRefused as exc:
+                        self._refuse(ask_id, time.time(), question,
+                                     normalized, exc.reason, retrieved,
+                                     extra={"error": str(exc)})
+                    exc = ConfirmRequired(
+                        _meta.name, dict(kwargs),
+                        f"write probe {_meta.name} requires approval",
+                        plan_id=plan["plan_id"])
+                    if self.confirm_store is not None:
+                        self.confirm_store.create(
+                            lambda m=_meta, a=dict(kwargs),
+                            p=plan["plan_id"], q=question, n=normalized,
+                            i=ask_id:
+                            self._execute_write(m, a, p, q, n, i),
+                            {}, exc.reason, token=exc.token,
+                            probe_name=_meta.name)
+                    raise exc
+
                 # HITL: a probe that declared confirm=True does not fire until
                 # a human/agent returns the token. The pending entry runs the
                 # same masking/audit path when confirmed.

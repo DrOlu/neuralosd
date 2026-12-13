@@ -38,11 +38,15 @@ def _openapi_from_menu(menu, title):
     paths = {}
     for m in menu:
         props = m.get("parameters", {}).get("properties", {})
-        paths[f"/probes/{m['name']}"] = {
-            "post": {"operationId": m["name"], "summary": m.get("description", ""),
-                     "requestBody": {"content": {"application/json": {
-                         "schema": {"type": "object", "properties": props}}}},
-                     "responses": {"200": {"description": "envelope"}}}}
+        op = {"operationId": m["name"], "summary": m.get("description", ""),
+              "requestBody": {"content": {"application/json": {
+                  "schema": {"type": "object", "properties": props}}}},
+              "responses": {"200": {"description": "envelope"}}}
+        if m.get("write"):
+            op["summary"] = (op["summary"] + " — write probe: `ask` mints "
+                             "a plan; confirm through /ask")
+            op["x-neuralos-write"] = True
+        paths[f"/probes/{m['name']}"] = {"post": op}
     return {"openapi": "3.1.0",
             "info": {"title": title, "version": "1.0.0"},
             "paths": paths}

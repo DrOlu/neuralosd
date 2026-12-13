@@ -690,6 +690,13 @@ class Handler(BaseHTTPRequestHandler):
                 return 422, env, {"instance": s.name,
                                   "refusal_reason": env.get("refusal_reason"),
                                   "question_sha256": qsha}
+            except ConfirmRequired as exc:
+                extra = {"confirm_token": exc.token, "probe": exc.probe_name}
+                if getattr(exc, "plan_id", ""):
+                    extra["plan_id"] = exc.plan_id
+                raise _HttpError(409, "conflict",
+                                 f"probe requires confirmation "
+                                 f"({exc.reason})", extra=extra)
         return 200, env, {"instance": s.name, "probe": env.get("probe"),
                           "question_sha256": qsha}
 
@@ -718,11 +725,13 @@ class Handler(BaseHTTPRequestHandler):
                 env = dict(exc.envelope)
                 env["mode"] = "refused"
             except ConfirmRequired as exc:
+                extra = {"confirm_token": exc.token, "probe": exc.probe_name}
+                if getattr(exc, "plan_id", ""):
+                    extra["plan_id"] = exc.plan_id
                 raise _HttpError(
                     409, "conflict",
                     f"probe requires confirmation ({exc.reason})",
-                    extra={"confirm_token": exc.token,
-                           "probe": exc.probe_name})
+                    extra=extra)
         duration = (time.time() - start) * 1000.0
         refusal = env.get("refusal_reason")
         refused = env.get("mode") == "refused" or (
@@ -784,7 +793,7 @@ class Handler(BaseHTTPRequestHandler):
         meta = next((m for m in s.inst.router.metas if m.name == name), None)
         if meta is None:
             raise _HttpError(404, "not_found", f"unknown probe: {name}")
-        if getattr(meta, "confirm", False):
+        if getattr(meta, "confirm", False) or getattr(meta, "write", False):
             raise _HttpError(409, "conflict",
                              "this probe requires confirmation; ask it "
                              "through /ask")

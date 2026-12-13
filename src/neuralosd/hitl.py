@@ -26,11 +26,13 @@ CONFIRM_STATES = ("pending", "confirmed", "expired")
 class ConfirmRequired(Exception):
     """Raised by the guardrail chain when a probe needs human approval."""
     def __init__(self, probe_name: str, args: Dict, reason: str,
-                 token: str = None):
+                 token: str = None, plan_id: str = ""):
         self.probe_name = probe_name
         self.args = args
         self.reason = reason
         self.token = token or secrets.token_hex(8)
+        # A write probe has a plan to approve; a bare confirm probe has none.
+        self.plan_id = plan_id
         super().__init__(f"confirmation required for {probe_name} ({reason})")
 
 
@@ -51,7 +53,8 @@ class ConfirmStore:
             del self._used[token]
 
     def create(self, probe_fn: Callable, args: Dict, reason: str,
-               token: str = None, probe_name: str = None) -> Dict:
+               token: str = None, probe_name: str = None,
+               plan_id: str = "") -> Dict:
         token = token or secrets.token_hex(8)
         now = time.time()
         with self._lock:
@@ -60,9 +63,12 @@ class ConfirmStore:
                 "probe_fn": probe_fn, "args": args, "ts": now,
                 "reason": reason, "state": "pending",
             }
-        return {"confirm_token": token,
-                "probe": probe_name or probe_fn.__name__,
-                "reason": reason, "ttl": self.ttl}
+        out = {"confirm_token": token,
+               "probe": probe_name or probe_fn.__name__,
+               "reason": reason, "ttl": self.ttl}
+        if plan_id:
+            out["plan_id"] = plan_id
+        return out
 
     def confirm(self, token: str) -> Dict:
         now = time.time()

@@ -122,8 +122,10 @@ def _bytes(value) -> int:
 def _execute(meta, kwargs, shapes_map, budget_left):
     """Run one probe once and measure it. Never through the router: a build
     eval must not populate the ask cache or the audit ledger."""
-    if getattr(meta, "confirm", False):
-        return {"execute": "skipped", "reason": "confirm=True",
+    if getattr(meta, "confirm", False) or getattr(meta, "write", False):
+        return {"execute": "skipped",
+                "reason": ("write=True" if getattr(meta, "write", False)
+                           else "confirm=True"),
                 "rows": 0, "bytes": 0, "ms": 0, "shape": None}
     started = time.perf_counter()
     try:

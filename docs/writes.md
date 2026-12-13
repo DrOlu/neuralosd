@@ -1,0 +1,135 @@
+# Write probes
+
+A read probe answers a question. A **write probe** changes a system — grants an
+app, creates an account, opens a ticket. neuralosd treats it as a different
+kind of capability: `ask` never executes one. It mints a **plan** and returns a
+pending confirmation. The confirmation applies the plan **once**, inside a daily
+cap, and every transition is journaled.
+
+There is no generic write tool and no free-form SQL/shell. A write is always a
+named probe with caged arguments. That is the feature, not a limitation.
+
+## Declaring one
+
+```python
+from neuralosd import probe
+from neuralosd.probe import enum_arg, pattern_arg
+
+@probe(
+    description="Plan a user's app access. Validates, detects existing access "
+                "and returns the exact change. Writes nothing.",
+    triggers=["plan app access", "check access before provisioning"],
+    args={"email": pattern_arg(r"^([^@\s]+@[^@\s]+\.[a-z]{2,})$"),
+          "app": enum_arg(["crm", "finance", "email"]),
+          "role": enum_arg(["reader", "editor", "user"])})
+def plan_user_access(email, app, role):
+    return provisioning.plan_user(email, app, role)
+
+@probe(
+    description="Provision access from an approved change ticket. Requires "
+                "human confirmation.",
+    triggers=["provision app access", "grant app access"],
+    args={"plan_id": pattern_arg(r"^(plan-[0-9a-f]{12})$"),
+          "change_ticket": pattern_arg(r"^(CHG[0-9]{7})$")},
+    confirm=True,
+    write=True,
+    undo=provisioning.revoke_access)
+def apply_user_access(plan_id, change_ticket):
+    return provisioning.apply_plan(plan_id, change_ticket)
+```
+
+* `write=True` — the router never executes it on `ask`.
+* `confirm=True` — the pending confirmation is a first-class HITL token.
+* `undo=` — the callable that reverses one applied target. A write without
+  one is journaled but reported as not reversible.
+
+The probe function returns a dict. Include `"_target"` (an id string) so the
+journal can reverse **that specific object** later, never "the last write".
+
+## The journal
+
+`write_journal.jsonl` in the instance directory is the durable state machine:
+
+```
+(none) --plan--> PLANNED --apply--> APPLIED --undo--> UNDONE
+                                           |
+                                           +---- apply ---+
+```
+
+* A plan is **deterministic**: the same probe and arguments name the same
+  `plan-…` id, so asking twice returns the same plan, not a second one.
+* Apply is **one-shot**. A replayed apply is refused while the plan is
+  APPLIED.
+* An UNDONE plan may be applied again — a deliberate re-grant after rollback.
+
+The journal stores a **masked** copy of the plan arguments and the apply
+result. The raw arguments never leave the pending confirmation, which is
+in-memory and expires with its token.
+
+## Refusals, in code
+
+| Token | When |
+|---|---|
+| `invalid_arguments` | the call does not match the probe's declaration |
+| `write_unplanned` | apply with no plan |
+| `write_duplicate` | a replayed apply |
+| `write_illegal` | an illegal transition or changed arguments |
+| `write_frozen` | a change freeze is on |
+| `write_capped` | the daily apply cap is reached |
+| `write_refused` | a policy hook refused |
+| `write_not_reversible` | undo with no declared undo |
+| `write_no_target` | undo with no recorded target |
+| `write_journal_corrupt` | damage in the middle of the journal |
+
+A refused apply is written to `write_exceptions.jsonl` with why it was refused
+and what was proposed. It is **queued, never retried**.
+
+## Caps and the kill switch
+
+```sh
+# a change freeze is a file the ops team controls
+touch ./provisioning/write_freeze
+
+# a daily ceiling, in code (0 disables it)
+NEURALOSD_MAX_WRITES_PER_DAY=25 neuralosd serve --instance-dir ./provisioning
+
+# the kill switch: every mutation, including a confirm, is refused
+neuralosd serve --instance-dir ./provisioning --read-only
+```
+
+A change freeze blocks planning new writes and applying an existing plan. The
+daily cap counts APPLIED rows for today. Both are enforced before the side
+effect and both queue an exception instead of retrying.
+
+## Approving
+
+`ask` returns a pending envelope:
+
+```json
+{"mode": "pending_confirmation", "confirm_token": "…",
+ "probe": "apply_user_access", "plan_id": "plan-8f3a1c02d4e5",
+ "expires_in": 300}
+```
+
+Complete it over `POST /v1/confirm/<token>` (refused in `--read-only`) or the
+MCP `confirm` tool. The CLI has no confirm command: a shell cannot approve a
+write. For SOX, make the approver an object — a change ticket the probe reads
+and journals — rather than a free-text name.
+
+## Operator commands
+
+```sh
+neuralosd writes --instance-dir ./provisioning --list
+neuralosd writes --instance-dir ./provisioning --show plan-8f3a1c02d4e5
+neuralosd writes --instance-dir ./provisioning --undo plan-8f3a1c02d4e5 \
+  --reason "wrong role requested"
+neuralosd writes --instance-dir ./provisioning --exceptions
+```
+
+## What it will not do
+
+* Execute a write during `ask`, `eval --execute`, or `shapes --record`.
+* Fire a write over the per-probe HTTP endpoint `/probes/{name}`.
+* Retry a refused or failed write automatically.
+* Guess an argument or a target.
+* Reverse a write the probe did not declare how to undo.

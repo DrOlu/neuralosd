@@ -16,7 +16,7 @@ Conventions used everywhere below:
 | **Ask & serve** | `ask` · `serve` · `reason` · `browser` |
 | **Author capabilities** | `build` · `pi` · `temporal` · `gaps` · `synonyms` · `transfer` · `shadow` · `feedback` · `mothball` · `drift` · `snapshot` |
 | **Verify & observe** | `eval` · `golden` · `truth` · `invariants` · `shapes` · `calibrate` · `lint` · `openapi` · `diff` · `slo` · `fleet` · `badge` · `doctor` · `audit` |
-| **Act & watch** | `actuate` · `watch` · `roles` · `scrub` |
+| **Act & watch** | `actuate` · `writes` · `watch` · `roles` · `scrub` |
 | **Plasma (EDR)** | `plasma` (`catalog`/`init`/`probes`/`call`/`plan`/`apply`/`pending`/`health`) |
 | **Plugins** | `plugin` (`list`/`inspect`/`enable`/`disable`/`test`/`new`/`sources`/`providers`/`doctor`/`lock`/`install`) |
 | **Mesh (Synapse)** | `mesh serve` · `register` · `discover` · `agents` · `ask` · `delegate` · `send` · `task-create/status/cancel/retry` · `mailbox` · `trust` · `setup` · `gossip-push` · `gossip-pull` · `preflight` · `gaps` · `verify` · `health` |
@@ -462,6 +462,22 @@ neuralosd actuate --instance-dir ./security --undo --undo-plan PLAN-8f3
 ```
 
 The only sanctioned write path. Actions are a **closed list** (e.g. `block_ip`, `isolate_host`, `disable_user`); every run is **dry-run first** (`--plan` from a seen dry-run is required for `--apply`), journaled, and reversible (`--undo --undo-plan ID`). No arbitrary shell, ever.
+
+### `writes` — inspect write plans and undo one applied target
+
+```sh
+neuralosd writes --instance-dir ./provisioning --list
+neuralosd writes --instance-dir ./provisioning --show plan-8f3a1c02d4e5
+neuralosd writes --instance-dir ./provisioning --undo plan-8f3a1c02d4e5 \
+  --reason "wrong role requested"
+neuralosd writes --instance-dir ./provisioning --exceptions
+```
+
+A probe declared `write=True` never executes on `ask`; `ask` mints a
+deterministic plan and returns a pending confirmation. `--list` shows every
+plan with its last state, `--undo` reverses **one** APPLIED target through the
+probe's declared undo, and `--exceptions` lists the refused transitions
+(freeze, daily cap, policy) queued for review. See [Write probes](writes.md).
 
 ### `watch` — stream sources into a bounded buffer; alert on rules
 

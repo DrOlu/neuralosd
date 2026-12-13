@@ -65,10 +65,13 @@ def run(a):
     report = []
 
     for meta, kwargs, problem in _samples(inst, overrides):
-        if getattr(meta, "confirm", False):
+        if getattr(meta, "confirm", False) or getattr(meta, "write", False):
             skipped += 1
             report.append({"probe": meta.name, "status": "skip",
-                           "detail": "confirm=True — never run unconfirmed"})
+                           "detail": ("write=True — never run by a shape "
+                                      "freeze" if getattr(meta, "write", False)
+                                      else "confirm=True — never run "
+                                           "unconfirmed")})
             continue
         if problem is not None:
             skipped += 1

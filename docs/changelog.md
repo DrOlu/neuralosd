@@ -1,5 +1,33 @@
 # Changelog
 
+## 3.11.14 — write probes: plan, apply once, undo, refuse
+
+- **A write is a refusal-first capability, not a tool invocation.** A probe
+  declared `write=True` never executes on `ask`. The router mints a
+  deterministic `plan-…` id, writes a MASKED plan row, and returns a pending
+  confirmation carrying the plan id. `eval --execute`, `shapes --record` and the
+  per-probe HTTP endpoint `/probes/{name}` all skip or refuse it — there is no
+  path that fires a write without a confirmation.
+- **One-shot, capped, freeze-aware, and reversible by target.** Apply fires
+  once per plan (`write_duplicate` refuses a replay), inside a daily cap
+  (`NEURALOSD_MAX_WRITES_PER_DAY`, default 25) and behind a change freeze
+  (`write_freeze` file or `NEURALOSD_WRITE_FREEZE`). Refused transitions are
+  queued to `write_exceptions.jsonl` with their reason and never retried.
+  `undo=` reverses ONE applied `_target`, never "the last write"; a probe with no
+  declared undo is reported `write_not_reversible`, not guessed around.
+- **The journal is the state machine.** `write_journal.jsonl` carries
+  plan/apply/undo/error rows, tolerates a torn trailing append, and refuses
+  `write_journal_corrupt` on damage in the middle. Arguments and results are
+  masked at write time; the raw payload stays in the in-memory confirmation.
+- **Operator surface:** `neuralosd writes --list|--show|--undo|--exceptions`.
+  The CLI `ask` prints the pending envelope and cannot confirm — approval stays
+  on `serve`/MCP/mesh.
+- Tests: `tests/test_writes.py` (25) covers plan determinism, masking,
+  one-shot apply, a retryable failure, target-specific undo, freeze, the daily
+  cap, policy hooks, torn/corrupt journals, `ask` never executing, confirm
+  applying once, eval/shapes skipping, and plan state reporting. Full suite
+  1887 passed, 3 skipped.
+
 ## 3.11.9 — eval compares the shape a client actually receives
 
 - **The false shape drift is gone.** `eval --execute` fingerprinted the raw

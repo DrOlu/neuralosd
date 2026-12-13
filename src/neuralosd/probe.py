@@ -18,6 +18,11 @@ class ProbeMeta:
     confirm: bool
     function: Callable
     min_coverage: Optional[float] = None
+    # A write probe changes a system. The router NEVER executes it on `ask`:
+    # it mints a plan and returns a pending confirmation. `undo` reverses
+    # one applied target; a write without one is journaled but not reversible.
+    write: bool = False
+    undo: Optional[Callable] = None
 
     def _vocab_tokens(self):
         """Every token this probe can be said to know: triggers, name,
@@ -80,7 +85,9 @@ def probe(description: str, triggers: List[str],
           tier: str = "in-process",
           name: Optional[str] = None,
           confirm: bool = False,
-          min_coverage: Optional[float] = None) -> Callable:
+          min_coverage: Optional[float] = None,
+          write: bool = False,
+          undo: Optional[Callable] = None) -> Callable:
     """Declare a typed capability.
 
     The decorated function must be a PURE function of its args -> the data
@@ -98,6 +105,8 @@ def probe(description: str, triggers: List[str],
             confirm=confirm,
             function=fn,
             min_coverage=min_coverage,
+            write=write,
+            undo=undo,
         )
         return fn
     return deco
