@@ -507,16 +507,19 @@ routable read-only probe once under the answer caps and measures rows, bytes,
 latency, empty/error and drift against the frozen shapes; confirm=True probes
 are skipped and a time budget bounds the battery. --seed-golden appends the
 routings the run PROVED to golden.json as expect_probe cases — never a value.
+--paraphrase routes three phrasings of every probe's first trigger and requires
+the same winner, which catches a trigger that only works verbatim.
 --save writes build_eval.json; --compare exits 1 when a previously routable
 probe stops routing, an executed probe errors, a result shape drifts, or a
 trap is answered. Shape drift is compared in the CLIENT envelope that
 `neuralosd shapes` froze — a dict result is the one-row list the router
 returns — so the two commands cannot disagree.""",
         "neuralosd eval DIR [--execute] [--budget SECONDS] "
-        "[--question NAME=QUESTION ...] [--seed-golden] [--save] "
-        "[--compare] [--json]",
+        "[--question NAME=QUESTION ...] [--paraphrase] [--seed-golden] "
+        "[--save] [--compare] [--json]",
         ["neuralosd eval ./global-sales",
          "neuralosd eval ./global-sales --execute --budget 120",
+         "neuralosd eval ./global-sales --paraphrase",
          "neuralosd eval ./global-sales --seed-golden --save",
          "neuralosd eval ./global-sales --compare --json"],
         exits="0 the build passes; 1 a dead or refused probe, an "

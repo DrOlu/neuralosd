@@ -222,6 +222,9 @@ def build_parser():
     p_serve.add_argument("--no-tcp", action="store_true",
                          help="do not open a TCP port; requires --unix-socket "
                               "(same-host embed, file permissions only)")
+    p_serve.add_argument("--no-auth", action="store_true",
+                         help="multi-instance mode: explicitly serve without a "
+                              "token (loopback only; refused for other hosts)")
     p_serve.add_argument("--quiet", action="store_true")
     p_serve.add_argument("--host", default="127.0.0.1",
                          help="Bind address (default 127.0.0.1). A "
@@ -295,6 +298,9 @@ def build_parser():
     p_ev.add_argument("--question", action="append", default=None,
                       help="name=question override for a caged probe "
                            "(repeatable)")
+    p_ev.add_argument("--paraphrase", action="store_true",
+                      help="route three phrasings of every probe's first "
+                           "trigger and require the same winner")
     p_ev.add_argument("--seed-golden", action="store_true",
                       help="append the routings this run PROVED to "
                            "golden.json (no values)")

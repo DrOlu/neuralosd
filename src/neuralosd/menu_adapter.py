@@ -241,6 +241,17 @@ def menu_backed_probes(instance_dir: str, mods: List,
                 return orig(**kwargs)
             return wrapper
 
+        def named(key):
+            """A callable named by the menu entry (undo/preflight), or None."""
+            ref = entry.get(key)
+            if not isinstance(ref, str) or not ref:
+                return None
+            for module in mods:
+                fn_ref = getattr(module, ref, None)
+                if callable(fn_ref):
+                    return fn_ref
+            return None
+
         w = make()
         w.__name__ = name
         # Attach the meta directly: the menu already IS the declaration, and
@@ -257,7 +268,20 @@ def menu_backed_probes(instance_dir: str, mods: List,
             # @probe(tier="sidecar") in a probes.py instance.
             tier=str(entry.get("tier") or "in-process"),
             confirm=bool(entry.get("confirm")),
-            function=w)
+            function=w,
+            # A classic menu could not declare a write at all, so a create-user
+            # probe ran like a read. These keys make the same guarantee the
+            # decorator does: "write": true, "undo"/"preflight": a bridge name.
+            write=bool(entry.get("write")),
+            undo=named("undo"),
+            risk_class=entry.get("risk_class"),
+            amount_arg=entry.get("amount_arg"),
+            max_amount=entry.get("max_amount"),
+            daily_amount=entry.get("daily_amount"),
+            preflight=named("preflight"),
+            require_ticket=bool(entry.get("require_ticket")),
+            target_rate=entry.get("target_rate"),
+            target_burst=entry.get("target_burst"))
         out.append(w)
     return out
 

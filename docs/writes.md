@@ -46,6 +46,34 @@ def apply_user_access(plan_id, change_ticket):
 The probe function returns a dict. Include `"_target"` (an id string) so the
 journal can reverse **that specific object** later, never "the last write".
 
+## Classic `needle_menu.json` instances
+
+A pre-neuralosd instance can declare the same capability in its menu entry:
+
+```json
+{
+  "name": "create_user",
+  "triggers": ["create user"],
+  "parameters": {"type": "object", "properties": {}},
+  "write": true,
+  "undo": "revoke_user",
+  "preflight": "check_user",
+  "risk_class": "master_data"
+}
+```
+
+`undo` and `preflight` name functions in the instance's `bridge.py`/`instance.py`.
+The adapter lifts `write`, `undo`, `preflight`, `risk_class`, `amount_arg`,
+`max_amount`, `daily_amount`, `require_ticket`, `target_rate` and `target_burst`
+into the probe, so a classic create-user probe stops running on a plain question.
+
+## Read questions cannot reach a write probe
+
+A write capability is a candidate only when the question is **action-shaped**: a
+wh-word, `find`, `list`, `show` or `count` opening makes it a read, and an action
+verb in the first five words makes it an action. "Health check" and "find user"
+cannot hit `create_user` by trigger overlap.
+
 ## The journal
 
 `write_journal.jsonl` in the instance directory is the durable state machine:

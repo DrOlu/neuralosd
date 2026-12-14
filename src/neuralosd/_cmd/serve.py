@@ -83,6 +83,14 @@ def run_multi(a):
     if getattr(a, "strict", False):
         print("  strict refusal policy: ON")
 
+    # Multi-instance serving is an estate surface, not a laptop convenience:
+    # a missing token used to leave every instance open on loopback. Now the
+    # token is required unless --no-auth says so explicitly.
+    if not auth_token and not getattr(a, "no_auth", False):
+        raise SystemExit(
+            "error: multi-instance serving requires a credential — pass "
+            "--api-key/--auth-token (or $NEURALOSD_SERVE_API_KEY); use "
+            "--no-auth only on loopback for a deliberate open lab server")
     if host not in LOOPBACK and not auth_token:
         raise SystemExit(
             f"error: refusing to bind {host} without a credential — pass "

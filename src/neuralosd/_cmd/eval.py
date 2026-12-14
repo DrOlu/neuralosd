@@ -68,7 +68,8 @@ def run(a):
         budget=float(getattr(a, "budget", 60.0)),
         overrides=overrides,
         seed_golden=bool(getattr(a, "seed_golden", False)),
-        check_questions=checks)
+        check_questions=checks,
+        paraphrase=bool(getattr(a, "paraphrase", False)))
 
     if getattr(a, "json", False):
         print(json.dumps(report, indent=2, ensure_ascii=False, default=str))

@@ -121,6 +121,16 @@ A probe declared `confirm=True` does not execute. `ask` returns
 probe runs only through `POST /v1/confirm/{token}` (or the MCP `confirm`
 tool). `invalid`, `expired` and `already_used` are distinct.
 
+## Multi-instance serving
+
+`serve --instances-dir` is an estate surface. It refuses to start without
+`--api-key`/`--auth-token` (or `$NEURALOSD_SERVE_API_KEY`); `--no-auth` is the
+explicit loopback-only escape hatch. Every route except liveness/readiness
+requires the token, and `X-NeuralOS-Role` resolves through the same role-scoped
+instance the single-instance service uses (unknown role → 403). A single shared
+token does not carry per-agent budgets; use per-instance `serve` when agents need
+their own ACL entries.
+
 ## Write probes
 
 A probe declared `write=True` changes a system. It is a **refusal-first**

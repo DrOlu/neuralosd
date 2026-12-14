@@ -562,6 +562,35 @@ class pii_policy:
         return False
 
 
+WRITE_ACTION_VERBS = frozenset("""
+add approve archive assign block cancel close create deactivate delete
+deploy disable enable escalate execute export grant import invite isolate
+move open pay post provision purge quarantine release remove reopen reset
+restore revoke rotate run send set submit suspend trigger unassign update
+""".split())
+
+
+READ_STARTS = frozenset("""
+how what which who whom whose when where why find list show count tell get
+give is are was were do does did can't isn't
+""".split())
+
+
+def action_shaped(text: str) -> bool:
+    """Is the question an instruction, not a lookup?
+
+    A wh-word / find / list / show / count opening makes it a READ no matter
+    what verb follows ("how many users can I create?" is a lookup). Otherwise
+    an action verb in the first five words makes it an action — which keeps
+    polite forms ("can you tell me to create user") working. This is the guard
+    that stops a read question reaching a write probe by trigger overlap.
+    """
+    words = re.findall(r"[a-z]+", str(text).lower())
+    if not words or words[0] in READ_STARTS:
+        return False
+    return any(word in WRITE_ACTION_VERBS for word in words[:5])
+
+
 def score_probe(meta: ProbeMeta, q_tokens):
     # The probe's own tokens are STATIC (triggers, name, description) and
     # were re-tokenized on every ask — 35 probes x ~10 triggers is a few
@@ -1577,7 +1606,15 @@ class Router:
 
     def _retrieve(self, q, k):
         qt = tokens(q)
-        scored = sorted(((score_probe(m, qt), m) for m in self.metas),
+        pool = self.metas
+        # A read question must not reach a write probe. The trigger overlap
+        # that made "health check" hit create_user is removed at the source:
+        # a write capability is only a candidate when the question is
+        # action-shaped ("create...", "please disable...", "can you add...").
+        if any(getattr(m, "write", False) for m in pool) \
+                and not action_shaped(q):
+            pool = [m for m in pool if not getattr(m, "write", False)]
+        scored = sorted(((score_probe(m, qt), m) for m in pool),
                         key=lambda x: -x[0])
         out = [(m, s) for s, m in scored if s > 0][:k]
         if getattr(self, "embed_alpha", 0.0) and out:

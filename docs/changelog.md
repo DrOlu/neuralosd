@@ -1,5 +1,27 @@
 # Changelog
 
+## 3.11.20 — the reviewer's five fixes
+
+- **A classic menu can declare a write.** `needle_menu.json` entries now accept
+  `write`, `undo` (a bridge function name), `preflight`, `risk_class`,
+  `amount_arg`, `max_amount`, `daily_amount`, `require_ticket`, `target_rate` and
+  `target_burst`. The 49 pre-neuralosd instances no longer run a create-user probe
+  as if it were a read.
+- **A read question cannot reach a write probe.** A write capability is only a
+  candidate when the question is action-shaped: a wh-word, `find`, `list`, `show`
+  or `count` opening makes it a read, and an action verb in the first five words
+  makes it an action. "Health check" and "find user" can no longer hit
+  `create_user`.
+- **Multi-instance serving requires a credential.** `serve --instances-dir` now
+  refuses to start without `--api-key`/`--auth-token` (or an explicit `--no-auth`
+  on loopback), and honours `X-NeuralOS-Role` through the same role-scoped
+  instance the single-instance service uses.
+- **`eval --paraphrase`.** Three phrasings of every probe's first trigger must
+  pick the same probe; the report counts `paraphrase_tested`/`paraphrase_failed`
+  and `ok` fails when any phrasing does not.
+- Tests: 8 new in `tests/test_3120.py`; multi-instance tests updated for the
+  credential-required policy. Full suite 1995 passed, 3 skipped.
+
 ## 3.11.19 — audit export/prune and shadow compare are wired
 
 - **`neuralosd audit` now does what the operations page says.** `--export FILE`

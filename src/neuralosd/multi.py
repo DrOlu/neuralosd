@@ -54,6 +54,9 @@ class MultiInstanceServer:
         self._errors: Dict[str, str] = {}
         self._lock = threading.Lock()
         self._scanning = False
+        # role -> role-scoped instance, built once per server (RBAC parity
+        # with the single-instance service; multi used to bypass it).
+        self.role_cache: Dict[str, Any] = {}
 
     def register(self, name: str, instance: Any) -> None:
         """Explicitly register an instance (skips directory scanning)."""
@@ -245,9 +248,22 @@ def make_handler(server: MultiInstanceServer, auth_token: str = None):
                 self._send(404, {"error": f"instance {name!r} not found"})
                 return
 
+            role = self.headers.get("X-NeuralOS-Role") or None
+            target = inst
+            if role:
+                from .service import resolve_role_instance
+                target, err = resolve_role_instance(
+                    role, inst, getattr(inst, "state_dir", ""),
+                    server.role_cache)
+                if err:
+                    self._send(403, {"error": f"unknown role: {role}"})
+                    return
+
             if action == "/ask":
                 try:
-                    self._send(200, inst.ask(q))
+                    from . import identity
+                    with identity.bound(role):
+                        self._send(200, target.ask(q))
                 except NoResults as exc:
                     self._send(422, refusal_body(exc))
                 except Exception as exc:          # noqa: BLE001

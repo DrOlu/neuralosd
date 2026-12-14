@@ -247,9 +247,11 @@ def _make_cli_instances(tmp_path):
     return str(tmp_path)
 
 
-def _serve_ns(instances_dir, port, host="127.0.0.1", token=None):
+def _serve_ns(instances_dir, port, host="127.0.0.1", token=None,
+              no_auth=False):
     return argparse.Namespace(instances_dir=instances_dir, port=port,
-                              host=host, strict=False, auth_token=token)
+                              host=host, strict=False, auth_token=token,
+                              no_auth=no_auth)
 
 
 def _wait_healthz(port, timeout=15.0):
@@ -273,7 +275,8 @@ class TestServeCli:
         from neuralosd._cmd.serve import run_multi
         d = _make_cli_instances(tmp_path)
         port = _free_port()
-        t = threading.Thread(target=run_multi, args=(_serve_ns(d, port),),
+        t = threading.Thread(target=run_multi,
+                             args=(_serve_ns(d, port, no_auth=True),),
                              daemon=True)
         t.start()
         assert _wait_healthz(port), "multi-instance server never came up"
@@ -318,7 +321,7 @@ class TestServeCli:
             + warm.stderr.decode(errors="replace"))
         proc = subprocess.Popen(
             [sys.executable, "-m", "neuralosd", "serve",
-             "--instances-dir", d, "--port", str(port)],
+             "--instances-dir", d, "--port", str(port), "--no-auth"],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         up = False
         err = b""
@@ -422,7 +425,7 @@ class TestServeCli:
         from neuralosd._cmd.serve import run_multi
         with pytest.raises(SystemExit) as exc:
             run_multi(_serve_ns(d, 8877, host="0.0.0.0"))
-        assert "refusing to bind" in str(exc.value)
+        assert "credential" in str(exc.value)
         assert not called
 
 

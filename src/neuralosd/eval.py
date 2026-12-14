@@ -272,7 +272,8 @@ def _seed_golden(instance_dir, rows) -> int:
 def evaluate(inst, instance_dir: str, execute: bool = False,
              budget: float = 60.0, overrides: Optional[Dict[str, str]] = None,
              seed_golden: bool = False,
-             check_questions: Optional[List[Dict[str, str]]] = None
+             check_questions: Optional[List[Dict[str, str]]] = None,
+             paraphrase: bool = False
              ) -> Dict[str, Any]:
     """Run the build evaluation and return its report (see module docstring).
 
@@ -335,6 +336,28 @@ def evaluate(inst, instance_dir: str, execute: bool = False,
 
     traps = _run_traps(router, metas, instance_dir)
 
+    # The same capability phrased three ways must pick the same probe. This is
+    # the release gate the reviewer asked for: a trigger that only works
+    # verbatim is reported before it reaches a client.
+    paraphrases = []
+    if paraphrase:
+        for meta in metas:
+            trigger = (meta.triggers or [None])[0]
+            if not trigger:
+                continue
+            variants = [f"please {trigger}", f"kindly {trigger}",
+                        f"{trigger} please"]
+            rows = []
+            for variant in variants:
+                route = _question_route(router, variant, meta.name)
+                rows.append({
+                    "question": variant, "route": route.get("route"),
+                    "winner": route.get("winner"),
+                    "reason": route.get("reason"),
+                    "passed": route.get("route") in ("ok", "needs-argument")})
+            paraphrases.append({"probe": meta.name, "variants": rows,
+                                 "passed": all(r["passed"] for r in rows)})
+
     needs_argument = [p for p in probes if p["route"] == "needs-argument"]
     routable = sum(1 for p in probes
                    if p["route"] in ("ok", "needs-argument"))
@@ -378,7 +401,8 @@ def evaluate(inst, instance_dir: str, execute: bool = False,
           and not errors
           and not drifts
           and not answered_declared
-          and not critical_failed)
+          and not critical_failed
+          and all(p["passed"] for p in paraphrases))
 
     summary = {
         "probes": len(probes),
@@ -395,6 +419,8 @@ def evaluate(inst, instance_dir: str, execute: bool = False,
         "weighted_score": round(weighted_passed / weighted_total, 4)
         if weighted_total else 0.0,
         "critical_failures": len(critical_failed),
+        "paraphrase_tested": len(paraphrases),
+        "paraphrase_failed": sum(1 for p in paraphrases if not p["passed"]),
         "traps": len(traps),
         "traps_refused": sum(1 for t in traps
                              if t["status"] in ("refused", "wrong_reason")),
@@ -412,7 +438,8 @@ def evaluate(inst, instance_dir: str, execute: bool = False,
               "instance": getattr(inst, "name", None),
               "menu_version": router.menu_version,
               "mode": "execute" if execute else "routing",
-              "probes": probes, "traps": traps, "summary": summary}
+              "probes": probes, "traps": traps,
+              "paraphrase": paraphrases, "summary": summary}
     if seed_golden:
         report["seeded_golden"] = _seed_golden(instance_dir, probes)
     return report
