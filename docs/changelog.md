@@ -1,5 +1,12 @@
 # Changelog
 
+## 3.11.21 — eval prints the paraphrase result
+
+- **The paraphrase check gated `ok` and filled `--json`, but the human table
+  printed nothing about it.** The table now prints one PASS/FAIL per probe and
+  names every phrasing that did not route; `summary_line` counts the failures.
+- Tests: 1 new in `tests/test_3120.py`. Full suite 1996 passed, 3 skipped.
+
 ## 3.11.20 — the reviewer's five fixes
 
 - **A classic menu can declare a write.** `needle_menu.json` entries now accept

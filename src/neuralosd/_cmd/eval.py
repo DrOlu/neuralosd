@@ -75,6 +75,15 @@ def run(a):
         print(json.dumps(report, indent=2, ensure_ascii=False, default=str))
     else:
         print(_table(report))
+        if report.get("paraphrase"):
+            print("\nparaphrase:")
+            for item in report["paraphrase"]:
+                mark = "PASS" if item["passed"] else "FAIL"
+                print(f"  {mark}  {item['probe']}")
+                for variant in item["variants"]:
+                    if not variant["passed"]:
+                        print(f"    {variant['route']}: "
+                              f"{variant['question']}")
         if report.get("seeded_golden"):
             print(f"\nseeded {report['seeded_golden']} routing case(s) "
                   f"into golden.json (no values — add receipts separately)")

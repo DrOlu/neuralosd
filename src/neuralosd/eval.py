@@ -456,6 +456,8 @@ def summary_line(report) -> str:
         line += f", {s['shape_drift']} shape drift"
     if s["answered_traps"]:
         line += f", {s['answered_traps']} trap(s) ANSWERED"
+    if s.get("paraphrase_failed"):
+        line += f", {s['paraphrase_failed']} paraphrase failure(s)"
     return line
 
 

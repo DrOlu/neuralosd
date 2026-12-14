@@ -190,6 +190,16 @@ def test_paraphrase_passes_when_all_three_route(tmp_path):
     assert report["summary"]["paraphrase_failed"] == 0
 
 
+def test_summary_line_counts_paraphrase_failures():
+    from neuralosd.eval import summary_line
+    line = summary_line({"summary": {
+        "probes": 1, "routable": 1, "needs_argument": 0,
+        "executed": 0, "traps": 0, "traps_refused": 0,
+        "shape_drift": 0, "answered_traps": 0,
+        "paraphrase_failed": 2}})
+    assert "2 paraphrase failure" in line
+
+
 def test_paraphrase_is_reported_per_probe(tmp_path):
     read = probe_dec(description="Count rows", triggers=["how many rows"],
                      name="row_count")(lambda: {"count": 1})
