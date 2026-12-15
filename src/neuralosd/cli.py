@@ -335,6 +335,29 @@ def build_parser():
     p_oa.add_argument("menu", help="needle_menu.json path")
     p_oa.add_argument("--agent", default="neuralos-instance")
 
+    # spec — validate / export the neuralOS Probe Format (nsp/1)
+    p_spec = sub.add_parser(
+        "spec", help="Validate or export the probe format (nsp/1)")
+    spec_sub = p_spec.add_subparsers(dest="spec_cmd")
+    p_sv = spec_sub.add_parser(
+        "validate", help="Validate a probe menu or instance declaration")
+    p_sv.add_argument("path", help="instance directory or needle_menu.json")
+    p_sv.add_argument("--json", action="store_true",
+                      help="machine-readable report")
+    p_sv.add_argument("--strict", action="store_true",
+                      help="treat warnings as failures (CI gate)")
+    p_se = spec_sub.add_parser(
+        "export", help="Emit the canonical nsp/1 instance document")
+    p_se.add_argument("path", help="instance directory or needle_menu.json")
+    p_se.add_argument("--out", default=None,
+                      help="write to FILE (default stdout)")
+    p_se.add_argument("--name", default=None,
+                      help="instance name recorded in the document")
+    p_ss = spec_sub.add_parser(
+        "schema", help="Print the nsp/1 JSON Schema")
+    p_ss.add_argument("--out", default=None,
+                      help="write to FILE (default stdout)")
+
     # diff
     p_diff = sub.add_parser("diff", help="Profile schema-evolution diff")
     p_diff.add_argument("old")
@@ -1177,6 +1200,9 @@ def main():
     elif a.command == "openapi":
         from ._cmd import openapi
         openapi.run(a)
+    elif a.command == "spec":
+        from ._cmd import spec
+        raise SystemExit(spec.run(a) or 0)
     elif a.command == "diff":
         from ._cmd import diff
         diff.run(a)

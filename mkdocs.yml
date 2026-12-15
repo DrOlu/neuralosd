@@ -31,6 +31,7 @@ nav:
   - Embed Blueprint: embed-blueprint.md
   - API Reference: reference.md
   - HTTP API: api.md
+  - Probe Format: spec.md
   - Write Probes: writes.md
   - Risk & Approval: risk.md
   - Connectors: connectors.md

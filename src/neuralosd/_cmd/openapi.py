@@ -5,18 +5,34 @@ import os
 
 def run(a):
     from ._common import load_instance
+    from ..probe_format import normalize_probe
 
     menu_path = a.menu
     if os.path.isfile(menu_path) and menu_path.endswith(".json"):
         with open(menu_path, encoding="utf-8") as f:
             data = json.load(f)
-        menu = data.get("menu", data) if isinstance(data, dict) else data
+        if isinstance(data, dict):
+            menu = data.get("menu")
+            if menu is None and isinstance(data.get("probes"), list):
+                menu = data["probes"]          # canonical nsp/1 document
+            if menu is None:
+                menu = data
+        else:
+            menu = data
+        if not isinstance(menu, list):
+            raise SystemExit(f"error: {menu_path}: expected a menu array, a "
+                             "{\"menu\": [...]} wrapper, or an nsp/1 "
+                             "{\"probes\": [...]} document")
         title = a.agent or "neuralos-instance"
+        # Canonicalise before export: `type: enum`/`values` is the router's
+        # internal spelling and is not a legal JSON-Schema type for OpenAPI
+        # or MCP clients.
+        menu = [normalize_probe(m) for m in menu]
         spec = _openapi_from_menu(menu, title)
     else:
         inst = load_instance(menu_path)
         spec = inst.router.openapi(a.agent)
-        menu = inst.menu
+        menu = [normalize_probe(m) for m in inst.menu]
 
     print(json.dumps(spec, indent=2, ensure_ascii=False, default=str))
 

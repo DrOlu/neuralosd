@@ -121,14 +121,19 @@ def args_from_entry(entry: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
             continue
         s = {k: v for k, v in spec.items() if k in
              ("type", "enum", "values", "pattern", "min", "max",
-              "description", "default")}
+              "minLength", "maxLength", "description", "default")}
+        # JSON Schema spells the bounds minimum/maximum; the router spells
+        # them min/max. The canonical nsp/1 form is the former, so lift both.
+        if "minimum" in spec and "min" not in s:
+            s["min"] = spec["minimum"]
+        if "maximum" in spec and "max" not in s:
+            s["max"] = spec["maximum"]
         # the menu carries enums as {"type":"string","enum":[...]}
         if "enum" in s and "values" not in s:
             s["values"] = s.pop("enum")
         if "values" in s and "type" not in s:
             s["type"] = "enum"
-        if aname not in required:
-            s["required"] = False
+        s["required"] = aname in required
         args[aname] = s
     return args
 
@@ -269,6 +274,9 @@ def menu_backed_probes(instance_dir: str, mods: List,
             tier=str(entry.get("tier") or "in-process"),
             confirm=bool(entry.get("confirm")),
             function=w,
+            # The classic menu predates min_coverage; a menu that declares it
+            # must not silently lose it at lift time.
+            min_coverage=entry.get("min_coverage"),
             # A classic menu could not declare a write at all, so a create-user
             # probe ran like a read. These keys make the same guarantee the
             # decorator does: "write": true, "undo"/"preflight": a bridge name.

@@ -1,6 +1,6 @@
 # CLI reference — every subcommand
 
-`neuralosd` ships **43 top-level subcommands**, a `mesh` group with **20 subcommands**, and a `door` group with **3 subcommands**. This page is the complete reference: one entry per command, its key flags, and a runnable example. For guided tutorials see [usage](usage.md); for the Python/HTTP API see [reference](reference.md); for end-to-end recipes see the [cookbook](cookbook.md).
+`neuralosd` ships **44 top-level subcommands**, a `mesh` group with **20 subcommands**, and a `door` group with **3 subcommands**. This page is the complete reference: one entry per command, its key flags, and a runnable example. For guided tutorials see [usage](usage.md); for the Python/HTTP API see [reference](reference.md); for end-to-end recipes see the [cookbook](cookbook.md).
 
 Conventions used everywhere below:
 
@@ -15,7 +15,7 @@ Conventions used everywhere below:
 | **Create & deploy** | `init` · `deploy` · `door` (`list`/`stop`/`proxy`) · `backends` · `sidecar` |
 | **Ask & serve** | `ask` · `serve` · `reason` · `browser` |
 | **Author capabilities** | `build` · `pi` · `temporal` · `gaps` · `synonyms` · `transfer` · `shadow` · `feedback` · `mothball` · `drift` · `snapshot` |
-| **Verify & observe** | `eval` · `golden` · `truth` · `invariants` · `shapes` · `calibrate` · `lint` · `openapi` · `diff` · `slo` · `fleet` · `badge` · `doctor` · `audit` |
+| **Verify & observe** | `eval` · `golden` · `truth` · `invariants` · `shapes` · `calibrate` · `lint` · `spec` · `openapi` · `diff` · `slo` · `fleet` · `badge` · `doctor` · `audit` |
 | **Act & watch** | `actuate` · `writes` · `plan` · `confirm` · `watch` · `roles` · `scrub` |
 | **Operate** | `metrics` · `backup` · `restore` · `migrate` · `flow` · `cdc` |
 | **Plasma (EDR)** | `plasma` (`catalog`/`init`/`probes`/`call`/`plan`/`apply`/`pending`/`health`) |
@@ -390,6 +390,22 @@ neuralosd lint ./global-sales/needle_menu.json --top 10
 ```
 
 Finds trigger phrases that would route to the wrong probe (collisions between menus/probes) before they become silent misroutes.
+
+### `spec` — validate and export the probe format (nsp/1)
+
+```sh
+neuralosd spec validate ./global-sales --strict --json
+neuralosd spec export ./global-sales --out probe_spec.json
+neuralosd spec schema --out probe.schema.json
+```
+
+Checks a menu or instance against the portable `nsp/1` probe format — names,
+triggers, argument cages, write governance and digests — and emits the
+canonical JSON document, or prints the machine-readable JSON Schema. A
+directory with `needle_menu.json` is validated without importing its bridge.
+`--strict` makes warnings fail, so the command is a CI gate. The format itself
+is documented in [Probe format](spec.md) and at
+<https://drolu.github.io/neuralOS/probe-format/>.
 
 ### `openapi` — generate OpenAPI + MCP manifest
 

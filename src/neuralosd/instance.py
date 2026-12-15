@@ -7,6 +7,7 @@ import threading
 from contextlib import contextmanager
 from typing import Any, Callable, Dict, List, Optional
 
+from . import __version__
 from .probe import ProbeMeta
 from .router import (Router, NoResults, audit_ledger, audit_source,
                      extract_args)
@@ -126,6 +127,19 @@ class Instance:
     @property
     def menu(self):
         return self.router.menu()
+
+    def probe_spec(self) -> Dict[str, Any]:
+        """The canonical nsp/1 declaration of this instance.
+
+        Unlike ``menu`` (the routing-compatible bare array), this carries the
+        governance fields — pii, gates, write/undo/preflight, risk and rate
+        limits — plus per-probe and instance digests. It is what
+        ``neuralosd spec export`` writes and what an external reviewer or
+        signature can pin.
+        """
+        from .probe_format import instance_descriptor
+        return instance_descriptor(self.probes, name=self.name,
+                                   generator=f"neuralosd/{__version__}")
 
     def ask(self, question: str, **kw) -> Dict[str, Any]:
         return self.router.ask(question, **kw)

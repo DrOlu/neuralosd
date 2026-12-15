@@ -570,6 +570,25 @@ name recorded inside that manifest; the file itself is always written as
         exits="0 written; 1 invalid menu",
         see=["serve"], mutates=False),
 
+    "spec": _t(
+        "Validate or export the portable probe format (nsp/1).",
+        """A probe declaration is a contract: a name, routing triggers,
+argument cages and governance fields. `validate` checks a menu or instance
+against nsp/1 and exits 1 on errors; `--strict` treats warnings as errors for
+CI. `export` emits the canonical instance document (with per-probe and
+instance digests) from a menu or a probes.py instance; `schema` prints the
+machine-readable JSON Schema. A directory with needle_menu.json is validated
+without importing its bridge, so a broken data driver cannot look like a
+broken declaration.""",
+        "neuralosd spec <validate|export|schema> PATH [options]",
+        ["neuralosd spec validate ./global-sales",
+         "neuralosd spec validate ./global-sales --strict --json",
+         "neuralosd spec export ./global-sales --out probe_spec.json",
+         "neuralosd spec schema --out probe.schema.json"],
+        exits="0 valid/exported; 1 errors (or warnings under --strict)",
+        see=["openapi", "lint", "golden"], json_="validation report (--json)",
+        mutates=False),
+
     "diff": _t(
         "Profile and diff two sources (schema evolution).",
         """Compares old and new profiles: tables/columns added, removed or
@@ -1378,8 +1397,8 @@ def render_index(stream=None):
                                  "transfer", "shadow", "feedback", "mothball",
                                  "drift", "snapshot"]),
         ("Verify & observe", ["golden", "truth", "invariants", "calibrate",
-                              "lint", "openapi", "diff", "slo", "fleet",
-                              "badge", "doctor", "audit"]),
+                              "lint", "spec", "openapi", "diff", "slo",
+                              "fleet", "badge", "doctor", "audit"]),
         ("Act & watch", ["actuate", "writes", "watch", "roles", "scrub"]),
         ("Plasma (EDR)", ["plasma"]),
         ("Plugins", ["plugin"]),

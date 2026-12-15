@@ -1,5 +1,5 @@
 <div class="raft-hero" markdown="0">
-<p class="raft-eyebrow">Verified agent runtime &middot; v3.9.1</p>
+<p class="raft-eyebrow">Verified agent runtime &middot; v3.11.22</p>
 <h1>The model picks.<br>The runtime verifies.<br>The code answers.</h1>
 <p class="raft-lede">neuralOSd is an offline, on-device data-answering runtime that refuses
 what it cannot verify, accounts for what it excludes, and ships with its own tests.
@@ -163,6 +163,17 @@ conversation before every question. Before this, all questions joined one
 thread: on a 24-question check the shipped path picked the right probe 7
 times; with a reset it picked 18. macOS binaries are Arm-only from this
 release.
+
+## What's new in 3.11.22 — the portable probe format (`nsp/1`)
+
+A probe declaration is now an open, validatable artifact, not a Python
+convention. **`neuralosd spec validate`** checks a menu or instance against the
+versioned `nsp/1` format — triggers, argument cages, write governance and
+digests — and exits non-zero for CI; **`spec export`** emits canonical JSON
+with per-probe and instance digests; **`spec schema`** prints the JSON Schema.
+The normative specification is at
+<https://drolu.github.io/neuralOS/probe-format/>, and OpenAPI/MCP manifests
+now use the same canonical parameter spelling.
 
 ## What's new in 3.9.1 — `neuralosd embed` + bounded caches
 

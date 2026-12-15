@@ -611,6 +611,30 @@ Generate the needle_menu.json-compatible menu from the registered probes.
 
 Generate an OpenAPI 3.1 spec from the registered probes.
 
+#### `Instance.probe_spec() → Dict`
+
+The canonical `nsp/1` declaration of the instance: every probe's triggers,
+JSON-Schema argument cage and governance fields (`pii`, gates, write/undo/
+preflight, risk and rate limits), plus per-probe and instance digests. This is
+what `neuralosd spec export` writes; it is a strict superset of `Instance.menu`
+and is safe to sign or diff. See [Probe format](spec.md).
+
+#### `probe_format` — the `nsp/1` module
+
+`neuralosd.probe_format` owns the portable format:
+
+| Function | Purpose |
+|---|---|
+| `describe_probe(meta)` | Canonical descriptor from a `ProbeMeta` |
+| `normalize_probe(entry)` | Normalise an authored menu entry |
+| `instance_descriptor(probes, name=…)` | Wrapped document with digests |
+| `validate_probe` / `validate_menu` / `validate_instance` | Structured issues |
+| `validation_report(issues, count)` | `{ok, errors, warnings}` report |
+| `probe_digest(descriptor)` | Stable `sha256:` over the declaration |
+| `instance_schema()` | The published JSON Schema (draft 2020-12) |
+
+The format version is `neuralosd.probe_format.PROBE_FORMAT` (`"nsp/1"`).
+
 #### `Router.lint(top=8, max_triggers=40) → Dict`
 
 Run the trigger collision linter. Returns `{"hard": [...], "soft": [...], "bloat": [...],

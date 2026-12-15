@@ -235,7 +235,13 @@ The declaration is enforced, not advisory. Since 3.11.0 the runtime:
   trigger, traps must refuse, and `--execute` measures one cold run per
   probe (rows, latency, empty/error, shape drift) under a budget — with
   `--save`/`--compare` baselines that keep old questions under test. `init`
-  runs the routing half automatically.
+  runs the routing half automatically;
+- **publishes the declaration as a portable spec** (3.11.22): `neuralosd spec
+  validate` checks a menu or instance against the open **neuralOS Probe Format
+  (`nsp/1`)** — triggers, argument cages, write governance, digests — and
+  exits non-zero for CI; `spec export` emits the canonical JSON with per-probe
+  and instance digests; `spec schema` prints the JSON Schema. The normative
+  specification is at <https://drolu.github.io/neuralOS/probe-format/>.
 
 ## Chains (multi-step answers)
 

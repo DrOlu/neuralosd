@@ -675,14 +675,19 @@ def _call(inst, name, arguments):
                      if m.name == target_name), None)
         if entry is None or meta is None:
             raise KeyError(f"unknown probe: {target_name}")
+        # Return the canonical nsp/1 parameters, not the router's internal
+        # `type: enum`/`values` spelling: an MCP client feeds this straight
+        # into a JSON-Schema valid tool description.
+        from .probe_format import describe_probe
+        spec = describe_probe(meta)
         return {"name": meta.name,
                 "description": meta.description,
                 "triggers": list(meta.triggers),
-                "parameters": entry["parameters"],
+                "parameters": spec["parameters"],
                 "pii": list(meta.pii or []),
                 "tier": getattr(meta, "tier", None),
                 "confirm": bool(getattr(meta, "confirm", False)),
-                "tool_version": _tool_version(entry),
+                "tool_version": _tool_version(spec),
                 "menu_version": target.router.menu_version}, False, None
 
     if name == "catalog":

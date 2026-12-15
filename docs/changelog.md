@@ -1,5 +1,33 @@
 # Changelog
 
+## 3.11.22 — the probe format becomes portable (`nsp/1`)
+
+- **`neuralosd.probe_format`.** A probe declaration now has a canonical,
+  versioned JSON form: every probe's triggers, JSON-Schema argument cage and
+  governance fields (`pii`, gates, `write`/`undo`/`preflight`, risk and rate
+  limits), plus a per-probe `digest` and an `instance_digest`. The format is a
+  strict superset of `needle_menu.json`; all 532 probes in the 19 installed
+  menus validate with zero errors.
+- **`neuralosd spec validate|export|schema`.** Validation is a CI gate
+  (`--strict` fails warnings, `--json` is machine-readable); `export` emits the
+  canonical document; `schema` prints the JSON Schema. A directory with
+  `needle_menu.json` is validated **without importing its bridge**, so a broken
+  driver cannot masquerade as a broken declaration.
+- **One canonical argument spelling.** `enum`/`values`, `min`/`minimum` and
+  per-arg `required` are normalised at one point. OpenAPI and MCP manifests now
+  emit JSON-Schema-valid parameters — `type: enum` no longer leaks into a
+  client tool schema — and MCP `describe` returns the canonical spelling.
+- **Menu lifts no longer lose fields.** A classic menu's `min_coverage` is
+  lifted, `minimum`/`maximum` map to the router's bounds, and `required` is
+  explicit on every argument.
+- **`Instance.probe_spec()`.** The canonical declaration of an instance, safe
+  to diff, sign or feed to an external reviewer.
+- **Published specification.** The normative spec, overview and machine-readable
+  schema are at <https://drolu.github.io/neuralOS/probe-format/>; the runtime's
+  own page is [Probe format](spec.md).
+- Tests: `tests/test_probe_format.py` (41 tests). Full suite 2041 passed,
+  3 skipped.
+
 ## 3.11.21 — eval prints the paraphrase result
 
 - **The paraphrase check gated `ok` and filled `--json`, but the human table
