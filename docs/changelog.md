@@ -1,5 +1,25 @@
 # Changelog
 
+## 3.11.23 — Python 3.10/3.11 syntax fix and stricter nsp/1 validation
+
+- **The 3.11.22 module did not import on Python 3.10 or 3.11.** An f-string
+  expression in `probe_format.py` spanned a line break — legal from Python
+  3.12, a `SyntaxError` before it. The robustness matrix caught it on 3.10;
+  every module changed for the probe format now compiles under 3.11 as well.
+  3.11.22 is superseded by this release.
+- **`parameters` is required by the validator.** A probe without it now fails
+  `parameters_missing` (the schema already required it); an empty object is
+  the explicit way to declare a probe with no arguments.
+- **Amount ceilings are plain decimal strings.** `max_amount` and
+  `daily_amount` reject commas, signs, exponents and surrounding whitespace
+  with `amount_format`, matching the published JSON Schema.
+- **`probe_count` must be an integer** (`probe_count_invalid`), not a string.
+- **`spec validate` on an instance document validates the document as
+  written** — `probe_format`, unknown instance fields and `instance_digest` —
+  instead of only re-validating its probes array.
+- Tests: `tests/test_probe_format.py` now 42 tests (also pass under Python
+  3.10). Full suite 2044 passed, 3 skipped.
+
 ## 3.11.22 — the probe format becomes portable (`nsp/1`)
 
 - **`neuralosd.probe_format`.** A probe declaration now has a canonical,

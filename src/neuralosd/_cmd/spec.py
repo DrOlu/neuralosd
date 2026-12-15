@@ -97,7 +97,12 @@ def _print_issues(report, stream=None):
 
 def _validate(a):
     kind, probes, name = _source(a.path)
-    issues = _issues_for(kind, probes)
+    if kind == "instance":
+        # Validate the document AS WRITTEN: probe_format, instance fields and
+        # instance_digest are part of the contract, not just the probes array.
+        issues = validate_instance(_read_json(a.path))
+    else:
+        issues = _issues_for(kind, probes)
     report = validation_report(issues, len(probes))
     report["kind"] = kind
     report["name"] = name

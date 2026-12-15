@@ -392,7 +392,12 @@ def validate_probe(raw: Any, probe_name: Optional[str] = None) -> List[Dict]:
                                 f"{len(triggers)} triggers (over 40) make "
                                 "routing ambiguous", name))
 
-    issues.extend(_validate_parameters(raw.get("parameters", {}), name))
+    if "parameters" not in raw:
+        issues.append(_err("parameters_missing",
+                           "parameters is required (use an empty object for "
+                           "a probe with no arguments)", name))
+    else:
+        issues.extend(_validate_parameters(raw.get("parameters"), name))
     issues.extend(_validate_governance(raw, name))
 
     digest = raw.get("digest")
@@ -479,10 +484,11 @@ def _validate_arg(aname: str, spec: Any, probe: Optional[str]) -> List[Dict]:
                     "numbers or booleans", probe, aname))
             types = {type(v).__name__ for v in values}
             if len(types) > 1:
+                joined_types = ", ".join(sorted(types))
                 issues.append(_warn(
                     "enum_mixed",
-                    f"argument {aname!r}: enum mixes JSON types ({', '.join(
-                        sorted(types))})", probe, aname))
+                    f"argument {aname!r}: enum mixes JSON types ({joined_types})",
+                    probe, aname))
             if t == "integer" and any(not isinstance(v, int)
                                       or isinstance(v, bool) for v in values):
                 issues.append(_err(
@@ -663,8 +669,14 @@ def _validate_governance(raw: Dict[str, Any], probe: Optional[str]) -> List[Dict
             value = raw.get(key)
             if value is None:
                 continue
+            if not isinstance(value, str) or not _AMOUNT_RE.match(value):
+                issues.append(_err(
+                    "amount_format",
+                    f"{key} must be a plain decimal STRING such as "
+                    "\"1000.00\" (no commas, signs or exponents)", probe))
+                continue
             try:
-                dec = Decimal(str(value))
+                dec = Decimal(value)
             except (InvalidOperation, ValueError):
                 issues.append(_err("amount_invalid",
                                    f"{key} must be a decimal string", probe))
@@ -672,11 +684,6 @@ def _validate_governance(raw: Dict[str, Any], probe: Optional[str]) -> List[Dict
             if dec < 0:
                 issues.append(_err("amount_negative",
                                    f"{key} must not be negative", probe))
-            if not isinstance(value, str):
-                issues.append(_warn(
-                    "amount_not_string",
-                    f"{key} should be a decimal STRING so no binary float "
-                    "rounding enters the limit", probe))
         if raw.get("amount_arg") is None and (
                 raw.get("max_amount") or raw.get("daily_amount")):
             issues.append(_warn(
@@ -756,10 +763,14 @@ def validate_instance(doc: Any) -> List[Dict]:
     probe_issues = validate_menu(probes)
     issues.extend(probe_issues)
     declared = doc.get("probe_count")
-    if declared is not None and declared != len(probes):
-        issues.append(_warn("probe_count_mismatch",
-                           f"probe_count is {declared}, probes has "
-                           f"{len(probes)}"))
+    if declared is not None:
+        if not isinstance(declared, int) or isinstance(declared, bool):
+            issues.append(_err("probe_count_invalid",
+                               "probe_count must be an integer"))
+        elif declared != len(probes):
+            issues.append(_warn("probe_count_mismatch",
+                               f"probe_count is {declared}, probes has "
+                               f"{len(probes)}"))
     digest = doc.get("instance_digest")
     if digest is not None:
         if not isinstance(digest, str) or not _DIGEST_RE.match(digest):

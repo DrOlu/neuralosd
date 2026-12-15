@@ -218,6 +218,8 @@ def test_argument_errors():
     base = lambda **props: {"name": "p", "description": "x", "triggers": ["x"],
                             "parameters": {"type": "object",
                                            "properties": props}}
+    assert "parameters_missing" in _codes(
+        validate_probe({"name": "p", "description": "x", "triggers": ["x"]}))
     assert "arg_type_missing" in _codes(
         validate_probe(base(a={"symbol": "x"})))
     assert "arg_type_invalid" in _codes(
@@ -265,12 +267,19 @@ def test_write_governance_errors_and_warnings():
     bad = normalize_probe(dict(entry, amount_arg="missing",
                                max_amount="10.00"))
     assert "amount_arg_unknown" in _codes(validate_probe(bad))
-    assert "amount_invalid" in _codes(validate_probe(normalize_probe({
+    assert "amount_format" in _codes(validate_probe(normalize_probe({
         "name": "pay", "description": "Pay", "triggers": ["pay"],
         "write": True, "undo": "_revoke", "amount_arg": "amount",
         "max_amount": "ten",
         "parameters": {"type": "object", "properties": {
             "amount": {"type": "number"}}}})))
+    for bad_amount in ("1,000.00", "1e3", "-5.00", " 5.00"):
+        assert "amount_format" in _codes(validate_probe(normalize_probe({
+            "name": "pay", "description": "Pay", "triggers": ["pay"],
+            "write": True, "undo": "_revoke", "amount_arg": "amount",
+            "max_amount": bad_amount,
+            "parameters": {"type": "object", "properties": {
+                "amount": {"type": "number"}}}}))), bad_amount
 
 
 def test_rate_and_gate_limits():
@@ -334,6 +343,8 @@ def test_instance_document_checks():
         "probe_format_unsupported"
     assert "probe_count_mismatch" in _codes(
         validate_instance({**doc, "probe_count": 9}), "warning")
+    assert "probe_count_invalid" in _codes(
+        validate_instance({**doc, "probe_count": "9"}))
     tampered = dict(doc)
     tampered["instance_digest"] = "sha256:" + "0" * 64
     assert "instance_digest_mismatch" in _codes(validate_instance(tampered))
@@ -464,6 +475,26 @@ def test_cli_export_refuses_an_invalid_declaration(tmp_path, monkeypatch):
     assert _run(monkeypatch, "spec", "export", str(d),
                 "--out", str(out)) == 1
     assert not out.exists()
+
+
+def test_cli_validates_an_instance_document_as_written(tmp_path, monkeypatch,
+                                                       capsys):
+    doc = instance_descriptor([_probe_wrapper()], name="demo")
+    good = tmp_path / "good.json"
+    good.write_text(json.dumps(doc), encoding="utf-8")
+    assert _run(monkeypatch, "spec", "validate", str(good)) == 0
+    capsys.readouterr()                     # drop the valid report
+    bad = tmp_path / "bad.json"
+    bad.write_text(json.dumps({**doc, "probe_format": "nsp/0"}),
+                   encoding="utf-8")
+    assert _run(monkeypatch, "spec", "validate", str(bad), "--json") == 1
+    report = json.loads(capsys.readouterr().out)
+    assert "probe_format_unsupported" in {i["code"]
+                                          for i in report["errors"]}
+    tampered = tmp_path / "tampered.json"
+    tampered.write_text(json.dumps({**doc, "instance_digest":
+                                    "sha256:" + "0" * 64}), encoding="utf-8")
+    assert _run(monkeypatch, "spec", "validate", str(tampered)) == 1
 
 
 def test_cli_schema_emits_the_published_schema(tmp_path, monkeypatch, capsys):

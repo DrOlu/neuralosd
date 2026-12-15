@@ -1,5 +1,5 @@
 <div class="raft-hero" markdown="0">
-<p class="raft-eyebrow">Verified agent runtime &middot; v3.11.22</p>
+<p class="raft-eyebrow">Verified agent runtime &middot; v3.11.23</p>
 <h1>The model picks.<br>The runtime verifies.<br>The code answers.</h1>
 <p class="raft-lede">neuralOSd is an offline, on-device data-answering runtime that refuses
 what it cannot verify, accounts for what it excludes, and ships with its own tests.
@@ -163,6 +163,15 @@ conversation before every question. Before this, all questions joined one
 thread: on a 24-question check the shipped path picked the right probe 7
 times; with a reset it picked 18. macOS binaries are Arm-only from this
 release.
+
+## What's new in 3.11.23 — Python 3.10/3.11 fix and stricter validation
+
+3.11.22 added the portable probe format; this patch makes it import cleanly on
+Python 3.10/3.11 (an f-string expression spanned a line break, legal only from
+3.12) and tightens `nsp/1` validation: `parameters` is required, amount
+ceilings must be plain decimal strings, `probe_count` must be an integer, and
+`spec validate` checks an instance document as written — format version,
+unknown fields and instance digest included.
 
 ## What's new in 3.11.22 — the portable probe format (`nsp/1`)
 
