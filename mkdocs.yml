@@ -32,6 +32,7 @@ nav:
   - API Reference: reference.md
   - HTTP API: api.md
   - Probe Format: spec.md
+  - Gap Loop: gaps.md
   - Write Probes: writes.md
   - Risk & Approval: risk.md
   - Connectors: connectors.md

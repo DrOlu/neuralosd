@@ -24,7 +24,7 @@ limits) are now first-class.
   "$schema": "https://drolu.github.io/neuralOS/probe-format/probe.schema.json",
   "probe_format": "nsp/1",
   "name": "global-sales",
-  "generator": "neuralosd/3.11.24",
+  "generator": "neuralosd/3.11.25",
   "probe_count": 1,
   "instance_digest": "sha256:…",
   "probes": [

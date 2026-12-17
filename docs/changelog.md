@@ -1,6 +1,9 @@
 # Changelog
 
-## 3.11.24 — the gap loop: reason-aware mining and verified extension
+## 3.11.25 — the gap loop: reason-aware mining and verified extension
+
+3.11.24 was a component-only release cut by auto-update (boxlite); it was
+superseded before the gap-loop changes shipped. Use 3.11.25.
 
 - **Classification before proposals.** `neuralosd gaps` now separates
   `add_read_probe`, `add_write_probe`, `add_trigger`, `add_argument`,
