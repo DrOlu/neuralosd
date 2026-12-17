@@ -1,6 +1,6 @@
 # CLI reference — every subcommand
 
-`neuralosd` ships **57 top-level subcommands**, a `mesh` group with **20 subcommands**, and a `door` group with **3 subcommands**. This page is the complete reference: one entry per command, its key flags, and a runnable example. For guided tutorials see [usage](usage.md); for the Python/HTTP API see [reference](reference.md); for end-to-end recipes see the [cookbook](cookbook.md).
+`neuralosd` ships **58 top-level subcommands**, a `mesh` group with **20 subcommands**, and a `door` group with **3 subcommands**. This page is the complete reference: one entry per command, its key flags, and a runnable example. For guided tutorials see [usage](usage.md); for the Python/HTTP API see [reference](reference.md); for end-to-end recipes see the [cookbook](cookbook.md).
 
 Conventions used everywhere below:
 
@@ -14,7 +14,7 @@ Conventions used everywhere below:
 |---|---|
 | **Create & deploy** | `init` · `deploy` · `door` (`list`/`stop`/`proxy`) · `backends` · `sidecar` |
 | **Ask & serve** | `ask` · `serve` · `reason` · `browser` |
-| **Author capabilities** | `build` · `pi` · `temporal` · `gaps` · `extend` · `synonyms` · `transfer` · `shadow` · `feedback` · `mothball` · `drift` · `snapshot` |
+| **Author capabilities** | `build` · `pi` · `temporal` · `gaps` · `extend` · `autopilot` · `synonyms` · `transfer` · `shadow` · `feedback` · `mothball` · `drift` · `snapshot` |
 | **Verify & observe** | `eval` · `golden` · `truth` · `invariants` · `shapes` · `calibrate` · `lint` · `spec` · `openapi` · `diff` · `slo` · `fleet` · `badge` · `doctor` · `audit` |
 | **Act & watch** | `actuate` · `writes` · `plan` · `confirm` · `watch` · `roles` · `scrub` |
 | **Operate** | `metrics` · `backup` · `restore` · `migrate` · `flow` · `cdc` |
@@ -117,6 +117,9 @@ neuralosd ask --strict --instance-dir ./fin "net margin per quarter"
 | `--explain` | Dry run: show the probe, arguments and gate decision without executing or auditing |
 | `--as-of ISO` | Point temporal questions at a specific date |
 | `--role ROLE` | Ask under an `acl.json` role (allow-list + row filters apply) |
+| `--auto-extend` | On refusal, autonomously build the missing read probe, reload and answer |
+| `--auto-write` | Allow autonomous write-probe builds (still confirmation-gated) |
+| `--auto-max-per-hour`, `--auto-timeout` | Build budget and build timeout |
 
 **Exit `0`** with populated `results`, or **exit `2`** with `results: null` and a typed `refusal_reason` (`no_probe_matches`, `dropped_filter`, `arg_type_mismatch`, …). A refusal is an answer, not an error — every refusal is journaled to `ask_audit.jsonl` and can become a roadmap item via `gaps`. See [usage §6](usage.md#6-ask-questions).
 
@@ -142,6 +145,7 @@ neuralosd serve --instance-dir ./a --instance-dir ./b --port 9998 \
 | `--model` / `--strict` | Same semantics as `ask` |
 | `--model-provider SPEC` | Routing fallback provider for every instance |
 | `--plugin-dir DIR` | Load a plugin directory (repeatable) |
+| `--auto-extend` / `--auto-write` | Autonomous extension for HTTP `/ask` (see [Autopilot](autopilot.md)) |
 
 The `/v1` surface, auth, OpenAPI 3.1 at `/openapi.json`, `/docs`, plans,
 audit and deployment notes are in the [HTTP API guide](api.md). A
@@ -225,6 +229,22 @@ neuralosd extend --instance-dir ./global-sales --verify gap_proposals.json
 ```
 
 The review-gated loop: mined proposals are inert until approved. `--apply` extends derived metrics and writes exact edit suggestions for code probes; `--build` asks pi to build approved read capabilities. Write proposals require `--allow-write` and a complete `nsp/1` write declaration. `--verify` replays the original questions (closed/open/manual); `--promote-golden` records routing receipts, and opt-in `--promote-traps` records policy refusals.
+
+### `autopilot` — autonomous ask, build, reload and answer
+
+```sh
+neuralosd autopilot --instance-dir ./global-sales --once
+neuralosd autopilot --instance-dir ./global-sales --interval 60
+neuralosd ask --instance-dir ./global-sales --auto-extend "weather today"
+neuralosd serve --instance-dir ./global-sales --auto-extend --port 9998 --api-key "$KEY"
+```
+
+The autonomous form of the gap loop. A refused question becomes a one-question
+proposal, pi builds the missing read capability, the instance reloads in place,
+and the original question is re-asked and answered with an `auto_extend`
+receipt. Budgeted per hour, cooled down per question and locked per instance.
+Write probes require `--auto-write` and still return a confirmation plan. See
+[Autopilot](autopilot.md).
 
 ### `synonyms` — propose (and apply) trigger synonyms
 

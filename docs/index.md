@@ -1,5 +1,5 @@
 <div class="raft-hero" markdown="0">
-<p class="raft-eyebrow">Verified agent runtime &middot; v3.11.26</p>
+<p class="raft-eyebrow">Verified agent runtime &middot; v3.11.27</p>
 <h1>The model picks.<br>The runtime verifies.<br>The code answers.</h1>
 <p class="raft-lede">neuralOSd is an offline, on-device data-answering runtime that refuses
 what it cannot verify, accounts for what it excludes, and ships with its own tests.
@@ -163,6 +163,15 @@ conversation before every question. Before this, all questions joined one
 thread: on a 24-question check the shipped path picked the right probe 7
 times; with a reset it picked 18. macOS binaries are Arm-only from this
 release.
+
+## What's new in 3.11.27 — autonomous extension
+
+`ask --auto-extend` (or `serve --auto-extend`, `NEURALOSD_AUTO_EXTEND=1`,
+or `neuralosd autopilot`) now closes a refusal autonomously: a one-question
+gap proposal → pi builds the missing **read** capability → the instance reloads
+in place → the original question is re-asked and answered with an `auto_extend`
+receipt. Budgeted per hour, cooled down per question, locked per instance,
+and write probes stay confirmation-gated. See [Autopilot](autopilot.md).
 
 ## What's new in 3.11.25 — the gap loop grows up
 

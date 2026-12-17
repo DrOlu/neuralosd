@@ -248,7 +248,13 @@ The declaration is enforced, not advisory. Since 3.11.0 the runtime:
   writes stable proposals with the audit hash; `neuralosd extend` applies only
   approved triggers, builds read capabilities only on request, blocks write
   builds without `--allow-write`, and `--verify` replays the original questions
-  to prove closure. See [the gap loop](docs/gaps.md).
+  to prove closure. See [the gap loop](docs/gaps.md);
+- **extends autonomously when asked** (3.11.27): `neuralosd ask --auto-extend`
+  (or `serve --auto-extend`, `NEURALOSD_AUTO_EXTEND=1`, or the `autopilot`
+  worker) turns a refused question into a missing read probe via pi, reloads
+  the menu in place, re-asks the original question and returns its answer with
+  an `auto_extend` receipt — budgeted, cooled down, locked, read-only by
+  default. See [autopilot](docs/autopilot.md).
 
 ## Chains (multi-step answers)
 

@@ -14,6 +14,15 @@ def _pending(exc):
     return env
 
 
+def _extender(inst, a):
+    """Return an AutoExtender when --auto-extend / the env opt-in is on."""
+    from ..autopilot import AutoExtendConfig, AutoExtender
+    cfg = AutoExtendConfig.from_args(a)
+    if not cfg.enabled:
+        return None
+    return AutoExtender(inst, a.instance_dir, cfg)
+
+
 def _batch(a):
     import json
 
@@ -22,6 +31,7 @@ def _batch(a):
     from ..router import NoResults
 
     inst = load_instance(a.instance_dir)
+    ext = _extender(inst, a)
     try:
         fh = open(a.batch, encoding="utf-8")
     except OSError as exc:
@@ -40,7 +50,7 @@ def _batch(a):
                 print(json.dumps({"error": "line has no question"}))
                 continue
             try:
-                env = inst.ask(q)
+                env = ext.ask(q) if ext is not None else inst.ask(q)
             except ConfirmRequired as exc:
                 env = _pending(exc)
             except NoResults as exc:
@@ -83,8 +93,9 @@ def run(a):
         print(json.dumps(inst.router.dry_run(question), indent=2,
                          ensure_ascii=False, default=str))
         return 0
+    ext = _extender(inst, a)
     try:
-        env = inst.ask(question)
+        env = ext.ask(question) if ext is not None else inst.ask(question)
     except ConfirmRequired as e:
         # A write (or confirm=True) probe does not execute here: the CLI
         # has no token store to complete, so it prints the pending

@@ -33,6 +33,7 @@ nav:
   - HTTP API: api.md
   - Probe Format: spec.md
   - Gap Loop: gaps.md
+  - Autopilot: autopilot.md
   - Write Probes: writes.md
   - Risk & Approval: risk.md
   - Connectors: connectors.md

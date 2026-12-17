@@ -47,16 +47,31 @@ class MultiInstanceServer:
     """
 
     def __init__(self, instances_dir: str = None,
-                 loader: Callable[[str], Any] = None):
+                 loader: Callable[[str], Any] = None, auto_config=None):
         self._instances_dir = instances_dir
         self._loader = loader
         self._loaded: Dict[str, Any] = {}
         self._errors: Dict[str, str] = {}
         self._lock = threading.Lock()
         self._scanning = False
+        self.auto_config = auto_config
+        self._extenders: Dict[Any, Any] = {}
         # role -> role-scoped instance, built once per server (RBAC parity
         # with the single-instance service; multi used to bypass it).
         self.role_cache: Dict[str, Any] = {}
+
+    def extender_for(self, name: str, inst: Any):
+        """The AutoExtender for an instance when multi autopilot is on."""
+        if self.auto_config is None:
+            return None
+        from .autopilot import AutoExtender
+        key = (name, id(inst))
+        ext = self._extenders.get(key)
+        if ext is None or ext.instance is not inst:
+            ext = AutoExtender(inst, getattr(inst, "state_dir", None),
+                               self.auto_config)
+            self._extenders[key] = ext
+        return ext
 
     def register(self, name: str, instance: Any) -> None:
         """Explicitly register an instance (skips directory scanning)."""
@@ -262,10 +277,22 @@ def make_handler(server: MultiInstanceServer, auth_token: str = None):
             if action == "/ask":
                 try:
                     from . import identity
+                    from .hitl import ConfirmRequired
+                    # Do not rebuild the menu for a role-scoped view: a
+                    # reload would lose the role's allow-list/row filter.
+                    ext = (server.extender_for(name, target)
+                           if not role else None)
                     with identity.bound(role):
-                        self._send(200, target.ask(q))
+                        env = ext.ask(q) if ext is not None else target.ask(q)
+                    self._send(200, env)
                 except NoResults as exc:
                     self._send(422, refusal_body(exc))
+                except ConfirmRequired as exc:
+                    self._send(409, {"mode": "pending_confirmation",
+                                     "confirm_token": exc.token,
+                                     "probe": exc.probe_name,
+                                     "reason": exc.reason,
+                                     "plan_id": getattr(exc, "plan_id", "")})
                 except Exception as exc:          # noqa: BLE001
                     self._send(500, {"error": str(exc)[:300]})
             else:

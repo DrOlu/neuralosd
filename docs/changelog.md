@@ -1,5 +1,32 @@
 # Changelog
 
+## 3.11.27 — autonomous extension (ask → build → reload → answer)
+
+- **`ask --auto-extend`** (and `serve --auto-extend`, multi-instance serve,
+  MCP via env/flag, `NEURALOSD_AUTO_EXTEND=1`). A refused question is turned
+  into a one-question gap proposal; pi builds the missing read capability; the
+  instance reloads in place; the original question is re-asked and its answer
+  returned with an `auto_extend` receipt. No human approval step.
+- **Bounded autonomy.** Per-question cooldown (300 s), hourly build budget
+  (`--auto-max-per-hour`, default 6; 0 = unlimited), per-instance lock,
+  JSONL ledger at `<instance>/auto_extend.jsonl` (question hashes only),
+  and `build_failed` with the original refusal on a failed/restored build.
+- **Write policy.** Action-shaped questions are blocked as
+  `blocked_write_policy` unless `--auto-write`; an allowed write build still
+  returns a confirmation plan, never an applied action.
+- **Derived triggers.** A trigger proposal whose owner is a derived metric is
+  applied as data (`derived.json`) without a model call.
+- **`neuralosd autopilot`.** The daemon/worker form: scans `ask_audit.jsonl`
+  for unprocessed refusals, runs each through the autopilot, writes answers
+  to `autopilot_results.jsonl`, and persists processed hashes in
+  `autopilot_state.json`. `--once` for cron/CI, `--interval` for a watch loop.
+- **In-place reload.** The same `Instance` object is reloaded after a build,
+  so HTTP, MCP and multi-instance callers see the new menu immediately.
+- Tests: `tests/test_autopilot.py` (15 tests) covers the real loop, build
+  failure/cooldown, budget, write gate, derived triggers, CLI, HTTP API, MCP,
+  multi-instance extender reuse and the audit worker. Full suite 2096 passed,
+  3 skipped.
+
 ## 3.11.26 — `extend` honors `--out` (3.11.25 superseded)
 
 - **`neuralosd extend --out FILE` now writes to FILE.** The first gap-loop

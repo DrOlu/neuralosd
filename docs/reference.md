@@ -662,6 +662,18 @@ uses `Router.dry_run` on the original questions and reports
 `closed/open/manual`; `apply_proposals` never builds a write proposal without
 `allow_write=True` and a complete `nsp/1` write declaration.
 
+#### `autopilot` — autonomous ask → build → reload → answer
+
+`neuralosd.autopilot` provides `AutoExtendConfig` and `AutoExtender`. An
+extender wraps an `Instance`; `ask(question)` behaves exactly like
+`Instance.ask` until a refusal, then proposes a one-question gap, invokes
+`build_capability` (or applies a derived-metric trigger as data), reloads the
+instance in place, re-asks and returns the answer with an `auto_extend`
+receipt. `AutoExtendConfig` carries `enabled`, `allow_write`, `model`,
+`provider`, `timeout`, `max_per_hour`, `cooldown_seconds` and an injectable
+`build_fn`. The ledger is `<instance>/auto_extend.jsonl` (question hashes
+only).
+
 #### `Router.lint(top=8, max_triggers=40) → Dict`
 
 Run the trigger collision linter. Returns `{"hard": [...], "soft": [...], "bloat": [...],

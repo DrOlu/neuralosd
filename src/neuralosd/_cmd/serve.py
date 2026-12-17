@@ -45,6 +45,12 @@ def run(a):
         plugin_dirs=getattr(a, "plugin_dir", None),
         unix_path=getattr(a, "unix_socket", None),
         no_tcp=bool(getattr(a, "no_tcp", False)),
+        auto_extend=bool(getattr(a, "auto_extend", False)),
+        auto_write=bool(getattr(a, "auto_write", False)),
+        auto_model=getattr(a, "auto_model", None),
+        auto_provider=getattr(a, "auto_provider", None),
+        auto_timeout=int(getattr(a, "auto_timeout", 900) or 900),
+        auto_max_per_hour=int(getattr(a, "auto_max_per_hour", 6) or 0),
     )
 
 
@@ -68,7 +74,16 @@ def run_multi(a):
     if not os.path.isdir(d):
         raise SystemExit(f"error: instances dir not found: {d}")
 
-    server = MultiInstanceServer(instances_dir=d)
+    auto_cfg = None
+    if getattr(a, "auto_extend", False) or (os.environ.get(
+            "NEURALOSD_AUTO_EXTEND", "").lower() in ("1", "true", "yes", "on")):
+        from ..autopilot import AutoExtendConfig
+        auto_cfg = AutoExtendConfig.from_args(a)
+        auto_cfg.enabled = True
+    if auto_cfg is not None:
+        server = MultiInstanceServer(instances_dir=d, auto_config=auto_cfg)
+    else:
+        server = MultiInstanceServer(instances_dir=d)
     inst_dirs = [x for x in os.listdir(d)
                  if os.path.isdir(os.path.join(d, x))]
     print(f"multi-instance serving from {d}")

@@ -62,7 +62,7 @@ custom cache location with `NEURALOSD_CACHE_DIR` if needed.
 
 The binary is self-contained for the **framework** — `init`, `ask`, `serve`,
 `lint`, `openapi`, `golden`, `truth`, `invariants`, `calibrate`, `gaps`,
-`extend`, `diff`, `docs`, `backends` all work with no Python installed. Sandbox deployment
+`extend`, `autopilot`, `diff`, `docs`, `backends` all work with no Python installed. Sandbox deployment
 (`neuralosd deploy`) still needs BoxLite or the `msb` CLI on the host, exactly
 as the pip install does.
 
@@ -1190,6 +1190,15 @@ grammar and empty-data gaps are separate proposal kinds. Each cluster carries
 `weighted_cost` (not just a lifetime count), `first_seen`/`last_seen`, `trend`,
 a stable proposal ID, the audit hash and the menu version. `--redact mask|hash`
 makes the report shareable. The full workflow is [Gap loop](gaps.md).
+
+**Autonomous extension (opt-in)** — `ask --auto-extend` closes a refusal
+synchronously: one-question proposal → pi build → in-place reload → re-ask the
+original question → answer with an `auto_extend` receipt. `serve --auto-extend`
+does the same for HTTP, `NEURALOSD_AUTO_EXTEND=1` enables it globally, and
+`neuralosd autopilot --instance-dir .` is the background worker over the audit
+ledger. It is read-only by default, budgeted per hour and cooled down per
+question; write probes need `--auto-write` and still return a confirmation
+plan. See [Autopilot](autopilot.md).
 
 **Review-gated extension** — nothing is applied until a human approves:
 

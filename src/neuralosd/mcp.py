@@ -100,6 +100,7 @@ class _Lru(dict):
 _INSTANCES = _Lru(INSTANCES_MAX)
 _ROLE_INSTANCES = _Lru(INSTANCES_MAX * 2)
 _SESSIONS = _Lru(32)
+_AUTOPILOT = _Lru(8)     # id(instance) -> AutoExtender (env opt-in)
 _TRACES = _Lru(32)
 _CONFIRM = _Lru(32)
 _IDEM = IdempotencyStore()
@@ -601,7 +602,18 @@ def _call(inst, name, arguments):
                 agent_id=agent_id, session_id=session_id, run_id=run_id,
                 surface="mcp"), pii_policy(policy["pii"]):
             try:
-                env = target.ask(question)
+                from .autopilot import AutoExtendConfig, AutoExtender
+                cfg = AutoExtendConfig.from_env()
+                if cfg.enabled and not policy.get("role"):
+                    key = (os.path.abspath(getattr(target, "state_dir", ".") or "."),
+                           id(target))
+                    ext = _AUTOPILOT.get(key)
+                    if ext is None or ext.instance is not target:
+                        ext = AutoExtender(target, getattr(target, "state_dir", None), cfg)
+                        _AUTOPILOT[key] = ext
+                    env = ext.ask(question)
+                else:
+                    env = target.ask(question)
             except NoResults as exc:
                 env = dict(exc.envelope)
                 env["mode"] = "refused"
@@ -923,6 +935,21 @@ def handle(request, instance_dir: str):
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
+    # Autonomous extension opt-in flags (the same policy as ask/serve).
+    for flag, env_name in (("--auto-extend", "NEURALOSD_AUTO_EXTEND"),
+                           ("--auto-write", "NEURALOSD_AUTO_WRITE")):
+        if flag in argv:
+            os.environ[env_name] = "1"
+            argv.remove(flag)
+    for flag, env_name in (("--auto-model", "NEURALOSD_AUTO_MODEL"),
+                           ("--auto-provider", "NEURALOSD_AUTO_PROVIDER"),
+                           ("--auto-timeout", "NEURALOSD_AUTO_TIMEOUT"),
+                           ("--auto-max-per-hour", "NEURALOSD_AUTO_MAX_PER_HOUR")):
+        if flag in argv:
+            i = argv.index(flag)
+            if i + 1 < len(argv):
+                os.environ[env_name] = argv[i + 1]
+                del argv[i:i + 2]
     instance_dir = os.getcwd()
     if "--dir" in argv:
         i = argv.index("--dir")

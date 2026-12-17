@@ -79,6 +79,27 @@ def _harden_streams():
             pass
 
 
+def _add_auto_args(parser):
+    """Flags shared by `ask` and `serve` for autonomous extension."""
+    parser.add_argument("--auto-extend", action="store_true",
+                        help="autonomously build a missing read capability "
+                             "when a question is refused, then answer it "
+                             "(also NEURALOSD_AUTO_EXTEND=1)")
+    parser.add_argument("--auto-write", action="store_true",
+                        help="allow autonomous builds of WRITE probes; the "
+                             "write still returns a confirmation plan")
+    parser.add_argument("--auto-model", default=None,
+                        help="pi model for autonomous builds "
+                             "($NEURALOSD_AUTO_MODEL)")
+    parser.add_argument("--auto-provider", default=None,
+                        help="pi provider for autonomous builds "
+                             "($NEURALOSD_AUTO_PROVIDER)")
+    parser.add_argument("--auto-timeout", type=int, default=900,
+                        help="seconds allowed for one autonomous build")
+    parser.add_argument("--auto-max-per-hour", type=int, default=6,
+                        help="hourly autonomous-build budget (0 = unlimited)")
+
+
 def build_parser():
     """The full argparse tree. Factored out of main() so tests (and the
     E5-class dest-contract test) can inspect what dests the parser sets
@@ -170,6 +191,7 @@ def build_parser():
     p_ask.add_argument("--plugin-dir", action="append", default=None,
                        help="load a plugin directory for this call "
                             "(repeatable)")
+    _add_auto_args(p_ask)
     p_ask.add_argument("question", nargs="*")
 
     # serve
@@ -216,6 +238,7 @@ def build_parser():
                               "ollama[:MODEL] | openai:BASE_URL:MODEL")
     p_serve.add_argument("--plugin-dir", action="append", default=None,
                          help="load a plugin directory (repeatable)")
+    _add_auto_args(p_serve)
     p_serve.add_argument("--unix-socket", default=None,
                          help="also serve the API on a Unix domain socket "
                               "(in-process / same-host embeds)")
@@ -375,6 +398,22 @@ def build_parser():
     p_ext.add_argument("--model", default=None)
     p_ext.add_argument("--provider", default=None)
     p_ext.add_argument("--timeout", type=int, default=900)
+
+    # autopilot — the autonomous ask/build/answer worker
+    p_auto = sub.add_parser(
+        "autopilot", help="Autonomously extend on refused audit questions")
+    p_auto.add_argument("--instance-dir", required=True)
+    p_auto.add_argument("--audit", default=None,
+                        help="audit ledger (default ask_audit.jsonl)")
+    p_auto.add_argument("--once", action="store_true",
+                        help="process the current ledger once and exit")
+    p_auto.add_argument("--interval", type=int, default=30,
+                        help="watch interval in seconds")
+    p_auto.add_argument("--limit", type=int, default=50,
+                        help="max new questions per pass")
+    p_auto.add_argument("--out", default=None,
+                        help="results JSONL (default autopilot_results.jsonl)")
+    _add_auto_args(p_auto)
 
     # openapi
     p_oa = sub.add_parser("openapi", help="Generate OpenAPI + MCP manifest")
@@ -1252,6 +1291,9 @@ def main():
     elif a.command == "extend":
         from ._cmd import extend
         raise SystemExit(extend.run(a) or 0)
+    elif a.command == "autopilot":
+        from ._cmd import autopilot
+        raise SystemExit(autopilot.run(a) or 0)
     elif a.command == "diff":
         from ._cmd import diff
         diff.run(a)

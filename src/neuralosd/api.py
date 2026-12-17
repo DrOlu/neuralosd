@@ -44,10 +44,11 @@ LOOPBACK = ("127.0.0.1", "localhost", "::1")
 class ApiState:
     """Per-instance state: the loaded instance, caches, locks and audit."""
 
-    def __init__(self, name, path, inst):
+    def __init__(self, name, path, inst, extender=None):
         self.name = name
         self.path = os.path.abspath(path)
         self.inst = inst
+        self.extender = extender
         self.lock = threading.RLock()
         self.audit_lock = threading.Lock()
         self.requests = collections.OrderedDict()
@@ -148,7 +149,8 @@ class Api:
     def __init__(self, states, api_keys, read_only=False, timeout=300,
                  max_body=MAX_BODY, max_output=MAX_OUTPUT, audit=True,
                  plan_ttl=86400, quiet=False, host="127.0.0.1", port=9998,
-                 legacy_open=False, allow_mesh=False, mesh_transport=None):
+                 legacy_open=False, allow_mesh=False, mesh_transport=None,
+                 auto_timeout=None):
         self.states = {s.name: s for s in states}
         self.api_keys = list(dict.fromkeys(k for k in api_keys if k))
         self.legacy_open = bool(legacy_open)
@@ -163,6 +165,7 @@ class Api:
         self.quiet = quiet
         self.host = host
         self.port = port
+        self.auto_timeout = auto_timeout
         self.started = time.time()
 
     # -- helpers --------------------------------------------------------
@@ -677,6 +680,13 @@ class Handler(BaseHTTPRequestHandler):
             return 0
 
     # -- ask / probes ---------------------------------------------------
+    def _ask_for_state(self, s, question, timeout):
+        """Ask through the instance (or its autonomous extender)."""
+        ext = getattr(s, "extender", None)
+        if ext is not None:
+            return self._call(lambda: ext.ask(question), timeout)
+        return self._call(lambda: s.inst.ask(question), timeout)
+
     def _h_ask_legacy(self, params, body, query, rid):
         """The pre-3.2 raw-envelope `/ask`, kept for existing clients."""
         s = self.api.primary()
@@ -687,8 +697,7 @@ class Handler(BaseHTTPRequestHandler):
         qsha = hashlib.sha256(question.encode()).hexdigest()
         with audit_source("serve"):
             try:
-                env = self._call(lambda: s.inst.ask(question),
-                                 float(self.api.timeout))
+                env = self._ask_for_state(s, question, float(self.api.timeout))
             except NoResults as exc:
                 env = dict(exc.envelope)
                 env["mode"] = "refused"
@@ -728,7 +737,11 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 from . import identity as _identity
                 with _identity.bound(role):
-                    env = self._call(lambda: s.inst.ask(question), timeout)
+                    _t = timeout
+                    if getattr(s, "extender", None) is not None and \
+                            getattr(self.api, "auto_timeout", None):
+                        _t = max(_t, float(self.api.auto_timeout))
+                    env = self._ask_for_state(s, question, _t)
             except NoResults as exc:
                 env = dict(exc.envelope)
                 env["mode"] = "refused"
@@ -1650,11 +1663,19 @@ def serve_api(instance_dirs, host="127.0.0.1", port=9998, api_keys=None,
               audit=True, plan_ttl=86400, quiet=False, with_model=False,
               strict=False, allow_mesh=False, mesh_transport=None,
               states=None, model_provider=None, plugin_dirs=None, unix_path=None,
-              no_tcp=False):
+              no_tcp=False, auto_extend=False, auto_write=False,
+              auto_model=None, auto_provider=None, auto_timeout=900,
+              auto_max_per_hour=6):
     """Load the instances and serve the API. Blocks."""
     from ._cmd._common import load_instance
 
     names = set()
+    auto_enabled = bool(auto_extend) or os.environ.get(
+        "NEURALOSD_AUTO_EXTEND", "").lower() in ("1", "true", "yes", "on")
+    if read_only and auto_enabled:
+        raise SystemExit(
+            "error: --read-only conflicts with --auto-extend (autonomous "
+            "extension writes probes to the instance)")
     if states is None:
         states = []
         for directory in instance_dirs:
@@ -1670,7 +1691,16 @@ def serve_api(instance_dirs, host="127.0.0.1", port=9998, api_keys=None,
                                  plugin_dirs=plugin_dirs)
             if strict:
                 inst.router.strict_discards = True
-            states.append(ApiState(name, path, inst))
+            ext = None
+            if auto_enabled:
+                from .autopilot import AutoExtendConfig, AutoExtender
+                cfg = AutoExtendConfig(
+                    enabled=True, allow_write=bool(auto_write),
+                    model=auto_model, provider=auto_provider,
+                    timeout=int(auto_timeout or 900),
+                    max_per_hour=int(auto_max_per_hour or 6))
+                ext = AutoExtender(inst, path, cfg)
+            states.append(ApiState(name, path, inst, extender=ext))
     keys = list(api_keys or [])
     explicit_key = bool(keys)
     if api_key_file:
@@ -1698,7 +1728,8 @@ def serve_api(instance_dirs, host="127.0.0.1", port=9998, api_keys=None,
               max_body=max_body, max_output=max_output, audit=audit,
               plan_ttl=plan_ttl, quiet=quiet, host=host, port=port,
               legacy_open=not explicit_key, allow_mesh=allow_mesh,
-              mesh_transport=mesh_transport)
+              mesh_transport=mesh_transport,
+              auto_timeout=auto_timeout if auto_enabled else None)
     context = None
     if tls_cert:
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)

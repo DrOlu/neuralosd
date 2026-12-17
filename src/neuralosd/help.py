@@ -201,11 +201,18 @@ applies the results gate and prints the answer envelope. A refusal is a
 first-class result: inspect `refusal_reason` and `scores` rather than trying
 another phrasing blindly. `--role` applies an ACL role's probe allowlist and
 row filter; `--as-of` answers from a pinned snapshot; `--strict` refuses on
-any discarded filter instead of answering partially.""",
+any discarded filter instead of answering partially. `--auto-extend` makes a
+refusal autonomous: the runtime mines the question into a proposal, builds
+the missing read capability through pi, reloads the menu in place, re-asks
+the original question and returns its answer with an `auto_extend` receipt.
+`--auto-write` permits write-probe builds (still confirmation-gated);
+`--auto-max-per-hour` bounds the build budget.""",
         "neuralosd ask --instance-dir DIR [--role R] [--as-of DATE] "
-        "[--strict] QUESTION",
+        "[--strict] [--auto-extend] QUESTION",
         ["neuralosd ask --instance-dir ./global-sales "
          "'total revenue by region'",
+         "neuralosd ask --instance-dir ./global-sales --auto-extend "
+         "'weather today'",
          "neuralosd ask --instance-dir ./syslog --role oncall --as-of "
          "2026-12-01 'failed logins on ws1'",
          "neuralosd ask --strict --instance-dir ./fin "
@@ -222,11 +229,17 @@ OpenAPI document is generated from the same route table that dispatches, so
 it cannot drift. Auth is Bearer or `X-API-Key`; keys are compared in
 constant time and never logged. Loopback is the default; a wide bind with
 the default lab key is refused. `--read-only` refuses every mutating route;
-`--allow-mesh` enables the three mesh routes.""",
+`--allow-mesh` enables the three mesh routes. `--auto-extend` applies the same
+autonomous ask → build → verify → answer loop to HTTP `/ask`: a refused question
+builds a missing read probe, reloads the served instance, and retries the
+request. Use `--auto-timeout` for the build duration and `--auto-write` only
+when autonomous write-probe builds are intended (the write remains a confirmation).""",
         "neuralosd serve --instance-dir DIR [--instance-dir DIR ...] "
         "--port 9998 --api-key KEY [options]",
         ["neuralosd serve --instance-dir ./global-sales --port 9998 "
          "--api-key \"$KEY\"",
+         "neuralosd serve --instance-dir ./global-sales --auto-extend "
+         "--port 9998 --api-key \"$KEY\"",
          "neuralosd serve --instance-dir ./a --instance-dir ./b --port 9998 "
          "--api-key \"$KEY\" --read-only --tls-cert cert.pem --tls-key key.pem",
          "neuralosd serve --instance-dir ./sales --read-only --allow-mesh"],
@@ -360,6 +373,26 @@ records verified routing receipts (no invented oracle value).""",
         safety="`--apply` mutates triggers/banks; `--build` runs a real pi "
                "turn; write probes need explicit --allow-write.",
         see=["gaps", "synonyms", "build", "golden"], mutates=True),
+
+    "autopilot": _t(
+        "Autonomously turn refused audit questions into probes and answers.",
+        """The autonomous worker behind `ask --auto-extend` and `serve
+--auto-extend`. It scans ask_audit.jsonl for refused questions, builds the
+missing read capability through pi, reloads the instance in place, re-asks the
+original question, and records the answer in autopilot_results.jsonl. State
+is persisted in autopilot_state.json so a watch loop never repeats a question.
+Read capabilities only by default; `--auto-write` allows write probes (which
+still return a confirmation plan). Per-question cooldown, hourly build budget
+and a per-instance lock bound the loop.""",
+        "neuralosd autopilot --instance-dir DIR [--once|--interval N] [options]",
+        ["neuralosd autopilot --instance-dir ./global-sales --once",
+         "neuralosd autopilot --instance-dir ./global-sales --interval 60",
+         "neuralosd autopilot --instance-dir ./global-sales --once "
+         "--auto-max-per-hour 3"],
+        exits="0 pass complete / stopped; 1 invalid instance",
+        safety="Runs a real pi build per unanswered question; read probes "
+               "only unless --auto-write.",
+        see=["ask", "serve", "gaps", "extend"], mutates=True),
 
     "synonyms": _t(
         "Propose (and apply) trigger synonyms from refusal history.",
@@ -1424,8 +1457,8 @@ def render_index(stream=None):
         ("Create & deploy", ["init", "deploy", "door", "backends", "sidecar"]),
         ("Ask & serve", ["ask", "serve", "reason", "browser"]),
         ("Author capabilities", ["build", "pi", "temporal", "gaps", "extend",
-                                 "synonyms", "transfer", "shadow", "feedback",
-                                 "mothball", "drift", "snapshot"]),
+                                 "autopilot", "synonyms", "transfer", "shadow",
+                                 "feedback", "mothball", "drift", "snapshot"]),
         ("Verify & observe", ["golden", "truth", "invariants", "calibrate",
                               "lint", "spec", "openapi", "diff", "slo",
                               "fleet", "badge", "doctor", "audit"]),
