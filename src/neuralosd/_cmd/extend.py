@@ -423,7 +423,8 @@ def run(a):
 
     report, out = mine_to_file(
         instance_dir, audit=getattr(a, "audit", None),
-        since=getattr(a, "since", None), until=getattr(a, "until", None),
+        out=out, since=getattr(a, "since", None),
+        until=getattr(a, "until", None),
         max_rows=getattr(a, "max_rows", None) or 250000,
         threshold=getattr(a, "threshold", None) or 0.5,
         semantic=not bool(getattr(a, "no_semantic", False)),

@@ -359,6 +359,14 @@ def test_extend_cli_mine_path_writes_and_summarises(tmp_path, capsys):
     assert summary["count"] == 1
     assert os.path.isfile(os.path.join(out, "gap_proposals.json"))
 
+    # --out is honored, not silently replaced by the instance default
+    custom = str(tmp_path / "custom-gaps.json")
+    a.out = custom
+    assert extend.run(a) == 0
+    assert os.path.isfile(custom)
+    assert summary["out"] == custom or json.load(
+        open(custom, encoding="utf-8"))["count"] == 1
+
 
 def test_extend_verify_reports_closed_and_open(tmp_path):
     from neuralosd._cmd import extend

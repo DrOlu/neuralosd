@@ -1,5 +1,15 @@
 # Changelog
 
+## 3.11.26 — `extend` honors `--out` (3.11.25 superseded)
+
+- **`neuralosd extend --out FILE` now writes to FILE.** The first gap-loop
+  build wrote the default `<instance>/gap_proposals.json` regardless of the
+  flag, so a scripted path silently went missing. The mined report, the apply
+  file and the verify file are now the same path the caller named. 3.11.25 is
+  superseded; use 3.11.26.
+- Tests: `tests/test_gaps_extend.py` (25 tests) covers the custom `--out` path.
+  Full suite 2075 passed, 3 skipped.
+
 ## 3.11.25 — the gap loop: reason-aware mining and verified extension
 
 3.11.24 was a component-only release cut by auto-update (boxlite); it was
