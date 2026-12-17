@@ -783,64 +783,61 @@ def propose_synonyms(instance_dir, audit_path=None, min_cluster=2):
     """Gap clusters -> PROPOSED triggers for the probe that most plausibly
     owns the pattern. Human-approved by default (approved: False); applying
     is a separate, explicit step. Refusal rate drops WITHOUT loosening the
-    gate — the gate gets better vocabulary instead."""
+    gate — the gate gets better vocabulary instead.
+
+    v3.11.24: this now shares the reason-aware miner with `neuralosd gaps`.
+    The old implementation rebuilt every gap as ``{"question": ...}`` and
+    therefore never used the audit's score vectors, despite saying they were
+    the strongest ownership evidence. Scores are now preserved in both their
+    list (router) and dict (older ledger) shapes.
+    """
     from ._cmd._common import load_instance
+    from .gaps import (KIND_TRIGGER, load_audit, merge_history, mine)
+
     audit_path = audit_path or os.path.join(instance_dir,
                                             "ask_audit.jsonl")
-    gaps = []
     if os.path.isfile(audit_path):
-        with open(audit_path, encoding="utf-8") as fh:
-            for line in fh:
-                try:
-                    r = json.loads(line)
-                except ValueError:
-                    continue
-                if r.get("results") in (None, [], {}):
-                    gaps.append({"question": r.get("question")})
-    clusters = [c for c in cluster_gaps(gaps) if c["size"] >= min_cluster]
+        rows, audit_hash = load_audit(audit_path)
+    else:
+        rows, audit_hash = [], None
     inst = load_instance(instance_dir)
-
-    def _tokens(text):
-        from .router import tokens as _t
-        return _t(text or "")
-
+    report = mine(rows, metas=inst.router.metas, source=audit_path,
+                  audit_sha256=audit_hash,
+                  menu_version=inst.router.menu_version)
     proposals = []
-    for c in clusters:
-        common = [t for t in c.get("common_terms", []) if t]
-        if len(common) < 2:
+    for p in report.get("proposals", []):
+        if p.get("kind") != KIND_TRIGGER:
             continue
-        cs = set(common)
-        # the audit's OWN score vectors are the strongest ownership evidence:
-        # a refusal whose scores nearly crowned a probe names it.
-        votes = {}
-        for g in gaps:
-            if g.get("question") in c.get("questions", []):
-                for probe, _s in (g.get("scores") or {}).items():
-                    votes[probe] = votes.get(probe, 0) + 3
-        best, best_score = None, 0
-        for meta in inst.router.metas:
-            score = votes.get(meta.name, 0)
-            score += 5 * len(cs & set(
-                v for spec in (meta.args or {}).values()
-                for v in spec.get("values") or []))
-            score += 2 * len(cs & _tokens((meta.name or "").replace("_", " ")))
-            score += len(cs & _tokens(meta.description or ""))
-            score += len(cs & _tokens(" ".join(meta.triggers or [])))
-            if score > best_score:
-                best, best_score = meta, score
-        if best is None or best_score <= 0:
-            continue                       # no plausible owner: a capability
-            # gap, not a synonym gap — stays in `gaps`, not here
-        trigger = " ".join(sorted(common)[:2])
-        if trigger in (best.triggers or []):
-            continue                       # already covered — not a gap
-        proposals.append({"probe": best.name, "trigger": trigger,
-                          "cluster_size": c["size"],
-                          "questions": c["questions"][:5],
-                          "approved": False})
-    blob = {"instance": instance_dir, "ts": time.time(),
-            "proposals": proposals}
+        if (p.get("cluster_size") or 0) < min_cluster:
+            continue
+        proposals.append({
+            "id": p.get("id"),
+            "kind": p.get("kind"),
+            "probe": p.get("probe"),
+            "trigger": p.get("trigger"),
+            "alternates": p.get("alternates", []),
+            "cluster_size": p.get("cluster_size"),
+            "weighted_cost": p.get("weighted_cost"),
+            "questions": p.get("questions", [])[:5],
+            "confidence": p.get("confidence"),
+            "owner_votes": p.get("owner_votes", {}),
+            "trend": p.get("trend"),
+            "approved": False,
+            "status": "new",
+        })
     path = os.path.join(instance_dir, "synonym_proposals.json")
+    prior = None
+    if os.path.isfile(path):
+        try:
+            with open(path, encoding="utf-8") as fh:
+                prior = json.load(fh)
+        except ValueError:
+            prior = None
+    proposals = merge_history(proposals, prior)
+    blob = {"instance": instance_dir, "ts": time.time(),
+            "audit_sha256": audit_hash,
+            "menu_version": inst.router.menu_version,
+            "proposals": proposals}
     with open(path, "w", encoding="utf-8") as fh:
         json.dump(blob, fh, indent=2, ensure_ascii=False)
         fh.write("\n")
@@ -862,15 +859,23 @@ def apply_synonyms(instance_dir, proposals_path):
     for p in blob.get("proposals", []):
         if not p.get("approved"):
             continue
+        # A trigger proposal only. `extend` may pass a mixed proposal file;
+        # a read/build proposal has no trigger and must not become a bogus
+        # "add None" suggestion.
+        if p.get("kind") not in (None, "add_trigger") \
+                or not p.get("probe") or not p.get("trigger"):
+            continue
         m = by_name.get(p["probe"])
         if m is not None:
             if p["trigger"] not in (m.triggers or []):
                 m.triggers = list(m.triggers or []) + [p["trigger"]]
                 applied += 1
+            p["status"] = "applied"
         else:
             p["suggestion"] = (
                 f"human action: add {p['trigger']!r} to the triggers of "
                 f"@{p['probe']} in probes.py")
+            p["status"] = "suggested"
             suggested += 1
     save_derived(os.path.join(instance_dir, "derived.json"), metrics)
     blob["applied"] = applied

@@ -1,6 +1,6 @@
 # CLI reference — every subcommand
 
-`neuralosd` ships **44 top-level subcommands**, a `mesh` group with **20 subcommands**, and a `door` group with **3 subcommands**. This page is the complete reference: one entry per command, its key flags, and a runnable example. For guided tutorials see [usage](usage.md); for the Python/HTTP API see [reference](reference.md); for end-to-end recipes see the [cookbook](cookbook.md).
+`neuralosd` ships **57 top-level subcommands**, a `mesh` group with **20 subcommands**, and a `door` group with **3 subcommands**. This page is the complete reference: one entry per command, its key flags, and a runnable example. For guided tutorials see [usage](usage.md); for the Python/HTTP API see [reference](reference.md); for end-to-end recipes see the [cookbook](cookbook.md).
 
 Conventions used everywhere below:
 
@@ -14,7 +14,7 @@ Conventions used everywhere below:
 |---|---|
 | **Create & deploy** | `init` · `deploy` · `door` (`list`/`stop`/`proxy`) · `backends` · `sidecar` |
 | **Ask & serve** | `ask` · `serve` · `reason` · `browser` |
-| **Author capabilities** | `build` · `pi` · `temporal` · `gaps` · `synonyms` · `transfer` · `shadow` · `feedback` · `mothball` · `drift` · `snapshot` |
+| **Author capabilities** | `build` · `pi` · `temporal` · `gaps` · `extend` · `synonyms` · `transfer` · `shadow` · `feedback` · `mothball` · `drift` · `snapshot` |
 | **Verify & observe** | `eval` · `golden` · `truth` · `invariants` · `shapes` · `calibrate` · `lint` · `spec` · `openapi` · `diff` · `slo` · `fleet` · `badge` · `doctor` · `audit` |
 | **Act & watch** | `actuate` · `writes` · `plan` · `confirm` · `watch` · `roles` · `scrub` |
 | **Operate** | `metrics` · `backup` · `restore` · `migrate` · `flow` · `cdc` |
@@ -204,15 +204,27 @@ neuralosd temporal --schedule-create --instance-dir ./global-sales --cron "0 * *
 
 For teams standardised on Temporal: runs the self-test/loop as durable workflow activities with schedules. See also the **Restate** route in [usage §6c](usage.md#6c-web-apis-and-trust-v240) if you prefer single-binary durable execution.
 
-### `gaps` — mine gated/fuzzy questions into proposals
+### `gaps` — mine reason-classified gap clusters
 
 ```sh
 neuralosd gaps ./global-sales/ask_audit.jsonl --menu ./global-sales/needle_menu.json
-neuralosd gaps ./global-sales/ask_audit.jsonl --export-fingerprints ./fps.json
+neuralosd gaps ./global-sales/ask_audit.jsonl --since 7d --redact mask --out gaps.json
+neuralosd gaps ./global-sales/ask_audit.jsonl --export-fingerprints ./fps.json --min-fingerprint-count 3
 neuralosd gaps ./global-sales/ask_audit.jsonl --ingest-fingerprints ./peers.json   # mesh gossip import
 ```
 
-Clusters every refusal and near-miss into **trigger proposals**: missing synonyms (Type A) and genuinely new probes (Type B). `--export-fingerprints`/`--ingest-fingerprints` feed the mesh gossip loop.
+Classifies every gap (missing read probe, write policy, routing, argument grammar, data), clusters paraphrases with the router's trigram signal, ranks by reason × recency, and emits stable proposal IDs with the audit hash and menu version. `--since`/`--until`/`--max-rows` bound the work; `--redact` makes the report shareable. See [Gap loop](gaps.md).
+
+### `extend` — approve, apply and verify menu growth
+
+```sh
+neuralosd extend --instance-dir ./global-sales
+neuralosd extend --instance-dir ./global-sales --apply gap_proposals.json
+neuralosd extend --instance-dir ./global-sales --apply gap_proposals.json --build
+neuralosd extend --instance-dir ./global-sales --verify gap_proposals.json
+```
+
+The review-gated loop: mined proposals are inert until approved. `--apply` extends derived metrics and writes exact edit suggestions for code probes; `--build` asks pi to build approved read capabilities. Write proposals require `--allow-write` and a complete `nsp/1` write declaration. `--verify` replays the original questions (closed/open/manual); `--promote-golden` records routing receipts, and opt-in `--promote-traps` records policy refusals.
 
 ### `synonyms` — propose (and apply) trigger synonyms
 
@@ -221,7 +233,7 @@ neuralosd synonyms --instance-dir ./global-sales               # print proposals
 neuralosd synonyms --instance-dir ./global-sales --apply proposals.json
 ```
 
-The human-gated half of gap mining: reviews the proposed trigger additions, then applies exactly the approved set.
+The human-gated half of gap mining: reviews the proposed trigger additions, then applies exactly the approved set to derived metrics. Code probes receive an exact edit suggestion; probe source is never silently rewritten.
 
 ### `transfer` — propose a schema-sibling's probes for a new source
 

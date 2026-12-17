@@ -318,26 +318,56 @@ activity; `--schedule-create` registers a cron schedule.""",
         see=["doctor", "build"], mutates=True),
 
     "gaps": _t(
-        "Mine gated/fuzzy questions from the ask ledger into proposals.",
-        """Clusters refused and partially answered questions by intent so each
-cluster becomes one authoring task, with the cost framing attached.
-`--export-fingerprints` emits portable gap fingerprints for mesh gossip;
-`--ingest-fingerprints` merges peers' without leaking their questions.""",
-        "neuralosd gaps AUDIT.jsonl [--menu MENU] [options]",
+        "Mine reason-classified gap clusters from the ask ledger.",
+        """Every refusal is classified before it becomes a proposal: missing
+read capability, missing write capability, trigger collision, argument
+grammar, or empty data. Paraphrases cluster with a deterministic character-
+trigram signal; clusters rank by reason severity and recency, and carry stable
+proposal IDs, first/last seen, trend, the audit hash and the menu version.
+`--redact mask|hash` removes questions from shareable output;
+`--export-fingerprints` emits pattern hashes only for mesh gossip;
+`--ingest-fingerprints` merges peers without leaking their questions.""",
+        "neuralosd gaps AUDIT.jsonl [--menu MENU] [--since T] [options]",
         ["neuralosd gaps ./global-sales/ask_audit.jsonl "
          "--menu ./global-sales/needle_menu.json",
+         "neuralosd gaps ./global-sales/ask_audit.jsonl --since 7d --redact mask",
          "neuralosd gaps ./global-sales/ask_audit.jsonl "
-         "--export-fingerprints ./fps.json",
+         "--export-fingerprints ./fps.json --min-fingerprint-count 3",
          "neuralosd gaps ./global-sales/ask_audit.jsonl "
          "--ingest-fingerprints ./peers.json"],
         exits="0 report printed; 1 unreadable ledger",
-        see=["synonyms", "build", "slo"]),
+        see=["extend", "synonyms", "build", "slo"]),
+
+    "extend": _t(
+        "Mine gaps, apply approved proposals, and verify closure.",
+        """The review-gated loop around `gaps`. With no flags it mines into
+`gap_proposals.json`; nothing is changed. `--apply FILE` applies approved
+trigger proposals (derived metrics only; code probes get an edit suggestion)
+and, with `--build`, asks pi to build approved read capabilities. Write
+proposals never build without `--allow-write`, and the built probe must carry
+a complete nsp/1 write declaration. `--verify FILE` replays the original
+questions through the router and reports closed/open/manual; `--promote-golden`
+records verified routing receipts (no invented oracle value).""",
+        "neuralosd extend --instance-dir DIR [--apply FILE] [options]",
+        ["neuralosd extend --instance-dir ./global-sales",
+         "neuralosd extend --instance-dir ./global-sales "
+         "--apply gap_proposals.json",
+         "neuralosd extend --instance-dir ./global-sales "
+         "--apply gap_proposals.json --build --promote-golden",
+         "neuralosd extend --instance-dir ./global-sales "
+         "--verify gap_proposals.json"],
+        exits="0 reports/applied; 1 invalid file or failed apply",
+        safety="`--apply` mutates triggers/banks; `--build` runs a real pi "
+               "turn; write probes need explicit --allow-write.",
+        see=["gaps", "synonyms", "build", "golden"], mutates=True),
 
     "synonyms": _t(
         "Propose (and apply) trigger synonyms from refusal history.",
         """Reads the ask ledger, finds phrasings that were refused although a
-probe could answer them, and proposes trigger additions. Review the
-proposal file; `--apply` updates the menu with a new menu version.""",
+probe could answer them, and proposes trigger additions with the score
+evidence that names the owner. Review the proposal file; `--apply` extends
+derived metrics only — a code probe gets an exact edit suggestion, never a
+silent rewrite.""",
         "neuralosd synonyms --instance-dir DIR [--apply proposals.json]",
         ["neuralosd synonyms --instance-dir ./global-sales",
          "neuralosd synonyms --instance-dir ./global-sales "
@@ -1393,9 +1423,9 @@ def render_index(stream=None):
     groups = [
         ("Create & deploy", ["init", "deploy", "door", "backends", "sidecar"]),
         ("Ask & serve", ["ask", "serve", "reason", "browser"]),
-        ("Author capabilities", ["build", "pi", "temporal", "gaps", "synonyms",
-                                 "transfer", "shadow", "feedback", "mothball",
-                                 "drift", "snapshot"]),
+        ("Author capabilities", ["build", "pi", "temporal", "gaps", "extend",
+                                 "synonyms", "transfer", "shadow", "feedback",
+                                 "mothball", "drift", "snapshot"]),
         ("Verify & observe", ["golden", "truth", "invariants", "calibrate",
                               "lint", "spec", "openapi", "diff", "slo",
                               "fleet", "badge", "doctor", "audit"]),

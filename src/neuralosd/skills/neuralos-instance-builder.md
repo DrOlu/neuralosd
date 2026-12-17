@@ -277,6 +277,17 @@ needle_menu.json/instance.py, then: `lint_triggers.py` (soft/hard collision
 check) → FULL selection suite → verification.txt. A generalization of the
 chinook `auto_extend.py` loop.
 
+The script is now a compatibility wrapper over the single implementation in
+`neuralosd gaps`. Where the runtime is installed, the fuller loop is:
+
+    neuralosd gaps ask_audit.jsonl --menu needle_menu.json --out gaps.json
+    neuralosd extend --instance-dir . --apply gaps.json
+    neuralosd extend --instance-dir . --verify gaps.json
+
+`extend` classifies gaps (read capability vs write policy vs routing vs
+argument grammar vs data), applies only approved triggers, can build approved
+read probes, and replays the original questions to prove closure.
+
 ## Instance tooling
 
 | Script | Purpose |

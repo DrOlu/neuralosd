@@ -1,5 +1,40 @@
 # Changelog
 
+## 3.11.24 — the gap loop: reason-aware mining and verified extension
+
+- **Classification before proposals.** `neuralosd gaps` now separates
+  `add_read_probe`, `add_write_probe`, `add_trigger`, `add_argument`,
+  `fix_routing`, `fix_grammar` and `data_issue`. An `action_intent` cluster is
+  never merged with a read cluster — "delete all emails" is a write-policy
+  decision, not a missing read probe.
+- **Better evidence.** The miner preserves full audit rows: score vectors
+  (router list shape and older dict shape), candidates, discarded terms and
+  reasons. `propose_synonyms` now actually uses the score evidence; the old
+  implementation rebuilt gaps as question-only dicts, so its score-vote branch
+  could never run.
+- **Hybrid clustering.** Deterministic domain-token Jaccard plus a character-
+  trigram cosine links paraphrases that share no exact domain token. `--no-
+  semantic` restores token-only clustering; `--threshold` adjusts the floor.
+- **Ranking by current pain.** Clusters carry `weighted_cost` (reason severity ×
+  14-day half-life recency), `first_seen`, `last_seen` and `trend`, and stable
+  proposal IDs so approvals survive a re-mine.
+- **`neuralosd extend`.** The review-gated loop: mine, approve, apply approved
+  triggers (derived metrics only; code probes get edit suggestions), optionally
+  `--build` a read capability, then `--verify` by replaying the original
+  questions through `dry_run` (closed/open/manual). `--promote-golden` records
+  routing receipts; opt-in `--promote-traps` records policy refusals. Write
+  proposals never build without `--allow-write`, and a built write probe must
+  carry a complete `nsp/1` write declaration.
+- **Privacy, provenance and scale.** `--redact mask|hash`, the audit SHA-256 and
+  menu version in every report, `--since`/`--until`/`--max-rows` (newest rows),
+  and `--min-fingerprint-count` for k-anonymous mesh fingerprints.
+- **Stale-gap detection.** `extend` marks a proposal `already_closed` when the
+  questions answer today, so nobody approves duplicate work.
+- **One miner.** The neuralOS skill's `mine_gaps.py` is a compatibility wrapper
+  over `neuralosd gaps`; the CLI is the single implementation.
+- Tests: `tests/test_gaps_extend.py` (25 tests; also pass under Python 3.10).
+  Full suite 2075 passed, 3 skipped.
+
 ## 3.11.23 — Python 3.10/3.11 syntax fix and stricter nsp/1 validation
 
 - **The 3.11.22 module did not import on Python 3.10 or 3.11.** An f-string

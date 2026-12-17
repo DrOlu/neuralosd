@@ -61,8 +61,8 @@ cold machine); every later run reuses the cache and starts in ~0.25 s. Set a
 custom cache location with `NEURALOSD_CACHE_DIR` if needed.
 
 The binary is self-contained for the **framework** — `init`, `ask`, `serve`,
-`lint`, `openapi`, `golden`, `truth`, `invariants`, `calibrate`, `gaps`, `diff`,
-`docs`, `backends` all work with no Python installed. Sandbox deployment
+`lint`, `openapi`, `golden`, `truth`, `invariants`, `calibrate`, `gaps`,
+`extend`, `diff`, `docs`, `backends` all work with no Python installed. Sandbox deployment
 (`neuralosd deploy`) still needs BoxLite or the `msb` CLI on the host, exactly
 as the pip install does.
 
@@ -1178,15 +1178,33 @@ probes", which sends you looking in the wrong place.
 The loop machinery — gaps, feedback, banks, the reason loop — gained eight
 closing moves:
 
-**Refusal clustering** — `gaps` now clusters refusals into PATTERNS:
+**Reason-aware gap mining** — `gaps` classifies before it proposes, then
+clusters paraphrases and ranks by reason × recency:
 
 ```bash
-neuralosd gaps ask_audit.jsonl --out gaps.json
+neuralosd gaps ask_audit.jsonl --menu needle_menu.json --since 30d --out gaps.json
 ```
 
-Each cluster carries its cost ("this gap cost you 412 refused queries across
-38 phrasings") — you build what users repeatedly want, not what one person
-asked once.
+Missing read capability, missing write capability, trigger collision, argument
+grammar and empty-data gaps are separate proposal kinds. Each cluster carries
+`weighted_cost` (not just a lifetime count), `first_seen`/`last_seen`, `trend`,
+a stable proposal ID, the audit hash and the menu version. `--redact mask|hash`
+makes the report shareable. The full workflow is [Gap loop](gaps.md).
+
+**Review-gated extension** — nothing is applied until a human approves:
+
+```bash
+neuralosd extend --instance-dir .
+neuralosd extend --instance-dir . --apply gap_proposals.json
+neuralosd extend --instance-dir . --verify gap_proposals.json
+```
+
+`--apply` extends derived metrics and writes exact edit suggestions for code
+probes; `--build` asks pi to build approved read capabilities; write proposals
+are blocked without `--allow-write` and a complete `nsp/1` write declaration.
+`--verify` replays the original questions and reports closed/open/manual;
+`--promote-golden` adds routing receipts, and `--promote-traps` (opt-in) records
+policy refusals.
 
 **Federated gap fingerprints** — peers on the mesh share anonymized
 token-pair hashes + counts, never the questions:
@@ -1682,11 +1700,15 @@ than inventing dates for pre-v2.9.6 rows.
 
 ### Gap log
 
-Questions that scored below the confidence gate are logged to
-`menu_gaps.jsonl` — these are candidates for new probes:
+The broad record is `ask_audit.jsonl`: every answer, refusal and partial
+answer, which `neuralosd gaps` mines. `menu_gaps.jsonl` is the narrower log
+written when `neuralosd reason` declines to install a derived metric — an
+honest abstention that becomes a menu candidate:
 
 ```bash
 tail -3 menu_gaps.jsonl
+neuralosd gaps ask_audit.jsonl --menu needle_menu.json --out gaps.json
+neuralosd extend --instance-dir . --apply gap_proposals.json --verify gap_proposals.json
 ```
 
 ### Lint triggers

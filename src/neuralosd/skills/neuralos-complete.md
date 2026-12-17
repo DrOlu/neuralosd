@@ -277,8 +277,11 @@ the gap. Mine the gaps to grow the instance:
 
 ```bash
 # mine gated/fuzzy questions from the audit log
-python3 neuralos/scripts/mine_gaps.py ask_audit.jsonl \
-    --menu my_instance/needle_menu.json
+neuralosd gaps ask_audit.jsonl --menu my_instance/needle_menu.json --out gaps.json
+
+# review, approve, then apply / build / verify closure
+neuralosd extend --instance-dir my_instance --apply gaps.json
+neuralosd extend --instance-dir my_instance --verify gaps.json
 
 # lint triggers for collisions (before AND after menu changes)
 python3 neuralos/scripts/lint_triggers.py my_instance/needle_menu.json
@@ -291,11 +294,16 @@ python3 neuralos/scripts/calibrate.py \
 
 The improvement loop:
 1. **Mine** — collect refused/fuzzy questions from the audit log
-2. **Propose** — mine_gaps suggests new triggers for existing probes or
-   candidates for new probes
-3. **Apply** — add triggers/probes to the menu (human review)
-4. **Lint** — check for trigger collisions
-5. **Re-verify** — full suite (golden + truth + selection)
+2. **Classify** — separate missing read/write capability, routing, argument
+   grammar and data gaps; cluster paraphrases and rank by recency
+3. **Approve** — a human accepts proposals
+4. **Apply** — approved triggers; `--build` for approved read capabilities
+5. **Verify** — replay the original questions (closed/open/manual)
+6. **Promote** — `--promote-golden` records routing receipts
+7. **Lint + re-verify** — full suite (golden + truth + selection)
+
+`scripts/mine_gaps.py` remains as a compatibility wrapper over
+`neuralosd gaps`.
 
 ---
 

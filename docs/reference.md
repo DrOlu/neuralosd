@@ -635,6 +635,33 @@ and is safe to sign or diff. See [Probe format](spec.md).
 
 The format version is `neuralosd.probe_format.PROBE_FORMAT` (`"nsp/1"`).
 
+#### `gaps` — reason-aware gap mining
+
+`neuralosd.gaps` is the single mining engine behind both `neuralosd gaps` and
+`propose_synonyms`:
+
+| Function | Purpose |
+|---|---|
+| `load_audit(path, since, until, max_rows)` | Newest parseable rows + file SHA-256 |
+| `classify(record)` | Map a refusal reason to a proposal kind |
+| `cluster_records(records, threshold, semantic, embed)` | Hybrid token/trigram/embedding clustering |
+| `mine(records, metas, …)` | Classified `gap-report/1` with clusters and proposals |
+| `redact_question(q, mode)` | `none`, `mask` or `hash` |
+| `merge_history(proposals, previous)` | Preserve approvals/status by stable ID |
+
+`KIND_READ`, `KIND_WRITE`, `KIND_TRIGGER`, `KIND_ARGUMENT`, `KIND_ROUTING`,
+`KIND_GRAMMAR` and `KIND_DATA` are the proposal kinds. The report carries
+`audit_sha256`, `menu_version`, `window`, `weighted_cost`, `first_seen`,
+`last_seen` and `trend`; see [Gap loop](gaps.md).
+
+#### `extend` — verified closure
+
+`neuralosd._cmd.extend` exposes `mine_to_file`, `apply_proposals`,
+`verify_proposals`, `promote_golden` and `promote_traps`. `verify_proposals`
+uses `Router.dry_run` on the original questions and reports
+`closed/open/manual`; `apply_proposals` never builds a write proposal without
+`allow_write=True` and a complete `nsp/1` write declaration.
+
 #### `Router.lint(top=8, max_triggers=40) → Dict`
 
 Run the trigger collision linter. Returns `{"hard": [...], "soft": [...], "bloat": [...],

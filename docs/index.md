@@ -1,5 +1,5 @@
 <div class="raft-hero" markdown="0">
-<p class="raft-eyebrow">Verified agent runtime &middot; v3.11.23</p>
+<p class="raft-eyebrow">Verified agent runtime &middot; v3.11.24</p>
 <h1>The model picks.<br>The runtime verifies.<br>The code answers.</h1>
 <p class="raft-lede">neuralOSd is an offline, on-device data-answering runtime that refuses
 what it cannot verify, accounts for what it excludes, and ships with its own tests.
@@ -163,6 +163,23 @@ conversation before every question. Before this, all questions joined one
 thread: on a 24-question check the shipped path picked the right probe 7
 times; with a reset it picked 18. macOS binaries are Arm-only from this
 release.
+
+## What's new in 3.11.24 — the gap loop grows up
+
+`neuralosd gaps` now classifies every refusal before proposing anything:
+missing read capability, write-policy decision, trigger collision, argument
+grammar or empty data. Paraphrases cluster with the router's trigram signal,
+clusters rank by reason × recency, and each proposal carries a stable ID, the
+audit hash, the menu version and `first_seen`/`last_seen`/`trend`. `--redact`
+makes reports shareable; `--since`/`--max-rows` bound the work.
+
+The new **`neuralosd extend`** closes the loop: mine → human approval → apply
+approved triggers (derived metrics only; code probes get edit suggestions) →
+optionally `--build` a read capability → **`--verify` replays the original
+questions** and reports closed/open/manual. Write proposals never build without
+`--allow-write` and a complete `nsp/1` write declaration. `--promote-golden`
+adds routing receipts; opt-in `--promote-traps` records policy refusals. See
+[the gap loop](gaps.md).
 
 ## What's new in 3.11.23 — Python 3.10/3.11 fix and stricter validation
 

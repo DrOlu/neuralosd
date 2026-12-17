@@ -325,10 +325,56 @@ def build_parser():
     p_gaps.add_argument("log", help="ask_audit.jsonl or menu_gaps.jsonl")
     p_gaps.add_argument("--menu", default="needle_menu.json")
     p_gaps.add_argument("--out", default="proposals.json")
+    p_gaps.add_argument("--since", default=None,
+                        help="only rows at/after this time (epoch, ISO or 7d)")
+    p_gaps.add_argument("--until", default=None,
+                        help="only rows at/before this time")
+    p_gaps.add_argument("--max-rows", type=int, default=250000,
+                        help="newest audit rows to consider (default 250000)")
+    p_gaps.add_argument("--threshold", type=float, default=0.5,
+                        help="cluster similarity threshold (0..1)")
+    p_gaps.add_argument("--no-semantic", action="store_true",
+                        help="disable the character-trigram clustering signal")
+    p_gaps.add_argument("--redact", default="none",
+                        choices=["none", "mask", "hash"],
+                        help="redact questions in the proposal file")
     p_gaps.add_argument("--export-fingerprints", default=None,
                         help="export anonymized gap fingerprints for the mesh")
     p_gaps.add_argument("--ingest-fingerprints", default=None,
                         help="merge a peer's fingerprints into the report")
+    p_gaps.add_argument("--min-fingerprint-count", type=int, default=1,
+                        help="k-anonymity floor for exported fingerprints")
+
+    # extend — the review-gated gap-to-capability loop
+    p_ext = sub.add_parser(
+        "extend", help="Mine gaps, apply approved proposals, verify closure")
+    p_ext.add_argument("--instance-dir", required=True)
+    p_ext.add_argument("--audit", default=None,
+                       help="audit ledger (default ask_audit.jsonl)")
+    p_ext.add_argument("--out", default=None,
+                       help="proposal file (default gap_proposals.json)")
+    p_ext.add_argument("--apply", default=None, metavar="FILE",
+                       help="apply approved proposals from FILE")
+    p_ext.add_argument("--verify", default=None, metavar="FILE",
+                       help="replay proposals' questions and report closure")
+    p_ext.add_argument("--build", action="store_true",
+                       help="build approved read capabilities with pi")
+    p_ext.add_argument("--allow-write", action="store_true",
+                       help="permit building approved WRITE proposals")
+    p_ext.add_argument("--promote-golden", action="store_true",
+                       help="after --apply, promote verified questions to golden")
+    p_ext.add_argument("--promote-traps", action="store_true",
+                       help="after --apply, record policy-refused actions as traps")
+    p_ext.add_argument("--since", default=None)
+    p_ext.add_argument("--until", default=None)
+    p_ext.add_argument("--max-rows", type=int, default=250000)
+    p_ext.add_argument("--threshold", type=float, default=0.5)
+    p_ext.add_argument("--no-semantic", action="store_true")
+    p_ext.add_argument("--redact", default="none",
+                       choices=["none", "mask", "hash"])
+    p_ext.add_argument("--model", default=None)
+    p_ext.add_argument("--provider", default=None)
+    p_ext.add_argument("--timeout", type=int, default=900)
 
     # openapi
     p_oa = sub.add_parser("openapi", help="Generate OpenAPI + MCP manifest")
@@ -1203,6 +1249,9 @@ def main():
     elif a.command == "spec":
         from ._cmd import spec
         raise SystemExit(spec.run(a) or 0)
+    elif a.command == "extend":
+        from ._cmd import extend
+        raise SystemExit(extend.run(a) or 0)
     elif a.command == "diff":
         from ._cmd import diff
         diff.run(a)

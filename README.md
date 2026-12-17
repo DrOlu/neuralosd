@@ -241,7 +241,14 @@ The declaration is enforced, not advisory. Since 3.11.0 the runtime:
   (`nsp/1`)** — triggers, argument cages, write governance, digests — and
   exits non-zero for CI; `spec export` emits the canonical JSON with per-probe
   and instance digests; `spec schema` prints the JSON Schema. The normative
-  specification is at <https://drolu.github.io/neuralOS/probe-format/>.
+  specification is at <https://drolu.github.io/neuralOS/probe-format/>;
+- **learns from its own refusals** (3.11.24): `neuralosd gaps` classifies every
+  gap (missing read/write capability, routing, argument grammar, data), clusters
+  paraphrases with the router's trigram signal, ranks by reason × recency and
+  writes stable proposals with the audit hash; `neuralosd extend` applies only
+  approved triggers, builds read capabilities only on request, blocks write
+  builds without `--allow-write`, and `--verify` replays the original questions
+  to prove closure. See [the gap loop](docs/gaps.md).
 
 ## Chains (multi-step answers)
 
