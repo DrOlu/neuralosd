@@ -20,6 +20,13 @@ def _home(tmp_path, monkeypatch):
     return base
 
 
+def _fake_home(tmp_path, monkeypatch):
+    """Set the user home on POSIX (HOME) and Windows (USERPROFILE)."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.delenv("NEURALOSD_INSTANCES_HOME", raising=False)
+
+
 def _minimal_probes(path):
     path.mkdir(parents=True, exist_ok=True)
     (path / "probes.py").write_text(
@@ -41,13 +48,12 @@ def _standard_instance(path, name="demo"):
 
 def test_instances_home_defaults_to_home_neuralos_instances(
         tmp_path, monkeypatch):
-    monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.delenv("NEURALOSD_INSTANCES_HOME", raising=False)
+    _fake_home(tmp_path, monkeypatch)
     assert std.instances_home() == str(tmp_path / "neuralos-instances")
 
 
 def test_instances_home_env_override_expands_tilde(tmp_path, monkeypatch):
-    monkeypatch.setenv("HOME", str(tmp_path))
+    _fake_home(tmp_path, monkeypatch)
     monkeypatch.setenv("NEURALOSD_INSTANCES_HOME", "~/custom-inst")
     assert std.instances_home() == str(tmp_path / "custom-inst")
 
@@ -368,8 +374,7 @@ def test_instances_cli_lists_checks_and_fixes(tmp_path, monkeypatch, capsys):
 
 def test_cli_startup_creates_the_instances_home(tmp_path, monkeypatch):
     from neuralosd import cli
-    monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.delenv("NEURALOSD_INSTANCES_HOME", raising=False)
+    _fake_home(tmp_path, monkeypatch)
     monkeypatch.setattr(sys, "argv", ["neuralosd", "version"])
     cli.main()
     assert (tmp_path / "neuralos-instances").is_dir()

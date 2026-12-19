@@ -255,7 +255,7 @@ The declaration is enforced, not advisory. Since 3.11.0 the runtime:
   the menu in place, re-asks the original question and returns its answer with
   an `auto_extend` receipt — budgeted, cooled down, locked, read-only by
   default. See [autopilot](docs/autopilot.md).
-- **one standard instance home** (3.11.30): every created instance is a
+- **one standard instance home** (3.11.31): every created instance is a
   subfolder of `~/neuralos-instances/` (created at install/first run and by
   the npm installer; override with `$NEURALOSD_INSTANCES_HOME`) and carries
   the standard manifest `instance.json` (`neuralosd.instance/1`),

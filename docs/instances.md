@@ -52,7 +52,7 @@ Every generator (`neuralosd init` for every source kind, plugin sources,
   "generator": "neuralosd init",
   "created_at": "2026-12-19T10:00:00Z",
   "updated_at": "2026-12-19T10:00:00Z",
-  "neuralosd_version": "3.11.30"
+  "neuralosd_version": "3.11.31"
 }
 ```
 

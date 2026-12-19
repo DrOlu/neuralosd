@@ -1,6 +1,10 @@
 # Changelog
 
-## 3.11.30 — one standard instance home (`~/neuralos-instances`) + autopilot polish
+## 3.11.31 — one standard instance home (`~/neuralos-instances`) + autopilot polish
+
+3.11.30 was superseded: its new home tests set only `HOME`, which fails on
+Windows (where Python expands `~` from `USERPROFILE`). 3.11.31 fixes the
+tests — the runtime code was already correct — and ships the same features.
 
 - **Standard instance home.** Every instance neuralosd creates is a subfolder
   of `~/neuralos-instances` (override with `$NEURALOSD_INSTANCES_HOME`).

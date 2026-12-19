@@ -1,5 +1,5 @@
 <div class="raft-hero" markdown="0">
-<p class="raft-eyebrow">Verified agent runtime &middot; v3.11.30</p>
+<p class="raft-eyebrow">Verified agent runtime &middot; v3.11.31</p>
 <h1>The model picks.<br>The runtime verifies.<br>The code answers.</h1>
 <p class="raft-lede">neuralOSd is an offline, on-device data-answering runtime that refuses
 what it cannot verify, accounts for what it excludes, and ships with its own tests.
@@ -164,7 +164,7 @@ thread: on a 24-question check the shipped path picked the right probe 7
 times; with a reset it picked 18. macOS binaries are Arm-only from this
 release.
 
-## What's new in 3.11.30 — one standard instance home
+## What's new in 3.11.31 — one standard instance home
 
 Every instance neuralosd creates now lives under **`~/neuralos-instances/`**:
 the home is created at install/first run (and by the npm installer),
