@@ -19,6 +19,9 @@ const VERSION = JSON.parse(
 const OWNER = "DrOlu";
 const REPO = "neuralosd";
 const INSTALL_DIR = path.join(homedir(), ".neuralosd", "bin");
+// Standard instance home: created at install time (and on every first CLI
+// run by the binary itself). All created instances are subfolders of this.
+const INSTANCES_DIR = path.join(homedir(), "neuralos-instances");
 
 // npm platform key → release asset naming. macOS is arm64-only: no
 // darwin-x64 entry, so Intel Macs take the "Unsupported platform" exit
@@ -41,7 +44,8 @@ Usage:
   neuralosd help                Show this help
 
 Binaries are downloaded from the official GitHub releases (v${VERSION})
-and installed into ${INSTALL_DIR}.`);
+and installed into ${INSTALL_DIR}. The standard instance home
+${INSTANCES_DIR} is created at install time.`);
 }
 
 function resolveTarget() {
@@ -77,6 +81,7 @@ async function install(variant) {
   const suffix = variant === "base" ? "" : `-${variant}`;
   const destPath = path.join(INSTALL_DIR, `neuralosd${suffix}${target.ext}`);
   await mkdir(INSTALL_DIR, { recursive: true });
+  await mkdir(INSTANCES_DIR, { recursive: true });
   process.stdout.write(`Installing neuralOSd ${variant} v${VERSION} (${target.key}) → ${destPath}\n`);
   try {
     await downloadTo(url, destPath);

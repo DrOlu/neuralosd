@@ -1,6 +1,6 @@
 # CLI reference — every subcommand
 
-`neuralosd` ships **58 top-level subcommands**, a `mesh` group with **20 subcommands**, and a `door` group with **3 subcommands**. This page is the complete reference: one entry per command, its key flags, and a runnable example. For guided tutorials see [usage](usage.md); for the Python/HTTP API see [reference](reference.md); for end-to-end recipes see the [cookbook](cookbook.md).
+`neuralosd` ships **59 top-level subcommands**, a `mesh` group with **20 subcommands**, and a `door` group with **3 subcommands**. This page is the complete reference: one entry per command, its key flags, and a runnable example. For guided tutorials see [usage](usage.md); for the Python/HTTP API see [reference](reference.md); for end-to-end recipes see the [cookbook](cookbook.md).
 
 Conventions used everywhere below:
 
@@ -12,7 +12,7 @@ Conventions used everywhere below:
 
 | Lifecycle | Commands |
 |---|---|
-| **Create & deploy** | `init` · `deploy` · `door` (`list`/`stop`/`proxy`) · `backends` · `sidecar` |
+| **Create & deploy** | `init` · `instances` · `deploy` · `door` (`list`/`stop`/`proxy`) · `backends` · `sidecar` |
 | **Ask & serve** | `ask` · `serve` · `reason` · `browser` |
 | **Author capabilities** | `build` · `pi` · `temporal` · `gaps` · `extend` · `autopilot` · `synonyms` · `transfer` · `shadow` · `feedback` · `mothball` · `drift` · `snapshot` |
 | **Verify & observe** | `eval` · `golden` · `truth` · `invariants` · `shapes` · `calibrate` · `lint` · `spec` · `openapi` · `diff` · `slo` · `fleet` · `badge` · `doctor` · `audit` |
@@ -40,7 +40,7 @@ neuralosd init --source plugin:acme:events.csv --plugin-dir ./acme --name acme
 |---|---|
 | `--source` | CSV path, DB DSN, JSON, log path, or API URL (repeatable: multi-source instances) |
 | `--name` | Instance name (used in service mode + mesh) |
-| `--out` | Output directory (default `./<name>`) |
+| `--out` | Output directory (default `~/neuralos-instances/<name>`) |
 | `--extra-source` | Append additional sources after scaffolding |
 | `--header K: V` | Inject a header for API sources |
 | `--secret-ref NAME` | Reference a secret by name instead of embedding it |
@@ -48,7 +48,34 @@ neuralosd init --source plugin:acme:events.csv --plugin-dir ./acme --name acme
 | `--packages` | Extra pip packages the generated probes may import |
 | `--plugin-dir DIR` | Load a source plugin for `--source plugin:NAME:SPEC` |
 
-What lands in the instance dir: a **profile** of the data, **Pydantic models**, a **router**, a starter **probe menu**, and the **banks** directory (golden questions, truth oracles, invariants). See [usage §3](usage.md#3-build-an-instance).
+Without `--out` the instance lands in the standard instance home at
+`~/neuralos-instances/<name>` (override with `$NEURALOSD_INSTANCES_HOME`).
+Every generator — `init`, plugin sources, `plasma init` — writes the same
+standard layout: `instance.json` (`neuralosd.instance/1` manifest),
+`probes.py` (or `needle_menu.json` + `bridge.py`), `golden.json`,
+`traps.json`, `README.md`. See [instances](instances.md) and
+[usage §3](usage.md#3-build-an-instance).
+
+### `instances` — list and check the standard instance home
+
+```sh
+neuralosd instances
+neuralosd instances --check
+neuralosd instances --fix
+neuralosd instances sales --json
+```
+
+| Flag | Purpose |
+|---|---|
+| `NAME ...` | Restrict to named instances (default: every subfolder of the home) |
+| `--home DIR` | Use a different instances home (default `~/neuralos-instances` or `$NEURALOSD_INSTANCES_HOME`) |
+| `--check` | Exit 1 if any instance is missing standard files |
+| `--fix` | Add missing `instance.json`, `golden.json`, `traps.json`, `README.md` without overwriting |
+| `--json` | Machine-readable report |
+
+The instances home is created at install/first run (and by the npm
+installer). `--fix` adopts legacy instances into the standard layout. See
+[instances](instances.md).
 
 ### `deploy` — deploy the instance into a sandbox
 
@@ -466,7 +493,7 @@ Computes the honest refusal-rate SLO over the audit log window; non-zero exit wh
 ### `fleet` — multi-instance health dashboard
 
 ```sh
-neuralosd fleet ~/instances/finance ~/instances/sales ~/instances/syslog --max-refusal-rate 0.2
+neuralosd fleet ~/neuralos-instances/finance ~/neuralos-instances/sales ~/neuralos-instances/syslog --max-refusal-rate 0.2
 ```
 
 One table across many instance dirs: menu/probe counts, refusal SLOs, bank health, last-build age. Non-zero exit if any instance breaches its budget — CI-friendly.
@@ -492,7 +519,7 @@ Checks each integration and says what to install when something is missing: `pi`
 
 ```sh
 neuralosd audit --instance-dir ./global-sales
-neuralosd audit --root ~/instances --json
+neuralosd audit --root ~/neuralos-instances --json
 ```
 
 For every import in every probe: **bundled** (safe), **host-only** (works only where the library exists — sidecar/sandbox), or **missing-everywhere** (will fail at ask time). Run it in CI before shipping an instance.
@@ -627,6 +654,7 @@ and plan-gated commands stay two-step. Full guide: [Plasma EDR](plasma.md).
 
 ```sh
 neuralosd plasma catalog --read-only
+neuralosd plasma init --root .plasma
 neuralosd plasma init --out ./plasma-estate --root .plasma
 neuralosd ask --instance-dir ./plasma-estate "is the estate healthy"
 neuralosd plasma call health

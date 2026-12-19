@@ -674,6 +674,23 @@ receipt. `AutoExtendConfig` carries `enabled`, `allow_write`, `model`,
 `build_fn`. The ledger is `<instance>/auto_extend.jsonl` (question hashes
 only).
 
+#### `instances` — standard instance home and layout
+
+`neuralosd.instances` owns the one home every created instance lives under.
+`instances_home()` returns `~/neuralos-instances` unless
+`$NEURALOSD_INSTANCES_HOME` overrides it; `ensure_instances_home()` creates it
+(called by the CLI/MCP entry points and the npm installer);
+`instance_path(name)` returns the slugged subfolder and rejects names that
+could escape the home (`safe_name`). `write_manifest(instance_dir, name=...,
+generator=..., kind=..., source=...)` and `scaffold_standard(...)` create or
+refresh the `neuralosd.instance/1` manifest (`instance.json`) and ensure
+`golden.json`, `traps.json` and `README.md` exist without overwriting.
+`check_standard(path)` returns `{"ok", "issues", "manifest", ...}`;
+`fix_instance(path)` adopts a legacy instance by adding only missing standard
+files; `survey(home)` / `list_instances(home)` back `neuralosd instances`.
+`touch_manifest(instance_dir, event=...)` records `last_build` after a
+verified pi build.
+
 #### `Router.lint(top=8, max_triggers=40) → Dict`
 
 Run the trigger collision linter. Returns `{"hard": [...], "soft": [...], "bloat": [...],

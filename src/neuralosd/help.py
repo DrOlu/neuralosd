@@ -51,19 +51,23 @@ def _t(summary, description, usage, examples, *, exits=None, safety=None,
 
 TOPICS = {
     "init": _t(
-        "Scaffold a new instance (probe menu) from a data source.",
+        "Scaffold a new standard instance from a data source.",
         """Creates an instance directory from a CSV, JSON, SQLite, XLSX, syslog
-or database URL: it profiles the source, writes a starter `probes.py` and
-`needle_menu.json`, and records the menu version. Run `ask` against the new
-directory immediately — scaffolded probes answer without an edit first.
-Use `--extra-source` to join a second source (the probes get the extra
-connection), and `--packages` when a source needs a host library.
-`--source plugin:NAME:SPEC --plugin-dir DIR` scaffolds an instance whose
-probes come from a source plugin (the plugin must expose profile(spec) and
-probes(spec)). After writing the files it prints a ROUTING build-eval: which
-probes win their own trigger, whether the traps refuse, and any probe whose
-required argument its trigger cannot supply (`--no-eval` skips it). Nothing
-is executed — run `neuralosd eval DIR --execute` for cold-run measurements.""",
+or database URL: it profiles the source, writes a starter `probes.py`,
+`bridge.py`, `golden.json`, `traps.json`, `README.md` and the standard
+manifest `instance.json` (`neuralosd.instance/1`). Without `--out` the
+instance is created in the user's instance home at
+`~/neuralos-instances/<name>` (override the home with
+`$NEURALOSD_INSTANCES_HOME`); `--out` is only for explicit custom paths.
+Run `ask` against the new directory immediately — scaffolded probes answer
+without an edit first. Use `--extra-source` to join a second source, and
+`--packages` when a source needs a host library. `--source
+plugin:NAME:SPEC --plugin-dir DIR` scaffolds an instance whose probes come
+from a source plugin (the plugin must expose profile(spec) and probes(spec)).
+After writing the files it prints a ROUTING build-eval: which probes win
+their own trigger, whether the traps refuse, and any probe whose required
+argument its trigger cannot supply (`--no-eval` skips it). Nothing is
+executed — run `neuralosd eval DIR --execute` for cold-run measurements.""",
         "neuralosd init --source SRC --name NAME [--out DIR] "
         "[--plugin-dir DIR] [options]",
         ["neuralosd init --source ./sales_2024.csv --name global-sales",
@@ -72,9 +76,29 @@ is executed — run `neuralosd eval DIR --execute` for cold-run measurements."""
          "neuralosd init --source postgresql://user:pass@host/analytics "
          "--name fin --packages pandas",
          "neuralosd init --source syslog:/var/log/system.log --name syslog "
-         "--header 'X-Tenant: acme' --secret-ref pg_password"],
+         "--header 'X-Tenant: acme' --secret-ref pg_password",
+         "neuralosd init --source ./sales.csv --name sales --out ./custom"],
         exits="0 created; 1 source could not be read or profiled",
-        see=["eval", "ask", "lint", "golden"], mutates=True),
+        see=["instances", "eval", "ask", "lint", "golden"], mutates=True),
+
+    "instances": _t(
+        "List and check instances in the standard home directory.",
+        """Every neuralosd-created instance is a subfolder of one home:
+`~/neuralos-instances` (or `$NEURALOSD_INSTANCES_HOME`). The home is
+created at install/first run and by the npm installer. This command lists
+those instances and checks the standard layout: `instance.json`
+(`neuralosd.instance/1` manifest), `probes.py` or `needle_menu.json`,
+`golden.json`, `traps.json` and `README.md`. `--check` exits 1 for any
+nonstandard instance; `--fix` adds missing standard files without
+overwriting anything that already exists (legacy instance adoption).
+`--json` prints the full machine-readable report.""",
+        "neuralosd instances [NAME ...] [--home DIR] [--check] [--fix] [--json]",
+        ["neuralosd instances",
+         "neuralosd instances --check",
+         "neuralosd instances --fix",
+         "neuralosd instances --home ./my-instances --json"],
+        exits="0 ok (or listed); 1 --check found a nonstandard instance",
+        see=["init", "doctor", "fleet"], mutates=True),
 
     "deploy": _t(
         "Deploy an instance into a hardware-isolated sandbox.",
@@ -110,6 +134,7 @@ Subcommands: catalog, init, probes, call, plan, apply, pending, health.""",
         "neuralosd plasma {catalog|init|probes|call|plan|apply|pending|health} "
         "[options]",
         ["neuralosd plasma catalog --read-only",
+         "neuralosd plasma init --root .plasma",
          "neuralosd plasma init --out ./plasma-estate --root .plasma",
          "neuralosd plasma call health",
          "neuralosd plasma plan 'enforce run'",
@@ -682,8 +707,9 @@ of pretending the rate is meaningful.""",
 directories and prints one table, failing if any instance is unhealthy.
 Use it as the host-level uptime check.""",
         "neuralosd fleet DIR [DIR ...] [--max-refusal-rate R]",
-        ["neuralosd fleet ~/instances/finance ~/instances/sales "
-         "~/instances/syslog --max-refusal-rate 0.2"],
+        ["neuralosd fleet ~/neuralos-instances/finance "
+         "~/neuralos-instances/sales ~/neuralos-instances/syslog "
+         "--max-refusal-rate 0.2"],
         exits="0 all healthy; 1 any instance unhealthy",
         see=["slo", "doctor"]),
 
@@ -930,8 +956,9 @@ it after a data-export incident, not as routine maintenance.""",
     "docs": _t(
         "Read the bundled documentation (works offline).",
         """Prints one of the shipped long-form documents (usage, architecture,
-cookbook, reference) from inside the install — no internet, no repository,
-which is what an air-gapped operator needs.""",
+cookbook, reference, spec, gaps, autopilot, instances) from inside the
+install — no internet, no repository, which is what an air-gapped operator
+needs.""",
         "neuralosd docs [TOPIC]",
         ["neuralosd docs", "neuralosd docs usage",
          "neuralosd docs architecture"],
@@ -1454,7 +1481,8 @@ def render_index(stream=None):
     print("Use `neuralosd help <command>` or `<command> --help` for details.\n",
           file=stream)
     groups = [
-        ("Create & deploy", ["init", "deploy", "door", "backends", "sidecar"]),
+        ("Create & deploy", ["init", "instances", "deploy", "door",
+                             "backends", "sidecar"]),
         ("Ask & serve", ["ask", "serve", "reason", "browser"]),
         ("Author capabilities", ["build", "pi", "temporal", "gaps", "extend",
                                  "autopilot", "synonyms", "transfer", "shadow",

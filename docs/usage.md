@@ -364,7 +364,12 @@ the models and probes, and verifying the results.
 ### 3.0 `neuralosd init` sources
 
 `neuralosd init --source <file>` profiles the source itself (no separate
-profiler step) and scaffolds a working instance. Supported sources:
+profiler step) and scaffolds a working standard instance. Without `--out`
+the instance is created under the user's instance home at
+`~/neuralos-instances/<name>` (override with `$NEURALOSD_INSTANCES_HOME`);
+every generated instance carries `instance.json` (`neuralosd.instance/1`),
+`golden.json`, `traps.json` and `README.md`. See [instances](instances.md).
+Supported sources:
 
 | Source | Profile |
 |---|---|
@@ -382,8 +387,9 @@ profiler step) and scaffolds a working instance. Supported sources:
 | anything else | a contract template the user fills in |
 
 ```bash
-neuralosd init --source ledger.db --name ledger --out ./ledger-inst
-neuralosd ask --instance-dir ./ledger-inst "how many rows"
+neuralosd init --source ledger.db --name ledger          # ~/neuralos-instances/ledger
+neuralosd ask --instance-dir ~/neuralos-instances/ledger "how many rows"
+neuralosd instances --check
 ```
 
 ### 3.1 Profile your data
@@ -640,7 +646,7 @@ whole directory of instances — each subdirectory of `DIR` is a full instance
 `/{name}/openapi.json`; `GET /instances` lists what is served.
 
 ```bash
-neuralosd serve --instances-dir ~/instances --port 8877
+neuralosd serve --instances-dir ~/neuralos-instances --port 8877
 
 # every instance is a first-class door:
 curl -X POST http://localhost:8877/inv/ask \
@@ -1279,7 +1285,7 @@ neuralosd drift --instance-dir . --source ./new_dump.csv   # exit 1 = re-audit
 **Probe transfer** — a schema sibling inherits proven capabilities:
 
 ```bash
-neuralosd transfer --from ~/instances/finacle_a --to ~/instances/finacle_b
+neuralosd transfer --from ~/neuralos-instances/finacle_a --to ~/neuralos-instances/finacle_b
 ```
 
 Shared probes are reconfirmed with the golden bank translated (re-oracle
@@ -1342,7 +1348,7 @@ neuralosd golden --dir .        # wrong value = FAIL, separately counted
 
 ```bash
 neuralosd slo --instance-dir . --max-refusal-rate 0.4      # exit 1 on breach
-neuralosd fleet ~/instances/*                               # fleet dashboard
+neuralosd fleet ~/neuralos-instances/*                               # fleet dashboard
 neuralosd badge --instance-dir . --out badge.json \
     --actions-out .github/workflows/golden.yml              # README shield
 neuralosd synonyms --instance-dir .                         # trigger proposals

@@ -14,7 +14,18 @@ Supported sources (self-contained, no external scripts):
 """
 import json
 import os
+import re
 import sys
+
+from .. import instances as _std
+
+
+def _redact_source(src):
+    """The manifest keeps a source reference, never a credential."""
+    text = str(src)
+    text = re.sub(r"(://)[^/@\s]+@", r"\1***@", text)
+    text = re.sub(r"([?&][^=&\s]+=)[^&\s]+", r"\1***", text)
+    return text
 
 
 def profile_any(src):
@@ -152,6 +163,10 @@ neuralosd ask --instance-dir . "how many rows"
 neuralosd plugin doctor --instance-dir .
 ```
 """)
+    _std.scaffold_standard(
+        out, name=a.name or name, generator="neuralosd init",
+        kind="plugin", source=f"plugin:{name}",
+        extra={"plugin": name})
     print(f"instance '{a.name or name}' scaffolded at {out}")
     print(f"  plugin source — {name} ({len(probes)} probe(s))")
     print(f"  catalog       — {os.path.join(out, 'source.json')}")
@@ -162,7 +177,13 @@ neuralosd plugin doctor --instance-dir .
 
 def run(a):
     src = a.source
-    out = os.path.abspath(a.out or f"./{a.name}")
+    if getattr(a, "out", None):
+        out = os.path.abspath(a.out)
+    else:
+        try:
+            out = _std.instance_path(a.name)
+        except ValueError as exc:
+            raise SystemExit(f"error: {exc}") from None
     os.makedirs(out, exist_ok=True)
 
     if str(src).startswith("plugin:"):
@@ -210,9 +231,14 @@ def run(a):
     _write_probes(out, a.name, info, extras=extras, join_on=join_on)
     _write_banks(out, info)
     _write_readme(out, a.name, src, info)
+    _std.scaffold_standard(
+        out, name=a.name, generator="neuralosd init",
+        kind=info.get("kind"), source=_redact_source(src),
+        extra={"rows": info.get("rows")})
 
     n = len(info.get("columns", []))
     print(f"instance '{a.name}' scaffolded at {out}")
+    print(f"  instance.json — standard {_std.STANDARD_SCHEMA}")
     print(f"  bridge.py     — pure-python data layer ({info.get('kind')})")
     print(f"  probes.py     — {n} column(s) profiled")
     if info.get("sheets"):
@@ -1835,9 +1861,14 @@ Columns: {', '.join(c['name'] for c in info.get('columns', [])) or '(none detect
 
 | File | Purpose |
 |---|---|
+| `instance.json` | Standard manifest (`neuralosd.instance/1`) |
 | `probes.py` | `@probe` declarations (edit the triggers and add your own) |
 | `bridge.py` | Pure-python data layer the probes call |
+| `golden.json` | Positive question bank |
+| `traps.json` | Refusal question bank |
 | `README.md` | This file |
+
+Instances created without `--out` live under `~/neuralos-instances/`.
 
 ## Use it
 

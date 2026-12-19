@@ -118,6 +118,13 @@ Requirements: `uv` on PATH (or `$NEURALOSD_UV`).
 
 ### What `init` generates
 
+Without `--out`, an instance is created under the user's instance home at
+`~/neuralos-instances/<name>` (override with `$NEURALOSD_INSTANCES_HOME`).
+Every generated instance carries the standard layout: `instance.json`
+(`neuralosd.instance/1`), `probes.py`, `bridge.py`, `golden.json`,
+`traps.json` and `README.md`; `neuralosd instances --check` verifies it and
+`neuralosd instances --fix` adopts legacy instances.
+
 For every data source it produces four kinds of probe:
 
 | Probe | Answers |

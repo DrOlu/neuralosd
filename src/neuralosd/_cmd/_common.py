@@ -248,6 +248,7 @@ def load_instance(instance_dir: str, with_model: bool = False,
             raise SystemExit(
                 f"error: no probes.py or needle_menu.json found in {instance_dir}\n"
                 "hint: create one with `neuralosd init --source <file> --name <n>`"
+                " (it lands in ~/neuralos-instances/<n>)"
                 " or point --instance-dir at an instance directory")
 
     name = os.path.basename(instance_dir.rstrip("/")) or "instance"

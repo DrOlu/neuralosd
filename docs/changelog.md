@@ -1,5 +1,37 @@
 # Changelog
 
+## 3.11.30 — one standard instance home (`~/neuralos-instances`) + autopilot polish
+
+- **Standard instance home.** Every instance neuralosd creates is a subfolder
+  of `~/neuralos-instances` (override with `$NEURALOSD_INSTANCES_HOME`).
+  The home is created at install/first run by the CLI and MCP entry points
+  and explicitly by the npm installer. `neuralosd init` (no `--out`) and
+  `neuralosd plasma init` default to `<home>/<name>`; explicit `--out` still
+  works.
+- **Standard layout.** Every generator (`init` for all sources, plugin
+  sources, `plasma init`) writes the same standard files and manifest
+  `instance.json` (`neuralosd.instance/1`: name, kind, redacted source,
+  generator, timestamps, neuralosd version). Credentials in DSN/URL sources
+  are redacted. Verified pi builds record `last_build` in the manifest and
+  are forbidden from editing `instance.json` or the banks.
+- **New command `neuralosd instances`.** Lists instances under the home,
+  checks the standard (`--check`, exit 1 on nonstandard), and adopts legacy
+  instances (`--fix`) by adding only missing `instance.json`, `golden.json`,
+  `traps.json`, `README.md` — never overwriting existing files. `--json` for
+  machines; `--home` for an alternate root.
+- **Autopilot optimizations.** An unchanged menu skips the duplicate
+  in-flight re-ask (one refusal ask per attempt instead of two); ledger rows
+  are cached by file stat and read once for both cooldown and budget checks.
+- **Help & docs.** New `instances` help topic, updated `init`/`plasma`/
+  `docs`/`fleet` help, new `docs/instances.md` on the site, updated CLI
+  reference (59 top-level commands), usage, architecture and reference.
+- Tests: `tests/test_instances_home.py` (21 tests) covers the home default
+  and env override, path escape rejection, manifest roundtrip/preservation,
+  scaffold non-overwrite, standard check issues, legacy adoption, survey,
+  default-path init, source redaction, plasma generator, pi build manifest
+  contract, CLI list/check/fix, startup home creation and npm installer.
+  Full suite: 2127 passed, 3 skipped.
+
 ## 3.11.27 — autonomous extension (ask → build → reload → answer)
 
 - **`ask --auto-extend`** (and `serve --auto-extend`, multi-instance serve,

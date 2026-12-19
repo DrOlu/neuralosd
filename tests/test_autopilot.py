@@ -361,3 +361,73 @@ def test_serve_api_wires_auto_extend_from_arguments(tmp_path, monkeypatch):
         body = json.loads(resp.read())
     assert body["ok"] is True and body["probe"] == "weather_today"
     assert len(build.calls) == 1
+
+
+# ── optimizations ────────────────────────────────────────────────────────
+
+def test_build_failure_does_not_pay_for_a_second_inflight_ask(tmp_path):
+    """With an unchanged menu the in-flight re-ask is skipped: one refusal
+    ask + the failed build, not two refusal asks."""
+    out = _instance(tmp_path)
+    inst = load_instance(out)
+    calls = []
+    orig = inst.ask
+
+    def counted(question, **kw):
+        calls.append(question)
+        return orig(question, **kw)
+
+    inst.ask = counted
+    build = _fake_build(os.path.join(out, "probes.py"),
+                        result={"ok": False, "error": "nope"})
+    ext = AutoExtender(inst, out, _config(build))
+    env = ext.ask("weather today")
+    assert env["auto_extend"]["status"] == "build_failed"
+    assert calls == ["weather today"]
+    assert len(build.calls) == 1
+
+
+def test_stale_menu_version_triggers_inflight_reask(tmp_path):
+    out = _instance(tmp_path)
+    inst = load_instance(out)
+    build = _fake_build(os.path.join(out, "probes.py"))
+    ext = AutoExtender(inst, out, _config(build))
+    inst.ask = lambda q, **kw: {"probe": "row_count", "results": [{"c": 1}]}
+    env = ext._auto_extend(
+        "weather today",
+        {"results": None, "refusal_reason": "no_probe_matches"},
+        initial_menu_version="stale-version")
+    assert env["auto_extend"]["reason"] == "answered_in_flight"
+    assert env["probe"] == "row_count"
+    assert build.calls == []
+
+
+def test_ledger_cache_sees_new_appends(tmp_path):
+    out = _instance(tmp_path)
+    inst = load_instance(out)
+    ext = AutoExtender(inst, out, _config(lambda *a, **k: {"ok": False}))
+    assert ext._ledger_rows() == []
+    with open(ext.ledger_path, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"question_sha256": "x", "ts": time.time(),
+                             "attempted": True}) + "\n")
+    assert len(ext._ledger_rows()) == 1
+
+
+def test_autopilot_ask_reuses_one_ledger_read_for_cooldown_and_budget(
+        tmp_path, monkeypatch):
+    out = _instance(tmp_path)
+    inst = load_instance(out)
+    build = _fake_build(os.path.join(out, "probes.py"))
+    ext = AutoExtender(inst, out, _config(build))
+    reads = []
+    orig = ext._ledger_rows
+
+    def counted():
+        rows = orig()
+        reads.append(len(rows))
+        return rows
+
+    monkeypatch.setattr(ext, "_ledger_rows", counted)
+    ext.ask("weather today")
+    # first attempt has no ledger yet -> one read for both checks
+    assert reads == [0]

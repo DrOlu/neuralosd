@@ -935,6 +935,11 @@ def handle(request, instance_dir: str):
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
+    try:
+        from .instances import ensure_instances_home
+        ensure_instances_home()
+    except (OSError, ValueError):
+        pass
     # Autonomous extension opt-in flags (the same policy as ask/serve).
     for flag, env_name in (("--auto-extend", "NEURALOSD_AUTO_EXTEND"),
                            ("--auto-write", "NEURALOSD_AUTO_WRITE")):

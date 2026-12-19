@@ -121,7 +121,7 @@ neuralosd drift --instance-dir . --source ./fresh_dump.csv   # exit 1 = re-audit
 When a sibling estate shares the schema shape, transfer what you proved:
 
 ```bash
-neuralosd transfer --from ~/instances/finacle_a --to ~/instances/finacle_b
+neuralosd transfer --from ~/neuralos-instances/finacle_a --to ~/neuralos-instances/finacle_b
 ```
 
 ## Recipe: SQLite database → instance in 60 seconds

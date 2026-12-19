@@ -1,5 +1,5 @@
 <div class="raft-hero" markdown="0">
-<p class="raft-eyebrow">Verified agent runtime &middot; v3.11.27</p>
+<p class="raft-eyebrow">Verified agent runtime &middot; v3.11.30</p>
 <h1>The model picks.<br>The runtime verifies.<br>The code answers.</h1>
 <p class="raft-lede">neuralOSd is an offline, on-device data-answering runtime that refuses
 what it cannot verify, accounts for what it excludes, and ships with its own tests.
@@ -163,6 +163,18 @@ conversation before every question. Before this, all questions joined one
 thread: on a 24-question check the shipped path picked the right probe 7
 times; with a reset it picked 18. macOS binaries are Arm-only from this
 release.
+
+## What's new in 3.11.30 — one standard instance home
+
+Every instance neuralosd creates now lives under **`~/neuralos-instances/`**:
+the home is created at install/first run (and by the npm installer),
+`neuralosd init` and `plasma init` default to a subfolder of it, and every
+generator writes the same standard layout — `instance.json`
+(`neuralosd.instance/1`), `probes.py`, `golden.json`, `traps.json`,
+`README.md`. `neuralosd instances` lists them; `--check` enforces the
+standard and `--fix` adopts legacy instances without overwriting anything.
+Autopilot also skips the duplicate in-flight re-ask when the menu is
+unchanged and caches ledger reads by file stat. See [Instances](instances.md).
 
 ## What's new in 3.11.27 — autonomous extension
 

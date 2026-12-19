@@ -6,7 +6,7 @@ One pip install. Two sandbox backends (BoxLite, Microsandbox). Any data
 source. Offline. On CPU. With verification gates, audit trail, and
 deterministic routing.
 """
-__version__ = "3.11.29"
+__version__ = "3.11.30"
 
 _DOCS = {
     "usage": "neuralOS usage and operations guide",
@@ -16,6 +16,7 @@ _DOCS = {
     "spec": "neuralOS Probe Format (nsp/1) — portable probe declarations",
     "gaps": "gap loop — mine, approve, extend and verify menu growth",
     "autopilot": "autopilot — autonomous ask, build, reload and answer loop",
+    "instances": "instances — home directory and standard instance layout",
 }
 
 
@@ -33,7 +34,8 @@ def skills() -> dict:
 def docs(topic: str = None) -> str:
     """Read bundled neuralOS documentation.
 
-    Topics: usage, architecture, cookbook, reference, spec, gaps, autopilot.
+    Topics: usage, architecture, cookbook, reference, spec, gaps, autopilot,
+    instances.
     """
     docs_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "docs")
     if topic is None:

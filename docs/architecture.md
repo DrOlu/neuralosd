@@ -154,8 +154,13 @@ gates. It is the deployable unit of neuralOS.
 
 ### 4.1 Instance directory layout
 
+Instances created by neuralosd live in one home, `~/neuralos-instances/<name>`
+(created at install/first run; override with `$NEURALOSD_INSTANCES_HOME`), and
+carry the standard manifest `instance.json` (`neuralosd.instance/1`).
+
 ```
-my_instance/
+~/neuralos-instances/my_instance/
+├── instance.json          ← standard manifest (schema, name, kind, generator)
 ├── needle_menu.json       ← the menu: what the model can ask for
 ├── bridge.py              ← data layer: reads source, validates, returns
 ├── models.py              ← strict Pydantic models (from profiling)
@@ -163,6 +168,8 @@ my_instance/
 ├── ask.py                 ← MANDATED entry point (structured retrieval)
 ├── serve.py               ← standard HTTP service
 ├── golden.json            ← golden question bank
+├── traps.json             ← refusal question bank
+├── README.md              ← how to run it
 ├── truth.json             ← SQL cross-checks (database sources)
 ├── invariants.py          ← property checks
 ├── CATALOG.md             ← human "what you can ask"

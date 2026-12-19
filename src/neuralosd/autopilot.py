@@ -41,6 +41,7 @@ DEFAULT_MAX_PER_HOUR = 6
 
 _LOCKS: Dict[str, threading.RLock] = {}
 _LOCKS_GUARD = threading.Lock()
+_LEDGER_CACHE: Dict[str, Any] = {}
 
 
 @contextlib.contextmanager
@@ -165,6 +166,8 @@ class AutoExtender:
         usual. A build that produces a write probe raises ``ConfirmRequired``
         from the retry (the caller still gets the plan/approval gate).
         """
+        before_menu = getattr(getattr(self.instance, "router", None),
+                              "menu_version", None)
         try:
             return self.instance.ask(question, **kwargs)
         except _confirm_required() as exc:
@@ -175,7 +178,8 @@ class AutoExtender:
             return env
         if not self.config.enabled:
             return env
-        return self._auto_extend(question, env, **kwargs)
+        return self._auto_extend(question, env,
+                                 initial_menu_version=before_menu, **kwargs)
 
     def extend_question(self, question: str):
         """Force an extension attempt for one question (used by autopilot).
@@ -203,9 +207,21 @@ class AutoExtender:
         return f"not_eligible:{reason or 'unknown'}"
 
     def _ledger_rows(self) -> List[Dict[str, Any]]:
+        """Ledger rows, cached by file stat so one ask parses it once.
+
+        Any append changes mtime/size (and the cross-process lock orders
+        writers), so the cache can never serve a stale view.
+        """
         rows: List[Dict[str, Any]] = []
-        if not os.path.isfile(self.ledger_path):
+        try:
+            st = os.stat(self.ledger_path)
+        except OSError:
             return rows
+        sig = (st.st_mtime_ns, st.st_size)
+        with _LOCKS_GUARD:
+            cached = _LEDGER_CACHE.get(self.ledger_path)
+        if cached is not None and cached[0] == sig:
+            return cached[1]
         try:
             with open(self.ledger_path, encoding="utf-8") as fh:
                 for line in fh:
@@ -217,10 +233,15 @@ class AutoExtender:
                         rows.append(row)
         except OSError:
             pass
+        with _LOCKS_GUARD:
+            _LEDGER_CACHE[self.ledger_path] = (sig, rows)
         return rows
 
-    def _recent(self, qhash: str, now: float) -> Optional[Dict[str, Any]]:
-        for row in reversed(self._ledger_rows()):
+    def _recent(self, qhash: str, now: float,
+                rows: Optional[List[Dict[str, Any]]] = None
+                ) -> Optional[Dict[str, Any]]:
+        for row in reversed(rows if rows is not None
+                            else self._ledger_rows()):
             if row.get("question_sha256") != qhash:
                 continue
             ts = row.get("ts")
@@ -230,12 +251,13 @@ class AutoExtender:
                 return row
         return None
 
-    def _budget_ok(self, now: float) -> bool:
+    def _budget_ok(self, now: float,
+                   rows: Optional[List[Dict[str, Any]]] = None) -> bool:
         if self.config.max_per_hour <= 0:
             return True
         cutoff = now - 3600
         used = 0
-        for row in self._ledger_rows():
+        for row in (rows if rows is not None else self._ledger_rows()):
             ts = row.get("ts")
             if isinstance(ts, (int, float)) and ts >= cutoff \
                     and row.get("attempted", True):
@@ -376,6 +398,7 @@ class AutoExtender:
         return fn(brief, **kwargs)
 
     def _auto_extend(self, question: str, env: Dict[str, Any],
+                     initial_menu_version: Optional[str] = None,
                      **kwargs) -> Dict[str, Any]:
         from .hitl import ConfirmRequired
         from .router import NoResults
@@ -389,23 +412,31 @@ class AutoExtender:
 
         lock = _lock_for(self.instance_dir)
         with lock, _instance_file_lock(self.instance_dir):
-            # Another thread may have extended while we waited for the lock.
-            try:
-                retry = self.instance.ask(question, use_cache=False)
-                if retry.get("results") not in (None, [], {}):
-                    retry = dict(retry)
-                    retry["auto_extend"] = {
-                        "performed": False, "reason": "answered_in_flight",
-                        "latency_ms": int((time.time() - started) * 1000)}
-                    return retry
-            except ConfirmRequired:
-                raise
-            except NoResults:
-                pass
+            # Another thread/extender may have reloaded the menu while we
+            # waited for the lock. Only pay for a re-ask when the menu
+            # actually changed; an unchanged menu still refuses.
+            current_version = getattr(
+                getattr(self.instance, "router", None), "menu_version", None)
+            if initial_menu_version is None or current_version is None \
+                    or current_version != initial_menu_version:
+                try:
+                    retry = self.instance.ask(question, use_cache=False)
+                    if retry.get("results") not in (None, [], {}):
+                        retry = dict(retry)
+                        retry["auto_extend"] = {
+                            "performed": False,
+                            "reason": "answered_in_flight",
+                            "latency_ms": int((time.time() - started) * 1000)}
+                        return retry
+                except ConfirmRequired:
+                    raise
+                except NoResults:
+                    pass
 
             qhash = _qhash(question)
             now = time.time()
-            prior = self._recent(qhash, now)
+            rows = self._ledger_rows()
+            prior = self._recent(qhash, now, rows)
             if prior is not None:
                 out = dict(env)
                 out["auto_extend"] = {
@@ -414,7 +445,7 @@ class AutoExtender:
                     "previous_probe": prior.get("built_probe"),
                 }
                 return out
-            if not self._budget_ok(now):
+            if not self._budget_ok(now, rows):
                 out = dict(env)
                 out["auto_extend"] = {"performed": False,
                                       "reason": "budget_exhausted",

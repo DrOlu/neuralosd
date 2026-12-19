@@ -133,10 +133,29 @@ def build_parser():
     p_init.add_argument("--plugin-dir", action="append", default=None,
                         help="plugin directory for plugin: sources (repeatable)")
     p_init.add_argument("--name", required=True)
-    p_init.add_argument("--out", help="Output dir (default: ./<name>)")
+    p_init.add_argument("--out", help="Output dir (default: "
+                                      "~/neuralos-instances/<name>)")
     p_init.add_argument("--packages", default="", help="Extra pip packages")
     p_init.add_argument("--no-eval", action="store_true",
                         help="skip the routing build-eval printed after scaffolding")
+
+    # instances (home directory listing + standard check)
+    p_inst = sub.add_parser(
+        "instances",
+        help="List and check instances in ~/neuralos-instances")
+    p_inst.add_argument("names", nargs="*", default=None,
+                        help="instance names to show (default: all)")
+    p_inst.add_argument("--home", default=None,
+                        help="instances home directory (default: "
+                             "~/neuralos-instances or "
+                             "$NEURALOSD_INSTANCES_HOME)")
+    p_inst.add_argument("--check", action="store_true",
+                        help="exit 1 when an instance is not standard")
+    p_inst.add_argument("--fix", action="store_true",
+                        help="add missing standard files (manifest, banks, "
+                             "README) to existing instances")
+    p_inst.add_argument("--json", action="store_true",
+                        help="machine-readable report")
 
     # deploy
     p_deploy = sub.add_parser("deploy", help="Deploy into a sandbox")
@@ -1047,7 +1066,9 @@ def build_parser():
     p_pli = pl_sub.add_parser(
         "init", help="Scaffold a neuralosd instance from the Plasma catalog")
     _pl_common(p_pli)
-    p_pli.add_argument("--out", default="plasma-instance")
+    p_pli.add_argument("--out", default=None,
+                       help="Output dir (default: "
+                            "~/neuralos-instances/plasma-instance)")
     p_pli.add_argument("--group", action="append", default=None)
     p_pli.add_argument("--include", action="append", default=None,
                        help="explicit command path (repeatable), e.g. "
@@ -1150,6 +1171,11 @@ def build_parser():
 
 def main():
     _harden_streams()
+    try:
+        from .instances import ensure_instances_home
+        ensure_instances_home()
+    except (OSError, ValueError):
+        pass
     ap = build_parser()
     a = ap.parse_args()
     if not a.command:
@@ -1159,6 +1185,9 @@ def main():
     if a.command == "init":
         from ._cmd import init
         init.run(a)
+    elif a.command == "instances":
+        from ._cmd import instances as instances_cmd
+        raise SystemExit(instances_cmd.run(a) or 0)
     elif a.command == "deploy":
         from ._cmd import deploy
         deploy.run(a)

@@ -58,7 +58,13 @@ def _run(a):
         catalog = plasma.load_catalog(bin_path, timeout=timeout)
         groups = getattr(a, "group", None) or None
         include = [tuple(x.split()) for x in (getattr(a, "include", None) or [])]
-        out = getattr(a, "out", None) or "plasma-instance"
+        out = getattr(a, "out", None)
+        if not out:
+            from .. import instances as _std
+            try:
+                out = _std.instance_path("plasma-instance")
+            except ValueError as exc:
+                raise SystemExit(f"error: {exc}") from None
         path = plasma.write_probe_module(
             out, catalog,
             root=getattr(a, "root", None) or ".plasma",

@@ -33,7 +33,8 @@ DEFAULT_PROVIDER = os.environ.get("NEURALOSD_PI_PROVIDER", "openrouter")
 
 # files pi must NEVER touch — the banks are the judge, not the builder
 _FORBIDDEN = ("golden.json", "traps.json", "acl.json", "derived.json",
-              "candidates.json", "synonym_proposals.json", "mothballed.json")
+              "candidates.json", "synonym_proposals.json", "mothballed.json",
+              "instance.json")
 
 _BUILDER_CONTRACT = """You are extending a neuralosd instance. neuralosd is a
 verified data-answer runtime: the model NEVER invents answers — questions
@@ -50,9 +51,9 @@ THE CONTRACT for every probe you add to probes.py:
     silently
 
 HARD RULES:
-  - NEVER edit golden.json, traps.json, acl.json, derived.json, or any
-    file other than probes.py and bridge.py. The banks are graded by
-    neuralosd itself, not by you.
+  - NEVER edit golden.json, traps.json, acl.json, derived.json,
+    instance.json, or any file other than probes.py and bridge.py. The
+    banks are graded by neuralosd itself, not by you.
   - do not remove or weaken existing probes
   - do not install anything; do not touch anything outside this directory
 When done, reply with a one-paragraph summary of what you added.
@@ -363,9 +364,19 @@ def build_capability(question, instance_dir, model=DEFAULT_MODEL,
                 "restored": True, "verified": False,
                 "pi_output": (pi_out or "")[-400:]}
 
+    _touch_manifest(instance_dir, "build")
     return {"ok": True, "verified": True, "restored": False,
             "pre_existing": pre_existing,
             "pi_output": (pi_out or "")[-400:]}
+
+
+def _touch_manifest(instance_dir, event):
+    """Refresh instance.json after a verified build; metadata only."""
+    try:
+        from .instances import touch_manifest
+        touch_manifest(instance_dir, event=event, generator="pi")
+    except Exception:                                          # noqa: BLE001
+        pass
 
 
 def _restore(instance_dir, backup):
@@ -580,6 +591,7 @@ def build_durable(question, instance_dir, model=DEFAULT_MODEL,
                 "pre_existing": pre_existing, "restored": True,
                 "verified": False, "storage": storage_path,
                 "pi_output": (pi_out or "")[-400:]}
+    _touch_manifest(instance_dir, "durable_build")
     return {"ok": True, "verified": True, "restored": False,
             "pre_existing": pre_existing, "storage": storage_path,
             "request_id": rid, "pi_output": (pi_out or "")[-400:]}

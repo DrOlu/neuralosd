@@ -25,6 +25,7 @@ theme:
 nav:
   - Home: index.md
   - Quick Start: usage.md
+  - Instances: instances.md
   - CLI Reference: cli.md
   - SDK: sdk.md
   - Embedding: embedding.md

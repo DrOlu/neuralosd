@@ -253,8 +253,8 @@ Codes: `unauthorized`, `forbidden`, `not_found`, `invalid_request`,
 `--instance-dir` is repeatable; the directory basename is the instance name:
 
 ```bash
-neuralosd serve --instance-dir ~/instances/plasma-estate \
-                --instance-dir ~/instances/finance --port 9998
+neuralosd serve --instance-dir ~/neuralos-instances/plasma-estate \
+                --instance-dir ~/neuralos-instances/finance --port 9998
 ```
 
 Each instance has its own menu, plans, audit and model. Unknown instance →
