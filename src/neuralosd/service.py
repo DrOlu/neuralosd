@@ -136,11 +136,15 @@ def resolve_role_instance(role, inst, instance_dir, cache=None):
     if role not in roles:
         return None, "unknown role"
     cache = cache if cache is not None else {}
-    if role not in cache:
-        from ._cmd._common import load_instance
-        cache[role] = load_instance(instance_dir, role=role)
-    return cache[role], None
+    key = (os.path.abspath(instance_dir), role)
+    with _ROLE_CACHE_LOCK:
+        if key not in cache:
+            from ._cmd._common import load_instance
+            cache[key] = load_instance(instance_dir, role=role)
+        return cache[key], None
 
+
+_ROLE_CACHE_LOCK = threading.Lock()
 
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
 

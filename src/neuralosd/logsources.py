@@ -82,11 +82,32 @@ def wevt_level_to_name(level):
 
 # ── syslog (file, stdlib only) ─────────────────────────────────────────────
 
-def parse_syslog_line(line):
+def _rfc3164_iso(mon, day, time_s, now=None):
+    """RFC3164 has no year: resolve it to the most recent occurrence in ISO."""
+    import datetime
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    try:
+        dt = datetime.datetime.strptime(
+            f"{now.year} {mon} {int(day):02d} {time_s}",
+            "%Y %b %d %H:%M:%S").replace(tzinfo=datetime.timezone.utc)
+    except ValueError:
+        return f"{mon} {int(day):2d} {time_s}"
+    if dt > now + datetime.timedelta(days=1):
+        try:
+            dt = dt.replace(year=now.year - 1)
+        except ValueError:
+            pass
+    return dt.isoformat()
+
+
+def parse_syslog_line(line, now=None):
     """One RFC3164 line -> {ts, host, app, message, pid?} | None.
 
     A line that does not parse is NOT an event: the caller counts it as a
-    parse error (a hole), never silently drops it into the rows.
+    parse error (a hole), never silently drops it into the rows. RFC3164
+    timestamps carry no year; `ts` is normalized to ISO-8601 (current year,
+    or previous year when the month/day would otherwise lie in the future)
+    so `within_window` and time-filtered probes work on syslog rows.
     """
     text = line.rstrip("\r\n")
     if not text.strip():
@@ -103,7 +124,7 @@ def parse_syslog_line(line):
     if not m:
         return None
     d = m.groupdict()
-    row = {"ts": f"{d['mon']} {int(d['day']):2d} {d['time']}",
+    row = {"ts": _rfc3164_iso(d["mon"], d["day"], d["time"], now=now),
            "host": d["host"], "app": d["app"],
            "level": "info", "message": d["msg"]}
     if d.get("pid"):
@@ -126,19 +147,26 @@ def parse_syslog_file(path, cap=None):
         {"rows": [...], "parse_errors": n, "truncated": bool}
     """
     cap = cap or log_cap_default()
-    rows, errors, truncated = [], 0, False
+    import collections
+    import datetime
+    now = datetime.datetime.now(datetime.timezone.utc)
+    # syslog files are chronological (oldest first); the contract is
+    # NEWEST-FIRST up to `cap`. Stream the file keeping only the last `cap`
+    # events so a capped read is both the newest slice and bounded in memory.
+    newest = collections.deque(maxlen=max(1, int(cap)))
+    valid = errors = 0
     with open(path, encoding="utf-8", errors="replace") as fh:
         for line in fh:
-            ev = parse_syslog_line(line)
+            ev = parse_syslog_line(line, now=now)
             if ev is None:
                 if line.strip():
                     errors += 1
                 continue
-            if len(rows) >= cap:
-                truncated = True
-                break
-            rows.append(ev)
-    return {"rows": rows, "parse_errors": errors, "truncated": truncated}
+            valid += 1
+            newest.append(ev)
+    rows = list(reversed(newest))
+    return {"rows": rows, "parse_errors": errors,
+            "truncated": valid > cap}
 
 
 # ── journald (journalctl) ──────────────────────────────────────────────────

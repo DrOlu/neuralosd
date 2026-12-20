@@ -51,6 +51,12 @@ ROUTES = [
      "Undo an applied plan"),
     ("GET", "/v1/instances/{instance}/plans/{plan_id}/events", "plans",
      "Plan lifecycle events"),
+    ("GET", "/v1/instances/{instance}/plans/{plan_id}/diff", "plans",
+     "One plan's risk diff and before/after"),
+    ("GET", "/v1/instances/{instance}/exceptions", "plans",
+     "Open write exceptions"),
+    ("POST", "/v1/instances/{instance}/exceptions/{plan_id}/ack", "plans",
+     "Acknowledge one write exception"),
     ("GET", "/v1/instances/{instance}/audit", "audit", "API audit rows"),
     # Static before parameterised: /audit/verify must not match {event_id}.
     ("GET", "/v1/instances/{instance}/audit/verify", "audit",

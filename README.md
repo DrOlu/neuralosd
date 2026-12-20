@@ -270,6 +270,13 @@ The declaration is enforced, not advisory. Since 3.11.0 the runtime:
   failed gate. Validation failure/coverage <95% fails closed;
   `neuralosd eval --check-source` catches source drift; pi builds return a
   verification receipt. See [build evals](docs/evals.md).
+- **full runtime audit** (3.11.33): policy hooks run before every execution
+  path; failed writes and missing change tickets are refused without
+  journaling an apply; signature defaults, strict argument bounds and
+  per-request PII cache isolation fixed; POST desync, plan-scoped
+  idempotency, OpenAPI plan diff/exceptions/ack routes, multi-instance body
+  limits and traversal checks; syslog newest-first ISO tails; sidecar,
+  reload, plugin and autopilot race fixes. See [changelog](docs/changelog.md).
 
 ## Chains (multi-step answers)
 

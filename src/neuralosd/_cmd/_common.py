@@ -87,12 +87,13 @@ def _missing_module_help(missing: str, source: str) -> str:
     return "\n".join(out)
 
 
-def _load_menu_instance(instance_dir: str, with_model: bool = False):
+def _load_menu_instance(instance_dir: str, with_model: bool = False,
+                        role: Optional[str] = None):
     """Load a classic needle-menu instance (menu JSON + callables)."""
     from ..menu_adapter import load_menu_instance
 
     errors: Dict[str, str] = {}
-    inst = load_menu_instance(instance_dir, errors=errors)
+    inst = load_menu_instance(instance_dir, errors=errors, role=role)
     if inst is None:
         msg = (f"error: {instance_dir}/needle_menu.json declares no probe that a "
                f"callable actually backs\n"
@@ -150,7 +151,12 @@ def _cage_rows(p, row_filter):
     def caged(*args, **kwargs):
         res = p(*args, **kwargs)
         return _filter_rows(res, row_filter)
-    caged._probe = getattr(p, "_probe", None)
+    meta = getattr(p, "_probe", None)
+    if meta is not None:
+        import copy
+        meta = copy.copy(meta)
+        meta.function = caged
+    caged._probe = meta
     caged.__name__ = getattr(p, "__name__", "caged")
     return caged
 
@@ -239,11 +245,13 @@ def load_instance(instance_dir: str, with_model: bool = False,
             # instance (the chinook layout), which carries the same declaration
             # in JSON instead of in @probe decorators.
             if os.path.isfile(os.path.join(instance_dir, "needle_menu.json")):
-                inst = _load_menu_instance(instance_dir, with_model)
+                inst = _load_menu_instance(instance_dir, with_model, role=role)
                 from ..plugins.loader import apply_to_instance
                 apply_to_instance(inst, instance_dir,
                                   model_provider=model_provider,
                                   plugin_dirs=plugin_dirs)
+                inst._plugin_dirs = list(plugin_dirs) if plugin_dirs else None
+                inst._model_provider = model_provider
                 return inst
             raise SystemExit(
                 f"error: no probes.py or needle_menu.json found in {instance_dir}\n"
@@ -315,6 +323,8 @@ def load_instance(instance_dir: str, with_model: bool = False,
     from ..plugins.loader import apply_to_instance
     apply_to_instance(inst, instance_dir, model_provider=model_provider,
                       plugin_dirs=plugin_dirs)
+    inst._plugin_dirs = list(plugin_dirs) if plugin_dirs else None
+    inst._model_provider = model_provider
     return inst
 
 

@@ -47,8 +47,10 @@ class MultiInstanceServer:
     """
 
     def __init__(self, instances_dir: str = None,
-                 loader: Callable[[str], Any] = None, auto_config=None):
+                 loader: Callable[[str], Any] = None, auto_config=None,
+                 strict: bool = False):
         self._instances_dir = instances_dir
+        self.strict = bool(strict)
         self._loader = loader
         self._loaded: Dict[str, Any] = {}
         self._errors: Dict[str, str] = {}
@@ -95,6 +97,10 @@ class MultiInstanceServer:
 
     def get(self, name: str) -> Optional[Any]:
         """Lazy-load an instance by name. Returns None if not found."""
+        if not isinstance(name, str) or not name or name in (".", "..") \
+                or "/" in name or "\\" in name \
+                or os.path.basename(name) != name:
+            return None
         with self._lock:
             if name in self._loaded:
                 return self._loaded[name]
@@ -103,6 +109,10 @@ class MultiInstanceServer:
             # try to load
             if self._instances_dir:
                 d = os.path.join(self._instances_dir, name)
+                if os.path.commonpath([os.path.abspath(self._instances_dir),
+                                       os.path.abspath(d)]) != \
+                        os.path.abspath(self._instances_dir):
+                    return None
                 if os.path.isdir(d):
                     try:
                         if self._loader:
@@ -110,6 +120,10 @@ class MultiInstanceServer:
                         else:
                             from ._cmd._common import load_instance
                             inst = load_instance(d)
+                        if self.strict:
+                            router = getattr(inst, "router", None)
+                            if router is not None:
+                                router.strict_discards = True
                         self._loaded[name] = inst
                         return inst
                     except (Exception, SystemExit) as e:  # noqa: BLE001
@@ -235,8 +249,24 @@ def make_handler(server: MultiInstanceServer, auth_token: str = None):
             # "42" and `{"question": ""}` a real ask — malformed input
             # answered as if it were a question, and empty asks inflated the
             # refusal-rate denominator.
+            if self.headers.get("Transfer-Encoding"):
+                self.close_connection = True
+                self._send(411, {"error": "Transfer-Encoding is not "
+                                          "supported; send Content-Length"})
+                return
             try:
-                n = int(self.headers.get("Content-Length") or 0)
+                raw_len = self.headers.get("Content-Length")
+                n = int(raw_len) if raw_len is not None else 0
+            except (ValueError, TypeError):
+                self.close_connection = True
+                self._send(400, {"error": "bad Content-Length"})
+                return
+            if n < 0 or n > 1_048_576:
+                self.close_connection = True
+                self._send(413, {"error": "request body too large "
+                                          "(max 1 MiB)"})
+                return
+            try:
                 payload = json.loads(self.rfile.read(n) or b"{}")
             except (ValueError, TypeError) as exc:
                 self._send(400, {"error": f"bad request: malformed JSON "
@@ -273,6 +303,10 @@ def make_handler(server: MultiInstanceServer, auth_token: str = None):
                 if err:
                     self._send(403, {"error": f"unknown role: {role}"})
                     return
+                if getattr(server, "strict", False) and target is not None:
+                    _r = getattr(target, "router", None)
+                    if _r is not None:
+                        _r.strict_discards = True
 
             if action == "/ask":
                 try:

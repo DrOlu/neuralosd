@@ -351,9 +351,21 @@ class SynapseHTTP:
         if os.path.isfile(path):
             try:
                 with open(path, encoding="utf-8") as fh:
-                    for line in fh:
-                        if "=" in line and "TOKEN" in line.upper():
-                            return line.split("=", 1)[1].strip().strip('"')
+                    for raw in fh:
+                        line = raw.strip()
+                        if not line or line.startswith(("#", ";", "[")):
+                            continue
+                        if line.lower().startswith("export "):
+                            line = line[7:].lstrip()
+                        if "=" not in line:
+                            continue
+                        key, value = line.split("=", 1)
+                        key = key.strip()
+                        if key.upper().endswith("_TOKEN") or \
+                                key.upper() == "TOKEN":
+                            value = value.strip().strip('"').strip("'")
+                            if value:
+                                return value
             except OSError:
                 return None
         return None
@@ -425,12 +437,14 @@ class SynapseHTTP:
 
     def agents(self, capabilities: str = "", availability: str = ""):
         """The peer directory (the phonebook). Filters are subset matches."""
-        q = []
+        from urllib.parse import urlencode
+        params = {}
         if capabilities:
-            q.append(f"capabilities={capabilities}")
+            params["capabilities"] = capabilities
         if availability:
-            q.append(f"availability={availability}")
-        data = self._get("/api/mesh/agents" + ("?" + "&".join(q) if q else ""))
+            params["availability"] = availability
+        data = self._get("/api/mesh/agents" +
+                         ("?" + urlencode(params) if params else ""))
         return data.get("agents", data)
 
     def discover(self, skill: str = "") -> List[Dict[str, Any]]:
@@ -490,7 +504,9 @@ class SynapseHTTP:
         body = dict(registration or {"agent_id": agent_id})
         body["agent_id"] = agent_id
         body["ts"] = time.time()
-        return self._post(f"/api/mesh/agents/{agent_id}/heartbeat", body,
+        from urllib.parse import quote
+        return self._post(
+            f"/api/mesh/agents/{quote(str(agent_id), safe='')}/heartbeat", body,
                           deadline=deadline,
                           idempotency_key=f"hb-{uuid.uuid4().hex[:12]}")
 
@@ -507,14 +523,20 @@ class SynapseHTTP:
         return self._post("/api/mesh/tasks", body)
 
     def get_task(self, task_id: str, refresh: bool = False):
+        from urllib.parse import quote
         suffix = "?refresh=true" if refresh else ""
-        return self._get(f"/api/mesh/tasks/{task_id}{suffix}")
+        return self._get(f"/api/mesh/tasks/{quote(str(task_id), safe='')}"
+                         f"{suffix}")
 
     def cancel_task(self, task_id: str):
-        return self._post(f"/api/mesh/tasks/{task_id}/cancel", {})
+        from urllib.parse import quote
+        return self._post(
+            f"/api/mesh/tasks/{quote(str(task_id), safe='')}/cancel", {})
 
     def retry_task(self, task_id: str):
-        return self._post(f"/api/mesh/tasks/{task_id}/retry", {})
+        from urllib.parse import quote
+        return self._post(
+            f"/api/mesh/tasks/{quote(str(task_id), safe='')}/retry", {})
 
     def mailbox(self, target: str, skill: str = "status",
                 input_data=None, task_id: Optional[str] = None):

@@ -84,7 +84,8 @@ gate (and does not save a baseline); run `neuralosd eval DIR --execute
          "neuralosd init --source syslog:/var/log/system.log --name syslog "
          "--header 'X-Tenant: acme' --secret-ref pg_password",
          "neuralosd init --source ./sales.csv --name sales --out ./custom"],
-        exits="0 created; 1 source could not be read or profiled",
+        exits="0 created; 1 source could not be read/profiled or the "
+              "build eval failed (manifest labelled evals.status=failed)",
         see=["instances", "eval", "ask", "lint", "golden"], mutates=True),
 
     "instances": _t(
@@ -611,8 +612,9 @@ the same winner, which catches a trigger that only works verbatim.
 --save writes build_eval.json; --compare exits 1 when a previously routable
 probe stops routing, an executed probe errors, a result shape drifts, or a
 trap is answered. `--check-source` compares the source digest recorded in
-`instance.json` at build time with the source on disk now and exits 1 when
-it changed (re-run `init` or re-verify after source changes). A probe that
+`instance.json` at build time with the source on disk now (including any
+`extra_sources` digests) and exits 1 when a source changed or is missing
+(re-run `init` or re-verify after source changes). A probe that
 returns all-validation-failed or <95% validation coverage counts as an
 execution error (fail closed). Shape drift is compared in the CLIENT
 envelope that `neuralosd shapes` froze — a dict result is the one-row list
@@ -818,8 +820,12 @@ state (planned, applied, undone); `--show` prints one; `--exceptions` lists
 the refused transitions (freeze, daily cap, policy) that were queued rather
 than retried. `--undo` reverses one APPLIED target through the probe's own
 declared undo. Asking again for an applied plan is refused as a duplicate,
-and a corrupt journal is a named error rather than a traceback. Nothing here
-is a generic write: the probes are the capability.""",
+and a corrupt journal is a named error rather than a traceback. A write
+declaring `require_ticket` needs a ticket/change/incident argument or a
+CHG/INC/REQ/TKT/RITM/PRJ/CR reference in the question
+(`write_ticket_required`); a probe that raises or returns an error is
+journaled as an error transition and refused as `write_failed`, never marked
+applied. Nothing here is a generic write: the probes are the capability.""",
         "neuralosd writes --instance-dir DIR [--list | --show PLAN_ID | "
         "--undo PLAN_ID [--reason R] | --exceptions]",
         ["neuralosd writes --instance-dir ./provisioning --list",

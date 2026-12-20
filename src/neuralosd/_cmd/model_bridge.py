@@ -29,7 +29,7 @@ import os
 import threading
 from typing import Any, Dict, List, Optional
 
-from ..probe import InvalidArgumentsError, validate_args
+from ..probe import InvalidArgumentsError, normalize_args
 
 __all__ = ["model_ask", "clear_cache"]
 
@@ -368,7 +368,7 @@ def _wrap_probe(meta, called: List[str],
     def call(**kwargs):
         order.append(meta.name)
         kwargs = _hybrid_args(meta, kwargs, str(holder.get("question") or ""))
-        errors = validate_args(meta, kwargs, lenient=True)
+        kwargs, errors = normalize_args(meta, kwargs, lenient=True)
         if errors:
             invalid.append({"probe": meta.name,
                             "arguments": kwargs,

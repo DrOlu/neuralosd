@@ -80,10 +80,12 @@ def run_multi(a):
         from ..autopilot import AutoExtendConfig
         auto_cfg = AutoExtendConfig.from_args(a)
         auto_cfg.enabled = True
+    server_kw = {"instances_dir": d}
     if auto_cfg is not None:
-        server = MultiInstanceServer(instances_dir=d, auto_config=auto_cfg)
-    else:
-        server = MultiInstanceServer(instances_dir=d)
+        server_kw["auto_config"] = auto_cfg
+    if getattr(a, "strict", False):
+        server_kw["strict"] = True
+    server = MultiInstanceServer(**server_kw)
     inst_dirs = [x for x in os.listdir(d)
                  if os.path.isdir(os.path.join(d, x))]
     print(f"multi-instance serving from {d}")

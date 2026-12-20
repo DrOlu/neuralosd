@@ -420,6 +420,7 @@ REFUSAL_REASONS = frozenset({
     "write_unplanned", "write_illegal", "write_not_reversible",
     "write_no_target", "write_journal_corrupt", "write_expired",
     "write_amount", "write_rate_limited", "preflight_failed",
+    "write_failed", "write_ticket_required",
 })
 
 # ── audit provenance ──────────────────────────────────────────────────────────
@@ -935,11 +936,40 @@ def _ints_in_question(question):
 
 
 def _int_range(argname, spec, value):
-    lo, hi = spec.get("min", 1), spec.get("max", 100)
+    lo = spec.get("min", spec.get("minimum", 1))
+    hi = spec.get("max", spec.get("maximum", 100))
     if value < lo or value > hi:
         # Never clamp — see ArgOutOfRange.
         raise ArgOutOfRange(argname, value, lo, hi)
     return value
+
+
+def _number_range(argname, spec, value):
+    lo = spec.get("min", spec.get("minimum"))
+    hi = spec.get("max", spec.get("maximum"))
+    if (lo is not None and value < lo) or (hi is not None and value > hi):
+        raise ArgOutOfRange(argname, value,
+                            lo if lo is not None else "-inf",
+                            hi if hi is not None else "inf")
+    return value
+
+
+def _number_from_question(question):
+    m = re.search(r"(?<![\w.])-?\d+(?:\.\d+)?",
+                  _DATE_LIKE.sub(" ", question))
+    if not m:
+        return None
+    try:
+        return float(m.group(0))
+    except ValueError:
+        return None
+
+
+def _bool_from_question(question):
+    m = re.search(r"\b(true|false|yes|no|on|off)\b", question, re.I)
+    if not m:
+        return None
+    return m.group(1).lower() in ("true", "yes", "on")
 
 
 def _int_named_for(argname, question, numbers, used):
@@ -997,8 +1027,11 @@ def _string_from_question(question):
 
 def _extract_one(argname, spec, question):
     t = spec.get("type", "string")
-    if t == "enum":
-        return match_enum_value(spec.get("values") or [], question)
+    values = spec.get("values")
+    if values is None:
+        values = spec.get("enum")
+    if t == "enum" or values is not None:
+        return match_enum_value(values or [], question)
     if t == "pattern":
         m = re.search(spec["pattern"], question)
         if not m:
@@ -1009,6 +1042,16 @@ def _extract_one(argname, spec, question):
         if v is None:
             return spec.get("default")
         return _int_range(argname, spec, v)
+    if t in ("number", "float"):
+        v = _number_from_question(question)
+        if v is None:
+            return spec.get("default")
+        return _number_range(argname, spec, v)
+    if t in ("boolean", "bool"):
+        v = _bool_from_question(question)
+        if v is None:
+            return spec.get("default")
+        return v
     if t == "string" and spec.get("required"):
         return _string_from_question(question)
     return spec.get("default")
@@ -1116,6 +1159,7 @@ class Router:
         self._result_cache_max = _max_result_cache(cfg)
         self._inflight: Dict[str, threading.Event] = {}
         self._inflight_lock = threading.Lock()
+        self._result_cache_lock = threading.Lock()
         # Frozen result-shape fingerprints (shapes.py), when the instance
         # recorded them — consumed by the self-test diff and the OpenAPI
         # `results` schema, never by the routing decision.
@@ -1663,23 +1707,25 @@ class Router:
     def _result_cache_get(self, key):
         if not key or not self._result_cache_max:
             return None
-        entry = self._result_cache.get(key)
-        if entry is None:
-            return None
-        ts, payload, trunc = entry
-        if time.time() - ts >= self.ttl:
-            self._result_cache.pop(key, None)
-            return None
-        self._result_cache.move_to_end(key)
+        with self._result_cache_lock:
+            entry = self._result_cache.get(key)
+            if entry is None:
+                return None
+            ts, payload, trunc = entry
+            if time.time() - ts >= self.ttl:
+                self._result_cache.pop(key, None)
+                return None
+            self._result_cache.move_to_end(key)
         return copy.deepcopy(payload), dict(trunc)
 
     def _result_cache_put(self, key, payload, trunc):
         if not key or not self._result_cache_max:
             return
-        self._result_cache[key] = (time.time(), payload, dict(trunc))
-        self._result_cache.move_to_end(key)
-        while len(self._result_cache) > self._result_cache_max:
-            self._result_cache.popitem(last=False)
+        with self._result_cache_lock:
+            self._result_cache[key] = (time.time(), payload, dict(trunc))
+            self._result_cache.move_to_end(key)
+            while len(self._result_cache) > self._result_cache_max:
+                self._result_cache.popitem(last=False)
 
     def _run_probe_cached(self, key, fn, kwargs):
         """(payload, from_cache, truncations) for one probe execution.
@@ -1878,10 +1924,15 @@ class Router:
                 # list of candidate leaves (no explicit path); the answer
                 # passes when ANY candidate satisfies the typed oracle.
                 actual = extract_answer(results, oracle.get("path"))
-                candidates = (actual if isinstance(actual, list) else [actual])
-                ok = any(check_answer(oracle.get("shape") or "count",
-                                      oracle.get("value"), candidate)
-                         for candidate in candidates)
+                shape = oracle.get("shape") or "count"
+                if shape in ("set", "text_set"):
+                    ok = check_answer(shape, oracle.get("value"), actual)
+                else:
+                    candidates = (actual if isinstance(actual, list)
+                                  else [actual])
+                    ok = any(check_answer(shape, oracle.get("value"),
+                                          candidate)
+                             for candidate in candidates)
                 out["golden"]["oracle"] = "passed" if ok else "failed"
                 if not ok:
                     # The bank expected a different value. Do not label this
@@ -1934,6 +1985,18 @@ class Router:
         except Exception:
             pass
 
+    def policy_verdict(self, question: str, probe_name: str,
+                      args: Dict[str, Any]) -> Optional[str]:
+        """First refusal reason from the registered policy hooks, or None."""
+        for hook in self.policy_hooks:
+            try:
+                verdict = hook(question, probe_name, dict(args))
+            except Exception:
+                continue
+            if verdict:
+                return str(verdict)
+        return None
+
     def _execute_confirmed(self, meta, kwargs, question, normalized, ask_id):
         """Run a probe whose human confirmation just arrived.
 
@@ -1951,6 +2014,16 @@ class Router:
                    "error": (f"probe {meta.name!r} is no longer in the menu; "
                              f"the confirmation cannot be applied"),
                    "results": None, "refusal_reason": "no_probe_matches"}
+            self._audit(env)
+            return env
+        verdict = self.policy_verdict(normalized, meta.name, kwargs)
+        if verdict:
+            env = {"ask_id": ask_id, "ts": time.time(), "question": question,
+                   "normalized": normalized, "probe": meta.name,
+                   "menu_version": self.menu_version, "mode": "refused",
+                   "error": verdict, "results": None,
+                   "refusal_reason": verdict,
+                   "latency_ms": int((time.time() - t0) * 1000)}
             self._audit(env)
             return env
         try:
@@ -2008,6 +2081,20 @@ class Router:
                    "error": str(exc), "results": None,
                    "refusal_reason": exc.reason,
                    "write": {"plan_id": plan_id, "state": "refused"}}
+            self._audit(env)
+            return env
+        if out.get("error") or not out.get("applied"):
+            err = out.get("error") or "the write probe did not report success"
+            env = {"ask_id": ask_id, "ts": time.time(),
+                   "question": question, "normalized": normalized,
+                   "probe": meta.name, "menu_version": self.menu_version,
+                   "mode": "refused", "confidence": None,
+                   "latency_ms": int((time.time() - t0) * 1000),
+                   "error": err, "results": None,
+                   "refusal_reason": "write_failed",
+                   "write": {"plan_id": out.get("plan_id") or plan_id,
+                             "state": out.get("state") or "planned",
+                             "risk_class": getattr(meta, "risk_class", None)}}
             self._audit(env)
             return env
         results = out.get("result")
@@ -2162,7 +2249,7 @@ class Router:
             return _done(gate_reason)
         if chosen is not None:
             return _done(None, chosen[2].name, "answered")
-        if self.model_fallback is not None and retrieved:
+        if self.model_fallback is not None:
             return _done(None, None, "defer_to_model")
         if args_failed:
             return _done("args_not_extractable")
@@ -2192,7 +2279,10 @@ class Router:
             self._refuse(ask_id, time.time(), question, normalized,
                          "action_intent")
 
-        if use_cache:
+        # A per-request PII policy makes the masked payload request-scoped;
+        # never read or write the question cache under one.
+        cache_ok = use_cache and _PII_POLICY.get() is None
+        if cache_ok:
             hit = self._cache_load(key)
             if hit:
                 env = dict(hit["payload"])
@@ -2323,6 +2413,13 @@ class Router:
                 _meta, kwargs = best[2], best[3]
                 exec_kwargs = dict(kwargs)
                 fn = self.by_name[_meta.name]
+                hook_reason = None
+                if not getattr(_meta, "write", False):
+                    hook_reason = self.policy_verdict(
+                        normalized, _meta.name, kwargs)
+                if hook_reason:
+                    self._refuse(ask_id, time.time(), question, normalized,
+                                 hook_reason, retrieved)
                 # WRITE: a probe that declared write=True NEVER executes on
                 # ask. Mint a deterministic plan (masked in the journal) and
                 # return a pending confirmation. Without a confirm store the
@@ -2380,23 +2477,12 @@ class Router:
                         {}, exc.reason, token=exc.token,
                         probe_name=_meta.name)
                     raise exc
-                hook_reason = None
-                for hook in self.policy_hooks:
-                    try:
-                        verdict = hook(normalized, _meta.name, dict(kwargs))
-                    except Exception:
-                        continue
-                    if verdict:
-                        hook_reason = str(verdict)
-                        break
-                if hook_reason:
-                    self._refuse(ask_id, time.time(), question, normalized,
-                                 hook_reason, retrieved)
                 mode = "deterministic"
                 used_probe = _meta.name
                 try:
                     r, probe_cached, result_trunc = self._run_probe_cached(
-                        self._result_key(_meta, kwargs), fn, kwargs)
+                        self._result_key(_meta, kwargs) if use_cache else None,
+                        fn, kwargs)
                     if isinstance(r, dict):
                         r = {**r, "_tool": _meta.name}
                         results = [r]
@@ -2541,7 +2627,12 @@ class Router:
         #
         # Nor cache a PARTIAL answer: memoizing it as though it were complete
         # is how a dropped filter becomes permanent for the whole TTL.
-        if not _is_error_envelope(env) and not discarded:
+        # `use_cache=False` bypasses READS (question + probe result cache) so
+        # a caller can force a fresh execution; a clean answer is still
+        # written so the cache warms for later callers. A request-scoped PII
+        # policy never reads OR writes the shared cache.
+        if _PII_POLICY.get() is None and not _is_error_envelope(env) \
+                and not discarded:
             self._cache_store(key, env)
         return env
 
@@ -2671,9 +2762,12 @@ def extract_args(meta: ProbeMeta, question: str) -> Optional[Dict[str, Any]]:
     for argname, spec in meta.args.items():
         required = spec.get("required", True)
         t = spec.get("type", "string")
+        values = spec.get("values")
+        if values is None:
+            values = spec.get("enum")
         val = None
-        if "values" in spec or t == "enum":
-            vals = spec.get("values") or []
+        if values is not None or t == "enum":
+            vals = values or []
             val = match_enum_value(vals, question)
             if val is None:
                 if required:
@@ -2720,6 +2814,26 @@ def extract_args(meta: ProbeMeta, question: str) -> Optional[Dict[str, Any]]:
                 if required:
                     return None
                 continue
+            kwargs[argname] = v
+        elif t in ("number", "float"):
+            v = _number_from_question(question)
+            if v is None:
+                default = spec.get("default")
+                if required and default is None:
+                    return None
+                if default is None:
+                    continue
+                v = default
+            kwargs[argname] = _number_range(argname, spec, v)
+        elif t in ("boolean", "bool"):
+            v = _bool_from_question(question)
+            if v is None:
+                default = spec.get("default")
+                if required and default is None:
+                    return None
+                if default is None:
+                    continue
+                v = default
             kwargs[argname] = v
         else:
             val = _string_from_question(question)

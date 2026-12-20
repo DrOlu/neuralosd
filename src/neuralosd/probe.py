@@ -256,6 +256,19 @@ def validate_args(meta, args, lenient: bool = False) -> List[str]:
             if isinstance(value, bool) or not isinstance(value, (int, float)):
                 errors.append(f"{name!r} must be a number")
                 continue
+            lo = spec.get("min", spec.get("minimum"))
+            hi = spec.get("max", spec.get("maximum"))
+            if lo is not None and value < lo:
+                errors.append(f"{name!r} below minimum {lo}")
+            elif hi is not None and value > hi:
+                errors.append(f"{name!r} above maximum {hi}")
+        elif kind in ("boolean", "bool"):
+            if lenient and isinstance(value, str) and \
+                    value.lower() in ("true", "false", "yes", "no", "on", "off"):
+                value = value.lower() in ("true", "yes", "on")
+            if not isinstance(value, bool):
+                errors.append(f"{name!r} must be a boolean")
+                continue
         elif values is not None:
             hit = value in values
             if not hit and lenient:
@@ -279,4 +292,46 @@ def validate_args(meta, args, lenient: bool = False) -> List[str]:
         if pattern and isinstance(value, str) and values is None \
                 and not _pattern_ok(pattern, value):
             errors.append(f"{name!r} does not match the pattern")
+        if isinstance(value, str):
+            min_len = spec.get("minLength")
+            max_len = spec.get("maxLength")
+            if min_len is not None and len(value) < min_len:
+                errors.append(f"{name!r} is shorter than {min_len}")
+            if max_len is not None and len(value) > max_len:
+                errors.append(f"{name!r} is longer than {max_len}")
     return errors
+
+
+def normalize_args(meta, args, lenient: bool = False):
+    """Return ``(normalized_args, errors)`` after validation.
+
+    ``validate_args`` accepts lenient coercions (a JSON ``"5"`` for an integer
+    argument, surrounding whitespace on strings) but historically returned
+    only errors, so callers still passed the original uncoerced value to the
+    probe. This returns the values validation actually proved safe.
+    """
+    errors = validate_args(meta, args, lenient=lenient)
+    if errors or not isinstance(args, dict):
+        return dict(args) if isinstance(args, dict) else args, errors
+    declared = getattr(meta, "args", None) or {}
+    out = dict(args)
+    for name, spec in declared.items():
+        if name not in out or not isinstance(spec, dict):
+            continue
+        value = out[name]
+        if isinstance(value, str):
+            value = value.strip()
+            kind = spec.get("type")
+            if lenient and kind in ("integer", "int") and \
+                    re.fullmatch(r"[+-]?\d+", value):
+                value = int(value)
+            elif lenient and kind in ("number", "float"):
+                try:
+                    value = float(value)
+                except ValueError:
+                    pass
+            elif lenient and kind in ("boolean", "bool") and \
+                    value.lower() in ("true", "false", "yes", "no", "on", "off"):
+                value = value.lower() in ("true", "yes", "on")
+        out[name] = value
+    return out, []

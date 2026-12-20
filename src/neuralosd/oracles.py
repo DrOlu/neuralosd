@@ -175,47 +175,45 @@ def extract_answer(results, path=None):
 def result_health(results):
     """Data-quality issues visible in a probe result envelope.
 
-    A bridge that reports its validation counts (the documented envelope
-    `{"validation": {"parsed": N, "failed": M}}`) must never look healthy
-    when every record failed validation or coverage fell below 95%. Such a
-    result is a data error, not a zero/empty answer. Returns a list of human
-    issue strings; empty means no validation metadata problem was found.
+    The documented bridge envelope puts `validation: {parsed, failed}` at the
+    top of the probe result (or inside the one-row client wrapper list). A
+    bridge that reports validation counts must never look healthy when every
+    record failed validation or coverage fell below 95%: that is a data
+    error, not a legitimate zero/empty answer. We deliberately do NOT scan
+    arbitrary row payloads for a key named "validation": a data column with
+    that name and a dict value is data, not an envelope health claim.
     """
     issues = []
     seen = set()
 
-    def walk(node, path=""):
-        if len(seen) > 200:
+    def check(node, path=""):
+        if not isinstance(node, dict):
             return
-        if isinstance(node, dict):
-            val = node.get("validation")
-            if isinstance(val, dict):
-                parsed, failed = val.get("parsed"), val.get("failed")
-                if isinstance(parsed, (int, float)) and \
-                        isinstance(failed, (int, float)) and \
-                        not isinstance(parsed, bool) and \
-                        not isinstance(failed, bool):
-                    total = parsed + failed
-                    if total > 0:
-                        cov = float(parsed) / total
-                        key = (path, parsed, failed)
-                        if key not in seen:
-                            seen.add(key)
-                            if parsed == 0 and failed > 0:
-                                issues.append(
-                                    f"{path or 'result'}: all {int(failed)} "
-                                    "record(s) failed validation")
-                            elif cov < 0.95:
-                                issues.append(
-                                    f"{path or 'result'}: validation coverage "
-                                    f"{int(parsed)}/{int(total)} is below 95%")
-            for k, v in node.items():
-                if isinstance(v, (dict, list)):
-                    walk(v, f"{path}{k}.")
-        elif isinstance(node, list):
-            for i, v in enumerate(node[:50]):
-                if isinstance(v, (dict, list)):
-                    walk(v, f"{path}[{i}].")
+        val = node.get("validation")
+        if isinstance(val, dict):
+            parsed, failed = val.get("parsed"), val.get("failed")
+            if isinstance(parsed, (int, float)) and \
+                    isinstance(failed, (int, float)) and \
+                    not isinstance(parsed, bool) and \
+                    not isinstance(failed, bool):
+                total = parsed + failed
+                if total > 0:
+                    cov = float(parsed) / total
+                    key = (path, parsed, failed)
+                    if key not in seen:
+                        seen.add(key)
+                        if parsed == 0 and failed > 0:
+                            issues.append(
+                                f"{path or 'result'}: all {int(failed)} "
+                                "record(s) failed validation")
+                        elif cov < 0.95:
+                            issues.append(
+                                f"{path or 'result'}: validation coverage "
+                                f"{int(parsed)}/{int(total)} is below 95%")
 
-    walk(results)
+    if isinstance(results, list):
+        for i, item in enumerate(results[:50]):
+            check(item, f"[{i}]")
+    else:
+        check(results)
     return issues

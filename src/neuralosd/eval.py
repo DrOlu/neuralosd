@@ -119,7 +119,7 @@ def _bytes(value) -> int:
         return 0
 
 
-def _execute(meta, kwargs, shapes_map, budget_left):
+def _execute(meta, kwargs, shapes_map, budget_left, pii_mask=True):
     """Run one probe once and measure it. Never through the router: a build
     eval must not populate the ask cache or the audit ledger."""
     if getattr(meta, "confirm", False) or getattr(meta, "write", False):
@@ -152,8 +152,10 @@ def _execute(meta, kwargs, shapes_map, budget_left):
         # The freeze is what a CLIENT sees; compare like with like. `_rows`/
         # `_bytes` deliberately keep measuring the raw return value (answer-cap
         # compliance), which is a different question.
-        drift, notes = diff_shapes(expected,
-                                   fingerprint(client_view(meta.name, out)))
+        from .shapes import normalize_result
+        drift, notes = diff_shapes(
+            expected,
+            fingerprint(normalize_result(meta.name, out, pii_mask=pii_mask)))
         row["shape"] = "drift" if drift else "ok"
         if drift:
             row["shape_drift"] = drift
@@ -279,7 +281,8 @@ def evaluate(inst, instance_dir: str, execute: bool = False,
              budget: float = 60.0, overrides: Optional[Dict[str, str]] = None,
              seed_golden: bool = False,
              check_questions: Optional[List[Dict[str, str]]] = None,
-             paraphrase: bool = False
+             paraphrase: bool = False,
+             execute_skip: Optional[set] = None
              ) -> Dict[str, Any]:
     """Run the build evaluation and return its report (see module docstring).
 
@@ -307,15 +310,19 @@ def evaluate(inst, instance_dir: str, execute: bool = False,
                     "shape": None})
         if execute and row["route"] == "ok":
             elapsed = time.time() - started
-            if budget and elapsed >= budget:
+            if execute_skip and meta.name in execute_skip:
+                row.update({"execute": "skipped",
+                            "reason": "probe reads an unverified source"})
+            elif budget and elapsed >= budget:
                 row.update({"execute": "budget",
                             "reason": f"budget {budget:g}s exhausted"})
             elif kwargs is None:
                 row.update({"execute": "skipped",
                             "reason": args_error or "no arguments"})
             else:
-                row.update(_execute(meta, kwargs, shapes_map,
-                                    budget - elapsed))
+                row.update(_execute(
+                    meta, kwargs, shapes_map, budget - elapsed,
+                    pii_mask=getattr(router, "pii_mask", True)))
         probes.append(row)
 
     # Bank routings are claims of their own; grade them without executing.

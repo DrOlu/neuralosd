@@ -386,7 +386,8 @@ skipped and `--budget` (seconds, default 60) bounds the battery.
   CLIENT envelope `neuralosd shapes` froze — a dict result is the one-row
   list the router returns — so `eval` and `shapes` cannot disagree.
 - `--check-source` compares the `dataset_sha256` recorded in `instance.json`
-  at build time with the source on disk now; exit 1 when it changed.
+  at build time with the source on disk now (and any `extra_sources` digests);
+  exit 1 when a source changed or is missing.
 - A probe result reporting `validation.parsed == 0` with failures, or
   validation coverage below 95%, is treated as an execution error (fail
   closed).

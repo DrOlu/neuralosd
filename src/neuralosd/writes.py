@@ -35,6 +35,7 @@ rather than deriving state from a partial history.
 import hashlib
 import json
 import os
+import re
 import threading
 import time
 from datetime import date
@@ -82,7 +83,7 @@ class WriteRefused(Exception):
 
 
 def _lock_for(instance_dir: str) -> threading.Lock:
-    key = os.path.abspath(instance_dir)
+    key = os.path.normcase(os.path.realpath(os.path.abspath(instance_dir)))
     with _LOCKS_GUARD:
         lock = _LOCKS.get(key)
         if lock is None:
@@ -249,6 +250,23 @@ def _policy(question: str, probe_name: str, args: Dict[str, Any],
     return None
 
 
+def _ticket_reference(args: Dict[str, Any], question: str) -> Optional[str]:
+    """The change/incident reference for a require_ticket write.
+
+    Accepted from an argument whose name names a ticket/change/incident
+    (ticket, ticket_id, change_id, incident, ...) or from the question text
+    (CHG-1234, INC0123456, REQ-..., TKT-..., RITM...).
+    """
+    for key, value in (args or {}).items():
+        low = str(key).lower()
+        if any(w in low for w in ("ticket", "change", "incident")) and \
+                value not in (None, ""):
+            return str(value)
+    m = re.search(r"\b(?:CHG|INC|REQ|TKT|RITM|PRJ|CR)[- ]?\d+\b",
+                  str(question or ""), re.I)
+    return m.group(0) if m else None
+
+
 def record_exception(instance_dir: str, plan_id: str, probe_name: str,
                      reason: str, **extra: Any) -> Dict[str, Any]:
     """A refused transition is QUEUED, never retried.
@@ -295,15 +313,25 @@ def gc_plans(instance_dir: str, now: Optional[float] = None) -> int:
         rows = read_journal(instance_dir)
         expired = 0
         for plan_id in {r.get("plan_id") for r in rows if r.get("plan_id")}:
-            if state_of(rows, plan_id, now=now, ttl=ttl) == "expired":
-                plan = next(r for r in rows
-                            if r.get("plan_id") == plan_id
-                            and r.get("op") == "plan")
-                if float(plan.get("ts") or 0) + ttl <= now:
-                    _append(journal_path(instance_dir),
-                            {"op": "expire", "plan_id": plan_id,
-                             "probe": plan.get("probe"), "ts": now})
-                    expired += 1
+            if state_of(rows, plan_id, now=now, ttl=ttl) != "expired":
+                continue
+            last_op = None
+            plan = None
+            for r in rows:
+                if r.get("plan_id") != plan_id:
+                    continue
+                last_op = r.get("op")
+                if r.get("op") == "plan" and plan is None:
+                    plan = r
+            # Already journalled as expired: emitting another expire row on
+            # every gc call duplicated the transition forever.
+            if last_op == "expire" or plan is None:
+                continue
+            if float(plan.get("ts") or 0) + ttl <= now:
+                _append(journal_path(instance_dir),
+                        {"op": "expire", "plan_id": plan_id,
+                         "probe": plan.get("probe"), "ts": now})
+                expired += 1
         return expired
 
 
@@ -331,14 +359,23 @@ def plan(meta, args: Dict[str, Any], instance_dir: str, question: str = "",
     two threads planning the same request used to both read "no plan" and append
     two plan rows.
     """
-    from .probe import validate_args
+    from .probe import normalize_args
 
     if not getattr(meta, "write", False):
         raise WriteRefused(f"probe {meta.name!r} is not a write probe",
                            "write_illegal")
-    errors = validate_args(meta, args)
+    args, errors = normalize_args(meta, args)
     if errors:
         raise WriteRefused("; ".join(errors), "invalid_arguments")
+    masked_args = _mask(dict(args))
+    if _risk.requires_ticket(meta) and not _ticket_reference(args, question):
+        record_exception(instance_dir, plan_id_for(meta.name, args),
+                         meta.name, "ticket reference required",
+                         args=masked_args)
+        raise WriteRefused(
+            "this write requires a change/incident ticket reference — pass "
+            "a ticket argument or name a CHG/INC/REQ/TKT id in the question",
+            "write_ticket_required")
 
     with _lock_for(instance_dir):
         plan_id = plan_id_for(meta.name, args)
@@ -410,6 +447,10 @@ def apply(meta, args: Dict[str, Any], instance_dir: str,
     if not getattr(meta, "write", False):
         raise WriteRefused(f"probe {meta.name!r} is not a write probe",
                            "write_illegal")
+    from .probe import normalize_args
+    args, errors = normalize_args(meta, args)
+    if errors:
+        raise WriteRefused("; ".join(errors), "invalid_arguments")
     with _lock_for(instance_dir):
         computed = plan_id_for(meta.name, args)
         if plan_id and plan_id != computed:
@@ -438,6 +479,14 @@ def apply(meta, args: Dict[str, Any], instance_dir: str,
             raise WriteRefused(
                 f"plan {plan_id!r} is {state.upper()} — apply refused",
                 "write_illegal")
+        if _risk.requires_ticket(meta) and not _ticket_reference(
+                args, question):
+            record_exception(instance_dir, plan_id, meta.name,
+                             "ticket reference required",
+                             args=_mask(dict(args)))
+            raise WriteRefused(
+                "this write requires a change/incident ticket reference",
+                "write_ticket_required")
         if is_frozen(instance_dir):
             record_exception(instance_dir, plan_id, meta.name, "change freeze",
                              args=_mask(dict(args)))
@@ -487,6 +536,13 @@ def apply(meta, args: Dict[str, Any], instance_dir: str,
             return {"error": f"{type(exc).__name__}: {str(exc)[:200]}",
                     "plan_id": plan_id, "state": state, "probe": meta.name}
 
+        if isinstance(result, dict) and result.get("error"):
+            err = str(result.get("error"))[:300]
+            _append(journal_path(instance_dir),
+                    {"op": "error", "plan_id": plan_id, "probe": meta.name,
+                     "error": err, "ts": time.time()})
+            return {"error": err, "plan_id": plan_id, "state": state,
+                    "probe": meta.name}
         target = result.get("_target") if isinstance(result, dict) else None
         _append(journal_path(instance_dir),
                 {"op": "apply", "plan_id": plan_id, "probe": meta.name,

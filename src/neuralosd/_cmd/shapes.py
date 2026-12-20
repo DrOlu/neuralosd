@@ -14,7 +14,7 @@ added is a note.
 import json
 
 from ..shapes import (client_view, diff_shapes, fingerprint, load_shapes,
-                      save_shapes)
+                      normalize_result, save_shapes)
 
 
 def _samples(inst, overrides):
@@ -43,9 +43,11 @@ def _samples(inst, overrides):
         yield meta, kwargs, None
 
 
-def _observe(meta, kwargs):
+def _observe(meta, kwargs, router=None):
     """Run one probe and return the fingerprint of what a client would see."""
-    return fingerprint(client_view(meta.name, meta.function(**kwargs)))
+    pii_mask = getattr(router, "pii_mask", True) if router is not None else True
+    return fingerprint(normalize_result(meta.name, meta.function(**kwargs),
+                                        pii_mask=pii_mask))
 
 
 def run(a):
@@ -79,7 +81,7 @@ def run(a):
                            "detail": problem})
             continue
         try:
-            fp = _observe(meta, kwargs)
+            fp = _observe(meta, kwargs, inst.router)
         except Exception as e:  # noqa: BLE001 — a broken probe is reported
             skipped += 1
             report.append({"probe": meta.name, "status": "error",

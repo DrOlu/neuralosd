@@ -291,10 +291,14 @@ def test_result_health_flags_all_failed_validation_and_low_coverage():
     assert low and "below 95%" in low[0]
     assert result_health({"validation": {"parsed": 100, "failed": 0}}) == []
     assert result_health({"count": 3}) == []
+    # a data row whose column is literally named "validation" is DATA, not
+    # the envelope's validation-health claim — no false positive
     nested = result_health({"rows": [{"x": 1,
                                       "validation": {"parsed": 0,
                                                      "failed": 2}}]})
-    assert nested and "failed validation" in nested[0]
+    assert nested == []
+    wrapped = result_health([{"validation": {"parsed": 0, "failed": 2}}])
+    assert wrapped and "failed validation" in wrapped[0]
 
 
 def test_golden_and_eval_fail_closed_on_validation_failure(tmp_path):
@@ -438,3 +442,75 @@ def test_pi_build_honestly_labels_routing_only_without_oracles(tmp_path):
     assert report["ok"] is True
     assert report["verification"]["level"] == "routing_only"
     assert "not_verifiable" in report["verification"]
+
+
+# ── additional edge coverage ─────────────────────────────────────────────
+
+def test_init_no_eval_labels_manifest_skipped(tmp_path):
+    csv_path = _csv(tmp_path)
+    out = _init(tmp_path, csv_path, no_eval=True)
+    manifest = json.loads(open(os.path.join(out, "instance.json"),
+                               encoding="utf-8").read())
+    ev = manifest["evals"]
+    assert ev["status"] == "skipped" and ev["ok"] is None
+    assert ev["reason"] == "--no-eval"
+    assert ev["oracle_items"] >= 8
+    assert not os.path.exists(os.path.join(out, "build_eval.json"))
+
+
+def test_init_build_gate_crash_is_labelled_failed_and_exits(
+        tmp_path, monkeypatch, capsys):
+    from neuralosd._cmd import init as init_cmd
+    csv_path = _csv(tmp_path)
+
+    def boom(*a, **k):
+        raise RuntimeError("gate exploded")
+
+    monkeypatch.setattr(evalgen, "run_build_gate", boom)
+    out = tmp_path / "crash"
+    with pytest.raises(SystemExit) as exc:
+        init_cmd.run(_init_args(csv_path, name="crash", out=out))
+    assert "build eval could not run" in str(exc.value)
+    manifest = json.loads((out / "instance.json").read_text(
+        encoding="utf-8"))
+    assert manifest["evals"]["status"] == "failed"
+    assert manifest["evals"]["ok"] is False
+    assert "gate exploded" in manifest["evals"]["problems"][0]
+
+
+def test_empty_csv_is_verified_with_zero_count_oracles(tmp_path):
+    csv_path = tmp_path / "empty.csv"
+    csv_path.write_text("region,qty\n", encoding="utf-8")
+    out = _init(tmp_path, csv_path, name="empty")
+    manifest = json.loads(open(os.path.join(out, "instance.json"),
+                               encoding="utf-8").read())
+    assert manifest["evals"]["status"] == "verified"
+    golden = json.loads(open(os.path.join(out, "golden.json"),
+                             encoding="utf-8").read())
+    rc = next(i for i in golden["items"] if i["q"] == "how many rows")
+    assert rc["oracle"]["value"] == 0
+    assert manifest["evals"]["rows_read"] == 0
+
+
+def test_source_drift_reports_missing_source_and_unverified(tmp_path):
+    csv_path = _csv(tmp_path)
+    verified = _init(tmp_path, csv_path, name="v")
+    os.unlink(str(csv_path))
+    drift = evalgen.source_drift(verified)
+    assert drift["checked"] is True and drift["changed"] is True
+    assert "missing" in drift["reason"]
+    txt = tmp_path / "notes.txt"
+    txt.write_text("hello\n", encoding="utf-8")
+    unv = _init(tmp_path, txt, name="u")
+    assert evalgen.source_drift(unv)["checked"] is False
+
+
+def test_update_manifest_merges_and_preserves_fields(tmp_path):
+    d = tmp_path / "inst"
+    d.mkdir()
+    std.write_manifest(str(d), name="inst", generator="test", kind="csv",
+                       extra={"rows": 2, "evals": {"status": "verified"}})
+    m = std.update_manifest(str(d), evals={"status": "failed", "ok": False})
+    assert m["name"] == "inst" and m["rows"] == 2
+    assert m["evals"] == {"status": "failed", "ok": False}
+    assert std.read_manifest(str(d))["evals"]["status"] == "failed"

@@ -194,6 +194,7 @@ class Instance:
         value_checked = wrong_values = 0
         shape_drift = shape_notes = 0
         skipped = 0
+        failed_cases = []
         total = len(golden.get("items", []))
         for item in golden.get("items", []):
             q = item.get("q")
@@ -209,23 +210,38 @@ class Instance:
                     # broken probe pass on the strength of its old, correct self)
                     env = self.ask(q, use_cache=False)
                     probe, refusal_reason = env.get("probe"), env.get("refusal_reason")
-                    answered = env.get("results") not in (None, [], {})
+                    _res = env.get("results")
+                    _err = (str(env.get("mode") or "").endswith("-error")
+                            or bool(env.get("error"))
+                            or (isinstance(_res, list)
+                                and any(isinstance(r, dict) and "error" in r
+                                        for r in _res)))
+                    answered = (_res not in (None, [], {})) and not _err
+                    error_env = _err
                 except NoResults as e:
                     env = getattr(e, "envelope", {}) or {}
                     probe = env.get("probe")
                     refusal_reason = env.get("refusal_reason")
                     answered = False
+                    error_env = False
             if wants_refusal:
-                if not answered and (not want_reason
-                                     or refusal_reason == want_reason):
+                if not answered and not error_env and (
+                        not want_reason or refusal_reason == want_reason):
                     ok, refused_ok = True, refused_ok + 1
                     print(f"PASS  REFUSED  {q!r} [{refusal_reason}]")
                 else:
                     ok = False
-                    answered_trap += answered
-                    wrong += 1
-                    print(f"FAIL  {'CONFIDENTLY ANSWERED' if answered else 'refused, wrong reason'}"
-                          f"  {q!r} -> {probe} [{refusal_reason}]")
+                    if error_env:
+                        wrong += 1
+                        failed_cases.append(q)
+                        print(f"FAIL  ERROR ENVELOPE  {q!r} -> {probe} "
+                              f"[{refusal_reason}]")
+                    else:
+                        answered_trap += answered
+                        wrong += 1
+                        failed_cases.append(q)
+                        print(f"FAIL  {'CONFIDENTLY ANSWERED' if answered else 'refused, wrong reason'}"
+                              f"  {q!r} -> {probe} [{refusal_reason}]")
             else:
                 expect = item.get("expect_probe")
                 if expect is None:
@@ -289,11 +305,13 @@ class Instance:
                     print(f"PASS  {q!r} -> {probe}")
                 else:
                     wrong += 1
+                    failed_cases.append(q)
                     if ok_value is None:
                         refused_wrong += (not answered)
                     print(f"FAIL  {q!r} -> {probe} (expected {expect})")
         summary = {"total": total, "correct": correct, "refused_ok": refused_ok,
                    "answered_traps": answered_trap, "wrong": wrong,
+                   "failed": failed_cases,
                    "wrong_values": wrong_values,
                    "value_checked": value_checked,
                    "shape_drift": shape_drift,

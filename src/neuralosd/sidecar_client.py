@@ -112,37 +112,42 @@ class SidecarClient:
         self._err = []
         self._id = 0
         self._lock = threading.Lock()
+        self._lifecycle_lock = threading.RLock()
         self._menu = None
 
     # -- lifecycle ---------------------------------------------------------
     def start(self):
-        if self.proc is not None:
+        with self._lifecycle_lock:
+            if self.proc is not None:
+                return self
+            if not self.command:
+                raise SidecarError(
+                    "no sidecar command found — install it with "
+                    "'pip install neuralosd' (provides the neuralosd-sidecar "
+                    "command) or set $NEURALOSD_SIDECAR")
+
+            cmd = list(self.command) + ["--instance-dir", self.instance_dir]
+            try:
+                proc = subprocess.Popen(
+                    cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE, text=True, bufsize=1)
+            except OSError as e:
+                raise SidecarError(f"could not launch sidecar {cmd!r}: {e}")
+            self.proc = proc
+
+            threading.Thread(target=self._pump_stdout, args=(proc,),
+                             daemon=True).start()
+            threading.Thread(target=self._pump_stderr, args=(proc,),
+                             daemon=True).start()
+            _LIVE.append(self)
+
+            # The first line is the ready/error handshake.
+            try:
+                self._handshake()
+            except SidecarError:
+                self.close()
+                raise
             return self
-        if not self.command:
-            raise SidecarError(
-                "no sidecar command found — install it with "
-                "'pip install neuralosd' (provides the neuralosd-sidecar "
-                "command) or set $NEURALOSD_SIDECAR")
-
-        cmd = list(self.command) + ["--instance-dir", self.instance_dir]
-        try:
-            self.proc = subprocess.Popen(
-                cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE, text=True, bufsize=1)
-        except OSError as e:
-            raise SidecarError(f"could not launch sidecar {cmd!r}: {e}")
-
-        threading.Thread(target=self._pump_stdout, daemon=True).start()
-        threading.Thread(target=self._pump_stderr, daemon=True).start()
-        _LIVE.append(self)
-
-        # The first line is the ready/error handshake.
-        try:
-            self._handshake()
-        except SidecarError:
-            self.close()
-            raise
-        return self
 
     def _handshake(self):
         deadline = time.time() + self.timeout
@@ -168,28 +173,35 @@ class SidecarClient:
                 return
 
     def close(self):
-        proc, self.proc = self.proc, None
-        if proc is None:
-            return
-        try:
-            if proc.poll() is None and proc.stdin:
-                proc.stdin.write(json.dumps({"id": 0,
-                                             "method": "shutdown"}) + "\n")
-                proc.stdin.flush()
-        except (OSError, ValueError):
-            pass
-        try:
-            proc.wait(timeout=3)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-        finally:
-            for stream in (proc.stdin, proc.stdout, proc.stderr):
+        with self._lifecycle_lock:
+            with self._lock:
+                proc, self.proc = self.proc, None
+                self._menu = None
+            if proc is None:
+                return
+            try:
+                if proc.poll() is None and proc.stdin:
+                    proc.stdin.write(json.dumps({"id": 0,
+                                                 "method": "shutdown"}) + "\n")
+                    proc.stdin.flush()
+            except (OSError, ValueError):
+                pass
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
                 try:
-                    stream and stream.close()
-                except OSError:
+                    proc.kill()
+                    proc.wait(timeout=3)
+                except (OSError, subprocess.TimeoutExpired):
                     pass
-            if self in _LIVE:
-                _LIVE.remove(self)
+            finally:
+                for stream in (proc.stdin, proc.stdout, proc.stderr):
+                    try:
+                        stream and stream.close()
+                    except OSError:
+                        pass
+                if self in _LIVE:
+                    _LIVE.remove(self)
 
     def __enter__(self):
         return self.start()
@@ -198,9 +210,10 @@ class SidecarClient:
         self.close()
 
     # -- pump threads ------------------------------------------------------
-    def _pump_stdout(self):
+    def _pump_stdout(self, proc=None):
+        proc = proc or self.proc
         try:
-            for line in self.proc.stdout:  # type: ignore[union-attr]
+            for line in proc.stdout:  # type: ignore[union-attr]
                 line = line.strip()
                 if not line:
                     continue
@@ -212,9 +225,10 @@ class SidecarClient:
             pass
         self._q.put({"__eof__": True})
 
-    def _pump_stderr(self):
+    def _pump_stderr(self, proc=None):
+        proc = proc or self.proc
         try:
-            for line in self.proc.stderr:  # type: ignore[union-attr]
+            for line in proc.stderr:  # type: ignore[union-attr]
                 line = line.rstrip()
                 if line:
                     self._err.append(line)
@@ -228,41 +242,49 @@ class SidecarClient:
 
     # -- protocol ----------------------------------------------------------
     def request(self, method: str, params=None, timeout=None):
-        if self.proc is None:
-            self.start()
         limit = self.timeout if timeout is None else timeout
-
-        with self._lock:
-            self._id += 1
-            rid = self._id
-            payload = json.dumps({"id": rid, "method": method,
-                                  "params": params or {}})
-            try:
-                self.proc.stdin.write(payload + "\n")  # type: ignore[union-attr]
-                self.proc.stdin.flush()                # type: ignore[union-attr]
-            except (OSError, ValueError) as e:
-                raise SidecarError(f"sidecar is not accepting requests "
-                                   f"({type(e).__name__}){self._err_tail()}")
-
-            deadline = time.time() + limit
-            while True:
-                remain = deadline - time.time()
-                if remain <= 0:
-                    raise SidecarError(
-                        f"sidecar timed out after {limit:g}s on {method!r}")
+        # Serialise lifecycle + wire I/O: a concurrent start/close can no
+        # longer spawn two sidecars or close the pipe under a live request.
+        with self._lifecycle_lock:
+            if self.proc is None:
+                self.start()
+            with self._lock:
+                proc = self.proc
+                if proc is None:
+                    raise SidecarError("sidecar is closed")
+                self._id += 1
+                rid = self._id
+                payload = json.dumps({"id": rid, "method": method,
+                                      "params": params or {}})
                 try:
-                    obj = self._q.get(timeout=remain)
-                except queue.Empty:
+                    proc.stdin.write(payload + "\n")  # type: ignore[union-attr]
+                    proc.stdin.flush()                # type: ignore[union-attr]
+                except (OSError, ValueError) as e:
                     raise SidecarError(
-                        f"sidecar timed out after {limit:g}s on {method!r}")
-                if obj.get("__eof__"):
-                    raise SidecarError("sidecar exited unexpectedly"
-                                       + self._err_tail())
-                if obj.get("id") != rid:
-                    continue  # stray line (handshake echo, late reply)
-                if obj.get("ok"):
-                    return obj.get("result")
-                raise SidecarError(obj.get("error") or "sidecar error")
+                        f"sidecar is not accepting requests "
+                        f"({type(e).__name__}){self._err_tail()}")
+
+                deadline = time.time() + limit
+                while True:
+                    remain = deadline - time.time()
+                    if remain <= 0:
+                        raise SidecarError(
+                            f"sidecar timed out after {limit:g}s on "
+                            f"{method!r}")
+                    try:
+                        obj = self._q.get(timeout=remain)
+                    except queue.Empty:
+                        raise SidecarError(
+                            f"sidecar timed out after {limit:g}s on "
+                            f"{method!r}")
+                    if obj.get("__eof__"):
+                        raise SidecarError("sidecar exited unexpectedly"
+                                           + self._err_tail())
+                    if obj.get("id") != rid:
+                        continue  # stray line (handshake echo, late reply)
+                    if obj.get("ok"):
+                        return obj.get("result")
+                    raise SidecarError(obj.get("error") or "sidecar error")
 
     def call(self, probe: str, args: dict):
         return self.request("call", {"probe": probe, "args": args or {}})

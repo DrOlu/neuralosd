@@ -60,6 +60,20 @@ def client_view(name: str, out):
     return out
 
 
+def normalize_result(name: str, out, pii_mask: bool = True):
+    """The result a client sees, normalized the same way ask() does.
+
+    `jsonable` converts Decimal/date/bytes; masking replaces PII values with
+    strings. Fingerprints must be taken AFTER both, or a frozen shape says
+    "integer" while the client receives "string" and reports false drift.
+    """
+    from .router import jsonable, mask_pii
+    view = client_view(name, out)
+    if pii_mask:
+        view = mask_pii(view)
+    return jsonable(view)
+
+
 def fingerprint(value, depth: int = 0):
     """The structure of a result: types and keys, never values.
 
@@ -108,13 +122,21 @@ def diff_shapes(expected, actual, path="results"):
     """
     drift, notes = [], []
     et, at = expected.get("type"), actual.get("type")
+    # `any` is the fingerprint's "shape not visible" (empty list, depth cap
+    # or an unrepresentable Python type). It is a wildcard, never an exact
+    # claim — comparing it literally caused false drift ("any -> object").
+    if et == "any" or at == "any":
+        return drift, notes
     if et != at:
         drift.append(f"{path}: type {et} -> {at}")
         return drift, notes
     if et == "object":
         ek, ak = expected.get("keys") or {}, actual.get("keys") or {}
+        optional = set(expected.get("optional") or [])
         for key in ek:
             if key not in ak:
+                if key in optional:
+                    continue
                 drift.append(f"{path}.{key}: missing (was "
                              f"{ek[key].get('type')})")
             else:

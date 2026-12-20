@@ -368,7 +368,8 @@ def observe(instance_dir: str,
 
 
 def load_menu_instance(instance_dir: str,
-                       errors: Optional[Dict[str, str]] = None):
+                       errors: Optional[Dict[str, str]] = None,
+                       role: Optional[str] = None):
     """Build an `Instance` from a needle_menu.json directory.
 
     Pass `errors` (a dict) to collect why a module failed to import — the
@@ -381,5 +382,10 @@ def load_menu_instance(instance_dir: str,
     if not probes:
         return None
     probes = dedup_probes(probes, derived_probes(instance_dir))
+    if role:
+        from ._cmd._common import _apply_role, _load_acl
+        acl = _load_acl(instance_dir)
+        if role in acl.get("roles", {}):
+            probes = _apply_role(probes, acl["roles"][role], role)
     name = os.path.basename(os.path.abspath(instance_dir).rstrip(os.sep))
     return Instance(name=name, probes=probes, state_dir=instance_dir)

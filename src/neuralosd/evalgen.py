@@ -441,10 +441,19 @@ def build_golden_bank(instance_dir, src, info, now=None):
                 probe = f"distinct_{safe}"
                 if probe in name_set:
                     values = _distinct(rows, cname)
-                    add(f"distinct {low}", probe, value=values,
-                        shape="text_set", path="distinct")
-                    add(f"{low} values", probe, value=values,
-                        shape="text_set", path="distinct")
+                    if len(values) <= 100:
+                        add(f"distinct {low}", probe, value=values,
+                            shape="text_set", path="distinct")
+                        add(f"{low} values", probe, value=values,
+                            shape="text_set", path="distinct")
+                    else:
+                        # The generated bridge returns distinct[:100] but
+                        # count=len(clean); a set oracle over all values
+                        # would mismatch whenever the list is truncated.
+                        add(f"distinct {low}", probe, value=len(values),
+                            shape="count", path="count")
+                        add(f"{low} values", probe, value=len(values),
+                            shape="count", path="count")
         if col.get("type") in ("int", "float"):
             skip = ("row id", "postal", "id", "code", "zip", "year", "date")
             if any(s in low for s in skip):
@@ -535,6 +544,15 @@ def run_build_gate(instance_dir, src, info, eval_meta, *,
                         ["source data health check failed"])
 
     inst = load_instance(instance_dir)
+    # The manifest's unverified list must reflect the probes that actually
+    # loaded (plugin sources declare no `def` in probes.py, so declaration
+    # scanning alone would report an empty list).
+    try:
+        actual_names = {m.name for m in inst.router.metas}
+        verified_set = set(eval_meta.get("verified_probes") or [])
+        eval_meta["unverified_probes"] = sorted(actual_names - verified_set)
+    except Exception:                                   # noqa: BLE001
+        pass
     golden_summary = None
     # Only replay the golden bank with execution when the source was
     # independently verified. Unverified sources stay routing-only: running
@@ -554,8 +572,10 @@ def run_build_gate(instance_dir, src, info, eval_meta, *,
                 f"golden replay: {golden_summary['answered_traps']} trap(s) "
                 "confidently answered")
 
-    report = evaluate(inst, instance_dir, execute=do_execute,
-                      budget=budget, paraphrase=verified)
+    report = evaluate(
+        inst, instance_dir, execute=do_execute, budget=budget,
+        paraphrase=verified,
+        execute_skip=set(eval_meta.get("skip_execute_probes") or []) or None)
     summary = report.get("summary", {})
     if do_execute and summary.get("errors"):
         problems.append(f"build eval: {summary['errors']} probe execution "
@@ -565,7 +585,7 @@ def run_build_gate(instance_dir, src, info, eval_meta, *,
                         "trap(s) answered")
     if summary.get("shape_drift"):
         problems.append(f"build eval: {summary['shape_drift']} shape drift")
-    if verified and not summary.get("ok"):
+    if not summary.get("ok"):
         bad = [p["probe"] for p in report.get("probes", [])
                if p.get("route") not in ("ok", "needs-argument")]
         if bad:
@@ -595,6 +615,7 @@ def run_build_gate(instance_dir, src, info, eval_meta, *,
         "profile_rows": eval_meta.get("profile_rows"),
         "source": eval_meta.get("source"),
         "source_sha256": eval_meta.get("source_sha256"),
+        "extra_sources": eval_meta.get("extra_sources") or [],
         "reader_method": eval_meta.get("reader_method"),
         "checked_at": eval_meta.get("checked_at") or _now_iso(),
         "golden": golden_summary,
@@ -632,7 +653,29 @@ def source_drift(instance_dir):
                 "actual": None, "reason": "source is missing on disk",
                 "source": src}
     actual = _sha256(str(src))
-    return {"checked": True, "changed": actual != expected,
-            "expected": expected, "actual": actual,
-            "reason": None if actual == expected else "source content changed",
-            "source": src}
+    changed = actual != expected
+    reason = None if not changed else "source content changed"
+    extras = ev.get("extra_sources") or []
+    changed_extra = []
+    for item in extras:
+        if not isinstance(item, dict) or not item.get("sha256"):
+            continue
+        epath = item.get("source")
+        if not epath or not os.path.isfile(str(epath)):
+            changed = True
+            changed_extra.append(epath)
+            reason = "an extra source is missing on disk"
+            continue
+        if _sha256(str(epath)) != item.get("sha256"):
+            changed = True
+            changed_extra.append(epath)
+            if reason is None:
+                reason = "extra source content changed"
+    out = {"checked": True, "changed": changed,
+           "expected": expected, "actual": actual,
+           "reason": reason, "source": src}
+    if extras:
+        out["extra_sources"] = extras
+        if changed_extra:
+            out["changed_extra_sources"] = changed_extra
+    return out

@@ -183,7 +183,8 @@ def _policy(inst, agent_id, charge=False):
             f"agent {agent_id!r} is not allowed on this instance "
             f"(add it to acl.json agents)")
     if charge and agent_id and policy["budget"]["calls"] > 0:
-        retry = _BUDGETS.check(agent_id, policy["budget"]["calls"],
+        budget_key = f"{os.path.abspath(inst.state_dir)}|{agent_id}"
+        retry = _BUDGETS.check(budget_key, policy["budget"]["calls"],
                                policy["budget"]["window"])
         if retry is not None:
             raise BudgetExceeded(retry, policy["budget"]["calls"],
@@ -211,6 +212,22 @@ def _num(value, default, lo, hi):
     except (TypeError, ValueError):
         return default
     return max(lo, min(hi, n))
+
+
+def _bool_arg(value, default=False):
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return default
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, str):
+        low = value.strip().lower()
+        if low in ("1", "true", "yes", "on"):
+            return True
+        if low in ("0", "false", "no", "off", ""):
+            return False
+    return default
 
 
 def _admin(inst, agent_id, action):
@@ -583,7 +600,8 @@ def _call(inst, name, arguments):
         idem_key = _text(arguments.get("idempotency_key"))
         policy = _policy(inst, agent_id)
         target = _role_instance(inst, policy["role"])
-        ck = ((agent_id or "", session_id or "", idem_key)
+        scope = os.path.abspath(getattr(inst, "state_dir", "."))
+        ck = ((scope, agent_id or "", session_id or "", idem_key)
               if idem_key else None)
         if ck is not None and _IDEM.get(ck) is not None:
             env = dict(_IDEM.get(ck))
@@ -836,7 +854,7 @@ def _call(inst, name, arguments):
         from . import loop
         _admin(inst, _text(arguments.get("agent_id")), "mothball")
         age_days = _num(arguments.get("age_days"), 180.0, 0.0, 36500.0)
-        apply = bool(arguments.get("apply", False))
+        apply = _bool_arg(arguments.get("apply", False))
         try:
             return loop.mothball(inst.state_dir, age_days=age_days,
                                  apply=apply), False, None
@@ -847,6 +865,7 @@ def _call(inst, name, arguments):
         token = _text(arguments.get("token"), 200)
         if not token:
             raise ValueError("confirm: 'token' is required")
+        _admin(inst, _text(arguments.get("agent_id")), "confirm")
         result = _confirm_store(os.path.abspath(inst.state_dir)).confirm(token)
         if isinstance(result, dict) and result.get("error"):
             return result, True, None

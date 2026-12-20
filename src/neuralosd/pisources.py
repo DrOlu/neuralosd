@@ -301,9 +301,10 @@ def build_capability(question, instance_dir, model=DEFAULT_MODEL,
                       provider=provider, session=session)
     try:
         pi_out = execute(argv, cwd=instance_dir, timeout=timeout)
-    except SystemExit as e:
+    except (Exception, SystemExit) as e:
         _restore(instance_dir, backup)
-        return {"ok": False, "error": f"pi failed: {str(e)[:300]}",
+        return {"ok": False,
+                "error": f"pi failed: {type(e).__name__}: {str(e)[:300]}",
                 "restored": True}
 
     # 1. the banks are untouchable
@@ -324,7 +325,7 @@ def build_capability(question, instance_dir, model=DEFAULT_MODEL,
     # 2. the instance must load
     try:
         inst = load_instance(instance_dir)
-    except SystemExit as e:
+    except (Exception, SystemExit) as e:
         _restore(instance_dir, backup)
         return {"ok": False, "error": f"instance no longer loads: "
                                       f"{str(e)[:200]} — instance restored",
@@ -346,21 +347,37 @@ def build_capability(question, instance_dir, model=DEFAULT_MODEL,
             problems.append(f"{bank_name} is corrupt")
             continue
         baseline = _bank_baseline.get(bank_name)
-        summary = inst.golden_run(bank)
+        try:
+            summary = inst.golden_run(bank)
+        except Exception as e:                                  # noqa: BLE001
+            problems.append(f"{bank_name}: replay crashed: "
+                            f"{type(e).__name__}: {str(e)[:160]}")
+            continue
         if bank_name == "golden.json":
             oracle_checked += int(summary.get("value_checked") or 0)
             wrong_values += int(summary.get("wrong_values") or 0)
-        after_bad = summary["wrong"] + summary["answered_traps"]
-        before_bad = None
-        if baseline:
-            before_bad = baseline["wrong"] + baseline["answered_traps"]
-        if after_bad > (before_bad or 0):
-            problems.append(f"{bank_name}: {after_bad - (before_bad or 0)} "
-                            f"NEW failure(s) "
-                            f"({before_bad or 0} pre-existing)")
-        elif after_bad:
-            pre_existing.append(f"{bank_name}: {after_bad} pre-existing "
-                                f"failure(s) — not caused by this build")
+        after_failed = set(summary.get("failed") or [])
+        before_failed = set((baseline or {}).get("failed") or [])
+        if baseline is not None and "failed" in baseline:
+            new_failed = sorted(after_failed - before_failed)
+            if new_failed:
+                problems.append(
+                    f"{bank_name}: {len(new_failed)} NEW failure(s): "
+                    + ", ".join(repr(x) for x in new_failed[:5]))
+            elif after_failed:
+                pre_existing.append(f"{bank_name}: {len(after_failed)} "
+                                    "pre-existing failure(s) — not caused by "
+                                    "this build")
+        else:
+            after_bad = summary["wrong"] + summary["answered_traps"]
+            before_bad = ((baseline["wrong"] + baseline["answered_traps"])
+                          if baseline else 0)
+            if after_bad > before_bad:
+                problems.append(f"{bank_name}: {after_bad - before_bad} "
+                                f"NEW failure(s) ({before_bad} pre-existing)")
+            elif after_bad:
+                pre_existing.append(f"{bank_name}: {after_bad} pre-existing "
+                                    "failure(s) — not caused by this build")
     if problems:
         _restore(instance_dir, backup)
         return {"ok": False, "error": "; ".join(problems),
@@ -525,9 +542,11 @@ def build_durable(question, instance_dir, model=DEFAULT_MODEL,
         b.submit(build_prompt(question, instance_dir), request_id=rid)
         settled = b.wait(rid, timeout=timeout)
         pi_out = settled.get("text", "")
-    except SystemExit as e:
-        return {"ok": False, "error": str(e)[:300], "restored": False,
-                "storage": storage_path}
+    except (Exception, SystemExit) as e:
+        _restore(instance_dir, backup)
+        return {"ok": False,
+                "error": f"{type(e).__name__}: {str(e)[:300]}",
+                "restored": True, "storage": storage_path}
     finally:
         if spawn is None and b is not None:
             try:
@@ -552,13 +571,14 @@ def build_durable(question, instance_dir, model=DEFAULT_MODEL,
                 "storage": storage_path}
     try:
         inst = load_instance(instance_dir)
-    except SystemExit as e:
+    except (Exception, SystemExit) as e:
         _restore(instance_dir, backup)
         return {"ok": False, "error": f"instance no longer loads: "
                                       f"{str(e)[:200]} — restored",
                 "restored": True, "verified": False,
                 "storage": storage_path}
     problems, pre_existing = [], []
+    oracle_checked = wrong_values = 0
     for bank_name in ("golden.json", "traps.json"):
         bp = os.path.join(instance_dir, bank_name)
         if not os.path.isfile(bp):
@@ -569,16 +589,37 @@ def build_durable(question, instance_dir, model=DEFAULT_MODEL,
             problems.append(f"{bank_name} is corrupt")
             continue
         baseline = _bank_baseline.get(bank_name)
-        summary = inst.golden_run(bank)
-        after_bad = summary["wrong"] + summary["answered_traps"]
-        before_bad = (baseline["wrong"] + baseline["answered_traps"]) \
-            if baseline else 0
-        if after_bad > before_bad:
-            problems.append(f"{bank_name}: {after_bad - before_bad} NEW "
-                            f"failure(s)")
-        elif after_bad:
-            pre_existing.append(f"{bank_name}: {after_bad} pre-existing "
-                                f"failure(s) — not caused by this build")
+        try:
+            summary = inst.golden_run(bank)
+        except Exception as e:                                  # noqa: BLE001
+            problems.append(f"{bank_name}: replay crashed: "
+                            f"{type(e).__name__}: {str(e)[:160]}")
+            continue
+        if bank_name == "golden.json":
+            oracle_checked += int(summary.get("value_checked") or 0)
+            wrong_values += int(summary.get("wrong_values") or 0)
+        after_failed = set(summary.get("failed") or [])
+        before_failed = set((baseline or {}).get("failed") or [])
+        if baseline is not None and "failed" in baseline:
+            new_failed = sorted(after_failed - before_failed)
+            if new_failed:
+                problems.append(
+                    f"{bank_name}: {len(new_failed)} NEW failure(s): "
+                    + ", ".join(repr(x) for x in new_failed[:5]))
+            elif after_failed:
+                pre_existing.append(f"{bank_name}: {len(after_failed)} "
+                                    "pre-existing failure(s) — not caused by "
+                                    "this build")
+        else:
+            after_bad = summary["wrong"] + summary["answered_traps"]
+            before_bad = ((baseline["wrong"] + baseline["answered_traps"])
+                          if baseline else 0)
+            if after_bad > before_bad:
+                problems.append(f"{bank_name}: {after_bad - before_bad} NEW "
+                                f"failure(s)")
+            elif after_bad:
+                pre_existing.append(f"{bank_name}: {after_bad} pre-existing "
+                                    "failure(s) — not caused by this build")
 
     closure_failures = []
     from .instance import selftest_ledger
@@ -603,18 +644,9 @@ def build_durable(question, instance_dir, model=DEFAULT_MODEL,
                 "pre_existing": pre_existing, "restored": True,
                 "verified": False, "storage": storage_path,
                 "pi_output": (pi_out or "")[-400:]}
-    oracle_checked = 0
-    for bank_name in ("golden.json", "traps.json"):
-        bp = os.path.join(instance_dir, bank_name)
-        if os.path.isfile(bp):
-            try:
-                s2 = inst.golden_run(json.loads(open(
-                    bp, encoding="utf-8").read()))
-                oracle_checked += int(s2.get("value_checked") or 0)
-            except (ValueError, OSError):
-                pass
     receipt = {"level": "oracle" if oracle_checked else "routing_only",
-               "oracle_checked": oracle_checked}
+               "oracle_checked": oracle_checked,
+               "wrong_values": wrong_values}
     if not oracle_checked:
         receipt["not_verifiable"] = (
             "no source-derived oracle cases in golden.json for this build")

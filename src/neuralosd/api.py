@@ -30,7 +30,7 @@ from . import __version__
 from .actuate import _plan_state, _read_journal, actuate
 from .hitl import ConfirmRequired, ConfirmStore
 from .openapi_api import ROUTES, build_spec
-from .probe import validate_args
+from .probe import normalize_args, validate_args
 from .router import (GATE_VERSION, NoResults, REFUSAL_REASONS,
                      _cap_result_bytes, _cap_result_rows, audit_fields,
                      audit_source, jsonable, mask_pii)
@@ -57,6 +57,33 @@ class ApiState:
         self.confirm = ConfirmStore()
         _router = getattr(inst, "router", inst)
         _router.confirm_store = self.confirm
+
+
+def _reload_instance(old_inst, path, confirm_store=None):
+    """Reload an instance while preserving runtime configuration/plugins."""
+    from ._cmd._common import load_instance
+    old_router = getattr(old_inst, "router", old_inst)
+    inst = load_instance(
+        path,
+        with_model=getattr(old_router, "model_fallback", None) is not None,
+        model_provider=getattr(old_inst, "_model_provider", None),
+        plugin_dirs=getattr(old_inst, "_plugin_dirs", None))
+    try:
+        from .plugins.loader import close_bundle
+        close_bundle(getattr(old_inst, "plugins", None))
+    except Exception:                                      # noqa: BLE001
+        pass
+    router = getattr(inst, "router", inst)
+    for attr in ("confirm_store", "model_fallback", "strict_discards",
+                 "pii_mask", "ttl", "audit_file", "audit_source",
+                 "audit_sinks", "policy_hooks", "plugin_provenance",
+                 "max_rows", "max_result_bytes", "min_question_coverage",
+                 "floor", "margin"):
+        if hasattr(old_router, attr):
+            setattr(router, attr, getattr(old_router, attr))
+    if confirm_store is not None:
+        router.confirm_store = confirm_store
+    return inst
 
 
 class _HttpError(Exception):
@@ -100,6 +127,23 @@ def _num(value, default, lo, hi):
     except (TypeError, ValueError):
         return default
     return max(lo, min(hi, n))
+
+
+def _body_bool(value, default=False):
+    """Parse a JSON/HTTP boolean without bool("false") == True surprises."""
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, str):
+        low = value.strip().lower()
+        if low in ("1", "true", "yes", "on"):
+            return True
+        if low in ("0", "false", "no", "off", ""):
+            return False
+    return default
 
 
 def _validate_args(meta, args):
@@ -327,6 +371,7 @@ class Handler(BaseHTTPRequestHandler):
                   "outcome": "error", "refusal_reason": None,
                   "question_sha256": None, "instance": None}
         meta = {}
+        body_read = False
         try:
             template = None
             params = None
@@ -354,8 +399,11 @@ class Handler(BaseHTTPRequestHandler):
             if handler is None:
                 raise _HttpError(404, "not_found", "not found")
             body = self._read_body() if method == "POST" else {}
+            body_read = True
             status, payload, meta = handler(params, body, query, request_id)
         except _HttpError as exc:
+            if method == "POST" and not body_read:
+                self.close_connection = True
             status, payload = exc.status, {
                 "ok": False, "code": exc.code, "error": exc.message,
                 "request_id": request_id, **exc.extra}
@@ -364,12 +412,16 @@ class Handler(BaseHTTPRequestHandler):
             # load_instance signals a missing/broken instance with SystemExit
             # (a BaseException): it used to escape and drop the connection
             # with no JSON error at all.
+            if method == "POST" and not body_read:
+                self.close_connection = True
             status, payload = 500, {
                 "ok": False, "code": "internal",
                 "error": (str(exc) or "instance exited")[:300],
                 "request_id": request_id}
             meta = {}
         except Exception as exc:  # noqa: BLE001 — the surface must not crash
+            if method == "POST" and not body_read:
+                self.close_connection = True
             status, payload = 500, {
                 "ok": False, "code": "internal",
                 "error": str(exc)[:300], "request_id": request_id}
@@ -835,12 +887,17 @@ class Handler(BaseHTTPRequestHandler):
         args = body.get("args") or {}
         if not isinstance(args, dict):
             raise _HttpError(400, "invalid_request", "args must be an object")
-        errors = _validate_args(meta, args)
+        args, errors = normalize_args(meta, args, lenient=False)
         if errors:
             raise _HttpError(400, "invalid_request", "; ".join(errors))
         if len(json.dumps(args, default=str)) > 100_000:
             raise _HttpError(400, "invalid_request", "args too large")
-        include = bool(body.get("include_envelope", False))
+        router = s.inst.router
+        verdict = router.policy_verdict(name, name, args)
+        if verdict:
+            raise _HttpError(403, "forbidden", verdict,
+                             extra={"refusal_reason": verdict})
+        include = _body_bool(body.get("include_envelope", False))
         start = time.time()
         with audit_source("serve"), audit_fields(
                 agent_id=f"api:{getattr(self, 'key_id', None)}",
@@ -854,7 +911,6 @@ class Handler(BaseHTTPRequestHandler):
             results = result
         else:
             results = None
-        router = s.inst.router
         results, truncated = _cap_result_rows(
             results, getattr(router, "max_rows", 200) or 200)
         results = jsonable(mask_pii(results))
@@ -1053,11 +1109,13 @@ class Handler(BaseHTTPRequestHandler):
         reason = body.get("reason") or ""
         if not isinstance(reason, str):
             raise _HttpError(400, "invalid_request", "reason must be a string")
-        dry_run = bool(body.get("dry_run", False))
+        dry_run = _body_bool(body.get("dry_run", False))
         if not dry_run:
             # A dry-run is a read; only the transition is a mutation.
             self._require_mutable()
         key = self._idem_key()
+        if key:
+            key = f"apply:{plan_id}:{key}"
         with s.lock:
             replay = self._idem_replay(s, key)
             if replay is not None:
@@ -1095,10 +1153,12 @@ class Handler(BaseHTTPRequestHandler):
         reason = body.get("reason") or ""
         if not isinstance(reason, str):
             raise _HttpError(400, "invalid_request", "reason must be a string")
-        dry_run = bool(body.get("dry_run", False))
+        dry_run = _body_bool(body.get("dry_run", False))
         if not dry_run:
             self._require_mutable()
         key = self._idem_key()
+        if key:
+            key = f"undo:{plan_id}:{key}"
         with s.lock:
             replay = self._idem_replay(s, key)
             if replay is not None:
@@ -1227,15 +1287,11 @@ class Handler(BaseHTTPRequestHandler):
     def _h_reload(self, params, body, query, rid):
         self._require_mutable()
         s = self.api.state(params["instance"])
-        from ._cmd._common import load_instance
         with s.lock:
-            old_router = getattr(s.inst, "router", s.inst)
-            inst = load_instance(
-                s.path, with_model=getattr(old_router, "model_fallback",
-                                           None) is not None)
-            router = getattr(inst, "router", inst)
-            router.confirm_store = s.confirm
+            inst = _reload_instance(s.inst, s.path, s.confirm)
             s.inst = inst
+            if getattr(s, "extender", None) is not None:
+                s.extender.instance = inst
         return 200, {"ok": True, "instance": s.name,
                      "menu_version": s.inst.router.menu_version}, {
             "instance": s.name}
@@ -1354,7 +1410,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _h_mothball(self, params, body, query, rid):
         from . import loop
-        apply = bool(body.get("apply", False))
+        apply = _body_bool(body.get("apply", False))
         if apply:
             self._require_mutable()
         s = self.api.state(params["instance"])
@@ -1380,19 +1436,23 @@ class Handler(BaseHTTPRequestHandler):
         self._require_mutable()
         s = self.api.state(params["instance"])
         path = os.path.join(s.path, "synonym_proposals.json")
+        tmp_path = None
         if isinstance(body.get("proposals"), list):
-            path = os.path.join(s.path, ".synonym_api.json")
-            with open(path, "w", encoding="utf-8") as fh:
+            fd, tmp_path = tempfile.mkstemp(dir=s.path,
+                                            prefix=".synonym_api.",
+                                            suffix=".json")
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
                 json.dump({"instance": s.path, "proposals":
                            body["proposals"]}, fh)
+            path = tmp_path
         try:
             summary = loop.apply_synonyms(s.path, path)
         except (OSError, ValueError) as exc:
             raise _HttpError(400, "invalid_request", str(exc))
         finally:
-            if path.endswith(".synonym_api.json"):
+            if tmp_path:
                 try:
-                    os.unlink(path)
+                    os.unlink(tmp_path)
                 except OSError:
                     pass
         return 200, {"ok": True, **summary}, {}
@@ -1405,7 +1465,7 @@ class Handler(BaseHTTPRequestHandler):
             instance_dir=s.path,
             golden=os.path.join(s.path, "golden.json"),
             traps=os.path.join(s.path, "traps.json"),
-            allow_no_traps=bool(body.get("allow_no_traps", False)),
+            allow_no_traps=_body_bool(body.get("allow_no_traps", False)),
             base=None)
         out = io.StringIO()
         try:
@@ -1528,7 +1588,7 @@ class Handler(BaseHTTPRequestHandler):
         peers = self._call(lambda: discover_peers(
             transport, question, s.name,
             limit=_int(body.get("limit"), 5, 1, 20),
-            preflight=bool(body.get("preflight", False))),
+            preflight=_body_bool(body.get("preflight", False))),
             float(self.api.timeout))
         return 200, {"ok": True, "peers": peers}, {}
 
@@ -1568,14 +1628,10 @@ class Handler(BaseHTTPRequestHandler):
         return 200, {"ok": True, "delegation": result}, {}
 
     def _reload_state(self, state):
-        from ._cmd._common import load_instance
-        old = getattr(state.inst, "router", state.inst)
-        inst = load_instance(
-            state.path,
-            with_model=getattr(old, "model_fallback", None) is not None)
-        router = getattr(inst, "router", inst)
-        router.confirm_store = state.confirm
+        inst = _reload_instance(state.inst, state.path, state.confirm)
         state.inst = inst
+        if getattr(state, "extender", None) is not None:
+            state.extender.instance = inst
 class UnixHandler(Handler):
     def address_string(self):
         return "unix"

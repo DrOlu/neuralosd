@@ -89,6 +89,11 @@ profile fails the build.
   any regression from the baseline (routing, execution, shapes, traps).
 - `neuralosd eval DIR --check-source` — compares the source digest recorded
   in `instance.json` with the source now; exits 1 when the file changed.
+  Extra sources from `--extra-source` are tracked too (`extra_sources` in the
+  manifest): a changed or missing extra source exits 1 and is named in
+  `changed_extra_sources`.
+- A `unverified` build is still gated on routing and traps: an answered trap
+  or unroutable probe fails the build gate regardless of source verification.
 - `neuralosd eval DIR --paraphrase` — three phrasings of each first trigger
   must pick the same probe.
 

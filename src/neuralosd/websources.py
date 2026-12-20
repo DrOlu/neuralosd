@@ -67,30 +67,38 @@ def browser_session_op(session, op, url=None, target=None, text=None,
     The `--session <name>` flag pins every command to the same browser, so
     login state and SPA navigation survive across probes.
     """
+    _exec = runner if runner is not None else _execute
     base = ["--session", session] if session else []
+
+    def _safe(value, label):
+        if not isinstance(value, str) or not value or value.startswith("-"):
+            raise SystemExit(
+                f"error: browser {label} must not be empty or start with '-'")
+        return value
+
     if op == "open":
         if not url:
             raise SystemExit("error: browser open needs --url")
-        return _execute(base + ["open", url])
+        return _exec(base + ["open", _safe(url, "url")])
     if op == "snapshot":
         if url:
-            _execute(base + ["open", url])
-        return _execute(base + ["snapshot"])
+            _exec(base + ["open", _safe(url, "url")])
+        return _exec(base + ["snapshot"])
     if op in ("click", "fill", "type"):
         if not target:
             raise SystemExit(f"error: browser {op} needs --target <ref|sel>")
         cmd = base + [op, ("@" + target if re.fullmatch(r"e\d+", target)
-                           else target)]
+                           else _safe(target, "target"))]
         if op in ("fill", "type"):
             if text is None:
                 raise SystemExit(f"error: browser {op} needs --text")
-            cmd.append(text)
-        return _execute(cmd)
+            cmd.append(_safe(text, "text"))
+        return _exec(cmd)
     if op == "network":
-        return _execute(base + ["network"])
+        return _exec(base + ["network"])
     if op == "text":
-        return _execute(base + ["get", "text", target] if target
-                        else base + ["read"])
+        return _exec(base + ["get", "text", target] if target
+                     else base + ["read"])
     raise SystemExit(f"error: unknown browser op {op!r} "
                      f"(open|snapshot|click|fill|type|network|text)")
 

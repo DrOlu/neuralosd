@@ -220,6 +220,9 @@ def run(a):
                 path = entry.get("path") if isinstance(entry, dict) else entry
                 if not path:
                     continue
+                path = os.path.expanduser(str(path))
+                if not os.path.isabs(path):
+                    path = os.path.join(instance_dir, path)
                 manifest = load_manifest(path)
                 locked[manifest.name] = {
                     "version": manifest.version,

@@ -1,3 +1,59 @@
+## 3.11.33 — full audit: FP/FN, state machines and edge cases
+
+- **Router and arguments.** Policy hooks are enforced before every execution
+  path (deterministic reads, confirmed probes, write plan/apply, HTTP probe
+  run); hook failures can no longer execute a probe. Failed writes (exception
+  or an `{"error": ...}` result) stay `planned` and are refused with
+  `write_failed`, never journaled as applied. `require_ticket` is enforced at
+  plan and apply via a ticket-named argument or a CHG/INC/REQ/TKT/RITM/PRJ/CR
+  reference in the question (`write_ticket_required`). `extract_args`
+  supports the `enum` key, `min`/`max` (and `minimum`/`maximum`), numbers and
+  booleans while preserving the declared-required contract; callable
+  signature defaults remain honored by `validate_args` and the model tool
+  schema; `probe.validate_args` enforces number bounds, booleans and string
+  `minLength`/`maxLength`; `probe.normalize_args` returns trimmed/coerced
+  lenient args and the strict write path uses it. Per-request PII policy
+  bypasses both question and result cache reads/writes; `use_cache=False`
+  bypasses cache reads (a clean answer still warms the cache); `dry_run`
+  defers to the model fallback when no probe scores; `text_set` oracles
+  verify whole lists.
+- **Eval-first builds.** `result_health` no longer flags a data column named
+  `validation` inside rows (only the documented envelope is checked);
+  golden replay treats error envelopes as not answered and records
+  `failed`; the build gate fails on routing/trap problems even for
+  `unverified` sources and lists unverified probes from the loaded menu;
+  distinct oracles over 100 values use a count oracle matching the bridge's
+  100-value truncation; `--extra-source` execution skips unverified joins;
+  `eval --check-source` checks extra-source digests; pi builds restore on
+  failure, compare per-item bank failures and report oracle/routing receipts;
+  `init --no-eval` records `evals.status="skipped"`, and gate crashes or
+  failed plugin gates exit non-zero with a failed manifest.
+- **HTTP API, MCP and serving.** Boolean JSON fields parse strings strictly
+  (`"false"` is false); errors before a POST body is read close the
+  connection (no keep-alive desync); idempotency keys are scoped by plan and
+  operation; synonym generation uses a unique temp file; instance reloads
+  preserve plugins, model provider, runtime policy, confirm store and
+  autopilot extender; OpenAPI exposes plan diff, exceptions and exception ack
+  routes; multi-instance rejects traversal, `Transfer-Encoding` (411) and
+  bodies over 1 MiB (413); role caches are keyed by instance directory; MCP
+  budgets are scoped per instance, `confirm` requires admin, booleans parse
+  strictly and idempotency keys are scoped.
+- **Plugins, autopilot and sources.** Relative plugin/manifest paths resolve
+  against the instance directory; plugin policy checks run after the manifest
+  path is set; process plugins shut down on reload/close; Windows system env
+  vars are preserved and failed process startup cleans up. Autopilot reloads
+  preserve plugin/model/policy/confirm context; the file lock supports Windows
+  `msvcrt`. Syslog files return the newest events first under the cap and
+  normalize RFC3164 timestamps to ISO-8601 so window filters work; browser
+  session ops honor an injected runner and reject flag-like arguments. CLI
+  dispatch propagates `ask`/`calibrate`/`audit` exit codes and `serve`
+  rejects mixing `--instance-dir` with `--instances-dir`; multi-instance
+  `--strict` actually sets strict discards. Sidecar start/close/request are
+  serialized; Synapse URL-encodes path/query parameters and ignores commented
+  token lines.
+- **Tests.** New `tests/test_audit_regressions.py` (43 tests) exercises every
+  fix above; full suite: 2200 passed, 3 skipped.
+
 # Changelog
 
 ## 3.11.32 — eval-first builds: source-derived oracles + build gate

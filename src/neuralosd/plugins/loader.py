@@ -26,6 +26,7 @@ LOCK_NAME = "plugins.lock"
 class PluginBundle:
     registry: Registry = field(default_factory=Registry)
     config: Dict[str, Any] = field(default_factory=dict)
+    process_plugins: List[Any] = field(default_factory=list)
 
     def probes(self):
         return self.registry.probes()
@@ -60,9 +61,20 @@ def _load_module_from_dir(directory: str, name: str):
     return module
 
 
-def _resolve_register(entry: Dict[str, Any], manifest: PluginManifest):
+def _entry_path(entry: Dict[str, Any], instance_dir: Optional[str] = None):
+    raw = entry.get("path")
+    if not raw:
+        return None
+    path = os.path.expanduser(str(raw))
+    if not os.path.isabs(path) and instance_dir:
+        path = os.path.join(instance_dir, path)
+    return os.path.abspath(path)
+
+
+def _resolve_register(entry: Dict[str, Any], manifest: PluginManifest,
+                      instance_dir: Optional[str] = None):
     if entry.get("path"):
-        directory = os.path.abspath(os.path.expanduser(entry["path"]))
+        directory = _entry_path(entry, instance_dir)
         module = _load_module_from_dir(directory, manifest.name)
         register = getattr(module, "register", None)
         if register is None:
@@ -84,11 +96,15 @@ def _resolve_register(entry: Dict[str, Any], manifest: PluginManifest):
     return register, os.path.dirname(getattr(module, "__file__", "") or "")
 
 
-def _entry_manifest(entry: Dict[str, Any]) -> PluginManifest:
+def _entry_manifest(entry: Dict[str, Any],
+                    instance_dir: Optional[str] = None) -> PluginManifest:
     if entry.get("path"):
-        return load_manifest(entry["path"])
+        return load_manifest(_entry_path(entry, instance_dir))
     if entry.get("manifest"):
-        return load_manifest(entry["manifest"])
+        mpath = entry["manifest"]
+        if not os.path.isabs(str(mpath)) and instance_dir:
+            mpath = os.path.join(instance_dir, str(mpath))
+        return load_manifest(mpath)
     spec = entry.get("entrypoint")
     if spec and ":" in spec:
         module_name = spec.split(":", 1)[0]
@@ -147,15 +163,21 @@ def load_bundle(instance_dir: str, read_only: bool = False,
     entries.extend(extra_entries or [])
     bundle = PluginBundle(registry=Registry(), config=config)
     for entry in entries:
-        manifest = _entry_manifest(entry)
-        _check_policy(instance_dir, manifest)
+        manifest = _entry_manifest(entry, instance_dir)
         if manifest.runtime == "process":
+            if not manifest.path and entry.get("path"):
+                manifest.path = _entry_path(entry, instance_dir)
+            _check_policy(instance_dir, manifest)
             from .host import ProcessPlugin
             plugin = ProcessPlugin(manifest, config=entry.get("config") or {})
+            bundle.process_plugins.append(plugin)
             record = plugin.record
             bundle.registry.add(record)
             continue
-        register, directory = _resolve_register(entry, manifest)
+        register, directory = _resolve_register(entry, manifest,
+                                                instance_dir)
+        manifest.path = manifest.path or directory
+        _check_policy(instance_dir, manifest)
         ctx = PluginContext(manifest, instance_dir,
                             config=entry.get("config") or {},
                             read_only=read_only)
@@ -172,9 +194,17 @@ def load_bundle(instance_dir: str, read_only: bool = False,
             raise PluginError(
                 f"{manifest.name}: registration failed: "
                 f"{type(exc).__name__}: {exc}") from exc
-        manifest.path = manifest.path or directory
         bundle.registry.add(ctx.record)
     return bundle
+
+
+def close_bundle(bundle) -> None:
+    """Shut down any out-of-process plugins owned by a bundle (best effort)."""
+    for plugin in list(getattr(bundle, "process_plugins", None) or []):
+        try:
+            plugin.shutdown()
+        except Exception:                                  # noqa: BLE001
+            pass
 
 
 def attach_provider(inst, spec: Optional[str] = None) -> None:

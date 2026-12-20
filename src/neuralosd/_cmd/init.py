@@ -178,9 +178,24 @@ neuralosd plugin doctor --instance-dir .
                                           budget=30.0, save=True)
             print("\n" + gate["summary_line"])
             print(f"  evals: {gate['status']} (plugin source — unverified)")
+            if gate.get("status") == "failed":
+                raise SystemExit(
+                    "error: build eval failed — the instance is labelled "
+                    "evals.status=failed in instance.json")
+        except SystemExit:
+            raise
         except Exception as e:                       # noqa: BLE001
-            print(f"\nbuild eval: could not run "
-                  f"({type(e).__name__}: {str(e)[:160]})")
+            msg = f"{type(e).__name__}: {str(e)[:160]}"
+            print(f"\nbuild eval: could not run ({msg})")
+            try:
+                from .. import evalgen as _eg
+                _std.update_manifest(out, evals={
+                    "framework": _eg.FRAMEWORK, "status": "failed",
+                    "ok": False, "problems": [f"build eval crashed: {msg}"],
+                    "checked_at": _eg._now_iso()})
+            except OSError:
+                pass
+            raise SystemExit(f"error: build eval could not run: {msg}")
     print(f"instance '{a.name or name}' scaffolded at {out}")
     print(f"  plugin source — {name} ({len(probes)} probe(s))")
     print(f"  catalog       — {os.path.join(out, 'source.json')}")
@@ -244,6 +259,20 @@ def run(a):
     _write_bridge(out, src, info, extras=extras, join_on=join_on)
     _write_probes(out, a.name, info, extras=extras, join_on=join_on)
     eval_meta = _write_banks(out, info, src=src)
+    if extras:
+        skip = [p for p in ("count_in", "joined_count")
+                if p in (eval_meta.get("unverified_probes") or [])]
+        if skip:
+            eval_meta["skip_execute_probes"] = skip
+        extra_sources = []
+        for e in extras:
+            epath = e.get("path") or e.get("_path") or e.get("url")
+            sha = None
+            if epath and os.path.isfile(str(epath)):
+                from ..evalgen import _sha256
+                sha = _sha256(str(epath))
+            extra_sources.append({"source": epath, "sha256": sha})
+        eval_meta["extra_sources"] = extra_sources
     _write_readme(out, a.name, src, info)
     _std.scaffold_standard(
         out, name=a.name, generator="neuralosd init",
@@ -305,6 +334,21 @@ def run(a):
     # any source, and it tells the author immediately which probes are dead,
     # which need an argument the trigger cannot supply, and whether the
     # traps still refuse.
+    if getattr(a, "no_eval", False):
+        try:
+            from .. import evalgen
+            _std.update_manifest(out, evals={
+                "framework": evalgen.FRAMEWORK, "status": "skipped",
+                "ok": None, "reason": "--no-eval",
+                "oracle_items": len([i for i in (eval_meta.get("items") or [])
+                                     if (i.get("oracle") or {}).get("value")
+                                     is not None]),
+                "verified_probes": eval_meta.get("verified_probes") or [],
+                "unverified_probes": eval_meta.get("unverified_probes") or [],
+                "baseline": None,
+            })
+        except OSError:
+            pass
     if not getattr(a, "no_eval", False):
         try:
             from .. import evalgen
@@ -341,8 +385,17 @@ def run(a):
         except SystemExit:
             raise
         except Exception as e:                           # noqa: BLE001
-            print(f"\nbuild eval: could not run "
-                  f"({type(e).__name__}: {str(e)[:160]})")
+            msg = f"{type(e).__name__}: {str(e)[:160]}"
+            print(f"\nbuild eval: could not run ({msg})")
+            try:
+                from .. import evalgen as _eg
+                _std.update_manifest(out, evals={
+                    "framework": _eg.FRAMEWORK, "status": "failed",
+                    "ok": False, "problems": [f"build eval crashed: {msg}"],
+                    "checked_at": _eg._now_iso()})
+            except OSError:
+                pass
+            raise SystemExit(f"error: build eval could not run: {msg}")
 
 
 def _write_banks(out, info, src=None):

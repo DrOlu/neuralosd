@@ -108,12 +108,25 @@ in-memory and expires with its token.
 | `write_frozen` | a change freeze is on |
 | `write_capped` | the daily apply cap is reached |
 | `write_refused` | a policy hook refused |
+| `write_failed` | the write probe returned an error or raised; the plan stays planned and no apply row is written |
+| `write_ticket_required` | `require_ticket` is set and no change/incident reference was supplied |
 | `write_not_reversible` | undo with no declared undo |
 | `write_no_target` | undo with no recorded target |
 | `write_journal_corrupt` | damage in the middle of the journal |
 
 A refused apply is written to `write_exceptions.jsonl` with why it was refused
 and what was proposed. It is **queued, never retried**.
+
+`require_ticket` is enforced at both `plan` and `apply`: supply the reference
+in an argument whose name names a ticket/change/incident (for example
+`ticket`, `ticket_id`, `change_id`) or include a change/incident identifier
+(`CHG-1234`, `INC0123456`, `REQ-…`, `TKT-…`, `RITM…`, `PRJ-…`, `CR-…`) in
+the question. A write probe that raises or returns `{"error": ...}` is
+journaled as an `error` transition and reported as `mode: refused` with
+`refusal_reason: write_failed`; its plan is NOT marked applied and can be
+retried after the failure is fixed. Policy hooks run before every execution
+path (deterministic reads, confirmed probes, write plan/apply, and direct
+HTTP `/probes/<name>/run`), so a hook refusal is a refusal, never a warning.
 
 The journal and the exception queue both tolerate a torn trailing append — the
 normal result of a crash mid-write. Damage anywhere else is reported as

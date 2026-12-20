@@ -1196,9 +1196,13 @@ def main():
         deploy.run(a)
     elif a.command == "ask":
         from ._cmd import ask
-        ask.run(a)
+        _rc = ask.run(a)
+        if _rc:
+            raise SystemExit(_rc)
     elif a.command == "serve":
-        if getattr(a, "instances_dir", None):
+        if getattr(a, "instance_dir", None) and getattr(a, "instances_dir", None):
+            ap.error("serve accepts --instance-dir or --instances-dir, not both")
+        elif getattr(a, "instances_dir", None):
             from ._cmd import serve as serve_mod
             serve_mod.run_multi(a)
         else:
@@ -1226,7 +1230,9 @@ def main():
         eval_cmd.run(a)
     elif a.command == "calibrate":
         from ._cmd import calibrate
-        calibrate.run(a)
+        _rc = calibrate.run(a)
+        if _rc:
+            raise SystemExit(_rc)
     elif a.command == "gaps":
         from ._cmd import gaps
         gaps.run(a)
@@ -1334,7 +1340,9 @@ def main():
         raise SystemExit(scrub.run(a))
     elif a.command == "audit":
         from ._cmd import audit
-        audit.run(a)
+        _rc = audit.run(a)
+        if _rc:
+            raise SystemExit(_rc)
     elif a.command == "mesh":
         if getattr(a, "mesh_cmd", None) == "gossip-push":
             from .loop import cluster_gaps, export_fingerprints, gossip_push

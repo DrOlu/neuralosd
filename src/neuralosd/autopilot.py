@@ -46,12 +46,7 @@ _LEDGER_CACHE: Dict[str, Any] = {}
 
 @contextlib.contextmanager
 def _instance_file_lock(instance_dir: str):
-    """Cross-process lock beside the ledger (fcntl on POSIX; no-op elsewhere)."""
-    try:
-        import fcntl
-    except ImportError:                             # Windows: process lock only
-        yield
-        return
+    """Cross-process lock beside the ledger (fcntl POSIX, msvcrt Windows)."""
     path = os.path.join(instance_dir, ".auto_extend.lock")
     try:
         fh = open(path, "a+", encoding="utf-8")
@@ -59,13 +54,46 @@ def _instance_file_lock(instance_dir: str):
         yield
         return
     try:
-        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
-        yield
-    finally:
         try:
-            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
-        except OSError:
-            pass
+            import fcntl
+        except ImportError:
+            try:
+                import msvcrt
+            except ImportError:
+                yield
+                return
+            try:
+                fh.seek(0, os.SEEK_END)
+                if fh.tell() == 0:
+                    fh.write(" ")
+                    fh.flush()
+                while True:
+                    try:
+                        fh.seek(0)
+                        msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)
+                        break
+                    except OSError:
+                        time.sleep(0.05)
+                try:
+                    yield
+                finally:
+                    try:
+                        fh.seek(0)
+                        msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+                    except OSError:
+                        pass
+            finally:
+                pass
+            return
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            try:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+            except OSError:
+                pass
+    finally:
         fh.close()
 
 
@@ -368,17 +396,34 @@ class AutoExtender:
         place means the newly built probe is visible without restart.
         """
         from ._cmd._common import load_instance
-        new = load_instance(self.instance_dir)
         old = self.instance
         old_router = getattr(old, "router", None)
+        new = load_instance(
+            self.instance_dir,
+            with_model=getattr(old_router, "model_fallback", None) is not None,
+            model_provider=getattr(old, "_model_provider", None),
+            plugin_dirs=getattr(old, "_plugin_dirs", None))
+        try:
+            from .plugins.loader import close_bundle
+            close_bundle(getattr(old, "plugins", None))
+        except Exception:                           # noqa: BLE001
+            pass
         new_router = new.router
         if old_router is not None:
             for attr in ("confirm_store", "model_fallback",
-                         "strict_discards", "pii_mask", "ttl"):
+                         "strict_discards", "pii_mask", "ttl",
+                         "audit_file", "audit_source", "audit_sinks",
+                         "policy_hooks", "plugin_provenance", "max_rows",
+                         "max_result_bytes", "min_question_coverage",
+                         "floor", "margin"):
                 if hasattr(old_router, attr):
                     setattr(new_router, attr, getattr(old_router, attr))
         old.probes = new.probes
         old.router = new_router
+        for attr in ("plugins", "plugin_provenance", "_plugin_dirs",
+                     "_model_provider"):
+            if hasattr(new, attr):
+                setattr(old, attr, getattr(new, attr))
         try:
             if getattr(old, "state_dir", None) is None:
                 old.state_dir = new.state_dir

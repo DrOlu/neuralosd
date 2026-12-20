@@ -1,5 +1,5 @@
 <div class="raft-hero" markdown="0">
-<p class="raft-eyebrow">Verified agent runtime &middot; v3.11.32</p>
+<p class="raft-eyebrow">Verified agent runtime &middot; v3.11.33</p>
 <h1>The model picks.<br>The runtime verifies.<br>The code answers.</h1>
 <p class="raft-lede">neuralOSd is an offline, on-device data-answering runtime that refuses
 what it cannot verify, accounts for what it excludes, and ships with its own tests.
@@ -163,6 +163,19 @@ conversation before every question. Before this, all questions joined one
 thread: on a 24-question check the shipped path picked the right probe 7
 times; with a reset it picked 18. macOS binaries are Arm-only from this
 release.
+
+## What's new in 3.11.33 — full runtime audit
+
+A whole-repo audit fixed false positives/negatives, implicit state-machine
+holes and edge cases across the router, writes, build evals, API/MCP
+surfaces, plugins, autopilot and source connectors. Highlights: policy hooks
+enforced on every execution path; failed writes and missing change tickets
+refused without marking a plan applied; signature defaults and strict
+argument bounds respected; caches bypassed under per-request PII policy and
+`use_cache=False`; clean POST desync handling and plan-scoped idempotency;
+OpenAPI exposes plan diff/exceptions/ack; multi-instance rejects traversal
+and oversized bodies; syslog tails newest-first with ISO timestamps; sidecar
+and reload races fixed. See [Changelog](changelog.md).
 
 ## What's new in 3.11.32 — eval-first builds with source-truth gates
 

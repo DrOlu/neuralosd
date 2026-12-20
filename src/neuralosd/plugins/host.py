@@ -52,9 +52,14 @@ class ProcessPlugin:
         self.record = PluginRecord(manifest=manifest)
         self._lock = threading.Lock()
         self._next_id = 1
+        self._closed = False
         self._failed = None
         env = {"PATH": os.environ.get("PATH", ""),
                "PYTHONUNBUFFERED": "1", "LANG": os.environ.get("LANG", "C.UTF-8")}
+        for key in ("SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC",
+                    "TEMP", "TMP", "PATHEXT"):
+            if os.environ.get(key):
+                env[key] = os.environ[key]
         try:
             self.proc = subprocess.Popen(
                 manifest.command, cwd=manifest.path or None, env=env,
@@ -62,11 +67,19 @@ class ProcessPlugin:
                 stderr=subprocess.DEVNULL, text=True, bufsize=1)
         except OSError as exc:
             raise PluginError(f"{manifest.name}: cannot start plugin: {exc}")
-        init = self._request("init", {"config": self.config,
-                                      "permissions": manifest.permissions},
-                             timeout=30)
-        if not isinstance(init, dict):
-            raise PluginError(f"{manifest.name}: init returned no object")
+        try:
+            init = self._request("init", {"config": self.config,
+                                          "permissions": manifest.permissions},
+                                 timeout=30)
+            if not isinstance(init, dict):
+                raise PluginError(f"{manifest.name}: init returned no object")
+        except BaseException:
+            try:
+                self.proc.kill()
+                self.proc.wait(timeout=5)
+            except Exception:                              # noqa: BLE001
+                pass
+            raise
         prefix = _slug(manifest.name)
         for spec in init.get("probes") or []:
             self._add_probe(spec, prefix)
@@ -162,9 +175,12 @@ class ProcessPlugin:
             return {"ok": False, "error": str(exc)}
 
     def shutdown(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
         try:
             self._request("shutdown", {}, timeout=5)
-        except PluginError:
+        except (PluginError, Exception):
             pass
         try:
             self.proc.terminate()
