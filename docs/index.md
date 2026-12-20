@@ -1,5 +1,5 @@
 <div class="raft-hero" markdown="0">
-<p class="raft-eyebrow">Verified agent runtime &middot; v3.11.31</p>
+<p class="raft-eyebrow">Verified agent runtime &middot; v3.11.32</p>
 <h1>The model picks.<br>The runtime verifies.<br>The code answers.</h1>
 <p class="raft-lede">neuralOSd is an offline, on-device data-answering runtime that refuses
 what it cannot verify, accounts for what it excludes, and ships with its own tests.
@@ -163,6 +163,19 @@ conversation before every question. Before this, all questions joined one
 thread: on a 24-question check the shipped path picked the right probe 7
 times; with a reset it picked 18. macOS binaries are Arm-only from this
 release.
+
+## What's new in 3.11.32 — eval-first builds with source-truth gates
+
+`neuralosd init` now reads the source independently and writes source-derived
+golden **value oracles** with receipts (count, sum, average, distinct set,
+breakdown total, paraphrase variants). A build gate replays them, runs the
+build eval (routing, traps, cold execution, paraphrase), saves
+`build_eval.json`, and marks `instance.json` `evals.status` as `verified` /
+`unverified` / `failed` — failing init on a wrong value, data-health failure,
+probe error or answered trap. Validation results that fail all records or
+fall below 95% coverage fail closed; `eval --check-source` detects source
+drift; pi builds return an oracle/routing-only verification receipt. See
+[Build evals](evals.md).
 
 ## What's new in 3.11.31 — one standard instance home
 

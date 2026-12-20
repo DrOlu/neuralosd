@@ -192,8 +192,27 @@ def write_manifest(instance_dir: str, *, name: Optional[str] = None,
     return manifest
 
 
+def update_manifest(instance_dir: str, **fields) -> Optional[Dict[str, Any]]:
+    """Merge arbitrary fields into instance.json (best effort)."""
+    if not os.path.isdir(instance_dir):
+        return None
+    manifest = read_manifest(instance_dir) or {
+        "schema": STANDARD_SCHEMA,
+        "standard_version": STANDARD_VERSION,
+        "name": os.path.basename(os.path.abspath(instance_dir)),
+    }
+    manifest.update(fields)
+    manifest["schema"] = STANDARD_SCHEMA
+    manifest["standard_version"] = STANDARD_VERSION
+    manifest["updated_at"] = _now()
+    _write_json(os.path.join(instance_dir, MANIFEST_NAME), manifest)
+    return manifest
+
+
 def touch_manifest(instance_dir: str, *, event: str = "build",
-                   generator: str = "pi") -> Optional[Dict[str, Any]]:
+                   generator: str = "pi",
+                   extra: Optional[Dict[str, Any]] = None
+                   ) -> Optional[Dict[str, Any]]:
     """Record a build event in the manifest, creating a minimal one if absent.
 
     Returns the updated manifest, or None when the manifest cannot be written
@@ -203,18 +222,21 @@ def touch_manifest(instance_dir: str, *, event: str = "build",
         return None
     existing = read_manifest(instance_dir) or {}
     now = _now()
-    extra = {k: v for k, v in existing.items()
-             if k not in ("schema", "standard_version", "name", "kind",
-                          "source", "generator", "created_at", "updated_at",
-                          "neuralosd_version", "last_build")}
-    extra["last_build"] = {"at": now, "event": event, "generator": generator}
+    unknown = {k: v for k, v in existing.items()
+               if k not in ("schema", "standard_version", "name", "kind",
+                            "source", "generator", "created_at", "updated_at",
+                            "neuralosd_version", "last_build")}
+    last = {"at": now, "event": event, "generator": generator}
+    if extra:
+        last.update(extra)
+    unknown["last_build"] = last
     return write_manifest(
         instance_dir,
         name=existing.get("name"),
         generator=existing.get("generator") or generator,
         kind=existing.get("kind") or "probes",
         source=existing.get("source"),
-        extra=extra)
+        extra=unknown)
 
 
 # ── standard files ─────────────────────────────────────────────────────────

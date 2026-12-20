@@ -141,6 +141,12 @@ def _execute(meta, kwargs, shapes_map, budget_left):
     row: Dict[str, Any] = {"execute": "empty" if empty else "ok",
                            "reason": None, "rows": _rows(out),
                            "bytes": _bytes(out), "ms": ms, "shape": None}
+    if not empty:
+        from .oracles import result_health
+        health = result_health(out)
+        if health:
+            row.update({"execute": "error",
+                        "reason": "; ".join(health)[:200]})
     expected = (shapes_map or {}).get(meta.name)
     if expected is not None and not empty:
         # The freeze is what a CLIENT sees; compare like with like. `_rows`/

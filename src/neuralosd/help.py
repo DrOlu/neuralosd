@@ -51,7 +51,7 @@ def _t(summary, description, usage, examples, *, exits=None, safety=None,
 
 TOPICS = {
     "init": _t(
-        "Scaffold a new standard instance from a data source.",
+        "Scaffold a new standard instance from a data source, evaluated first.",
         """Creates an instance directory from a CSV, JSON, SQLite, XLSX, syslog
 or database URL: it profiles the source, writes a starter `probes.py`,
 `bridge.py`, `golden.json`, `traps.json`, `README.md` and the standard
@@ -59,15 +59,21 @@ manifest `instance.json` (`neuralosd.instance/1`). Without `--out` the
 instance is created in the user's instance home at
 `~/neuralos-instances/<name>` (override the home with
 `$NEURALOSD_INSTANCES_HOME`); `--out` is only for explicit custom paths.
-Run `ask` against the new directory immediately — scaffolded probes answer
-without an edit first. Use `--extra-source` to join a second source, and
-`--packages` when a source needs a host library. `--source
-plugin:NAME:SPEC --plugin-dir DIR` scaffolds an instance whose probes come
-from a source plugin (the plugin must expose profile(spec) and probes(spec)).
-After writing the files it prints a ROUTING build-eval: which probes win
-their own trigger, whether the traps refuse, and any probe whose required
-argument its trigger cannot supply (`--no-eval` skips it). Nothing is
-executed — run `neuralosd eval DIR --execute` for cold-run measurements.""",
+Eval-first: after profiling, it reads the source independently and writes
+`golden.json` with source-derived VALUE ORACLES and receipts (expected
+counts, sums, averages, distinct sets, breakdown totals; source sha256 and
+method). Then the BUILD GATE replays those oracle cases, runs the build eval
+(routing, traps, execution, paraphrase; saves `build_eval.json` as the
+regression baseline) and records `evals.status` in the manifest:
+`verified`, `unverified` (live API/browser/plugin/log sources that cannot be
+read independently at build time — probes listed as unverified), or
+`failed` (a wrong value, data-health failure, execution error or answered
+trap — exit 1 with the failure labelled in the manifest). Use
+`--extra-source` to join a second source, and `--packages` when a source
+needs a host library. `--source plugin:NAME:SPEC --plugin-dir DIR` scaffolds
+an instance whose probes come from a source plugin. `--no-eval` skips the
+gate (and does not save a baseline); run `neuralosd eval DIR --execute
+--check-source` later.""",
         "neuralosd init --source SRC --name NAME [--out DIR] "
         "[--plugin-dir DIR] [options]",
         ["neuralosd init --source ./sales_2024.csv --name global-sales",
@@ -88,7 +94,9 @@ executed — run `neuralosd eval DIR --execute` for cold-run measurements.""",
 created at install/first run and by the npm installer. This command lists
 those instances and checks the standard layout: `instance.json`
 (`neuralosd.instance/1` manifest), `probes.py` or `needle_menu.json`,
-`golden.json`, `traps.json` and `README.md`. `--check` exits 1 for any
+`golden.json`, `traps.json` and `README.md`, plus the build-time evaluation
+record in `instance.json` (`evals.status` verified/unverified/failed,
+oracle counts, source digest, baseline path). `--check` exits 1 for any
 nonstandard instance; `--fix` adds missing standard files without
 overwriting anything that already exists (legacy instance adoption).
 `--json` prints the full machine-readable report.""",
@@ -520,12 +528,15 @@ and `diff` can show what changed.""",
         see=["ask", "diff"], mutates=True),
 
     "golden": _t(
-        "Run (or extend) the golden question bank.",
-        """The routing regression test: every golden case must map to its
-expected probe, or refuse when expected. Exit 1 on any mismatch makes it a
-CI gate. Adding a case requires `--record` with `--question ...
---expect-probe ...`; without `--record` those flags are ignored and the
-existing bank is re-run.""",
+        "Run (or extend) the golden question bank (routing + value oracles).",
+        """The regression test: every golden case must map to its expected
+probe, or refuse when expected, and a case with an `oracle` receipt must
+also return the expected value (typed shapes count/number/text/date/set).
+`neuralosd init` writes source-derived oracle cases with receipts (who, when,
+source, method, dataset sha256) for independently readable sources. Exit 1
+on any mismatch makes it a CI gate. Adding a case requires `--record` with
+`--question ... --expect-probe ...`; without `--record` those flags are
+ignored and the existing bank is re-run.""",
         "neuralosd golden --dir DIR [--record --question Q --expect-probe P | "
         "--expect-refusal] [options]",
         ["neuralosd golden --dir ./global-sales",
@@ -599,20 +610,26 @@ routings the run PROVED to golden.json as expect_probe cases — never a value.
 the same winner, which catches a trigger that only works verbatim.
 --save writes build_eval.json; --compare exits 1 when a previously routable
 probe stops routing, an executed probe errors, a result shape drifts, or a
-trap is answered. Shape drift is compared in the CLIENT envelope that
-`neuralosd shapes` froze — a dict result is the one-row list the router
-returns — so the two commands cannot disagree.""",
+trap is answered. `--check-source` compares the source digest recorded in
+`instance.json` at build time with the source on disk now and exits 1 when
+it changed (re-run `init` or re-verify after source changes). A probe that
+returns all-validation-failed or <95% validation coverage counts as an
+execution error (fail closed). Shape drift is compared in the CLIENT
+envelope that `neuralosd shapes` froze — a dict result is the one-row list
+the router returns — so the two commands cannot disagree.""",
         "neuralosd eval DIR [--execute] [--budget SECONDS] "
         "[--question NAME=QUESTION ...] [--paraphrase] [--seed-golden] "
-        "[--save] [--compare] [--json]",
+        "[--save] [--compare] [--check-source] [--json]",
         ["neuralosd eval ./global-sales",
          "neuralosd eval ./global-sales --execute --budget 120",
          "neuralosd eval ./global-sales --paraphrase",
          "neuralosd eval ./global-sales --seed-golden --save",
+         "neuralosd eval ./global-sales --execute --compare --check-source",
          "neuralosd eval ./global-sales --compare --json"],
         exits="0 the build passes; 1 a dead or refused probe, an "
               "unextractable required argument, an executed-probe error, "
-              "shape drift, an answered trap, or a --compare regression",
+              "shape drift, an answered trap, a --compare regression, or "
+              "--check-source found the source changed",
         safety="--execute runs read-only probes once (confirm=True skipped); "
                "nothing is cached or audited. --seed-golden writes routing "
                "cases only, never a value.",

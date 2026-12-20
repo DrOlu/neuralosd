@@ -691,6 +691,23 @@ files; `survey(home)` / `list_instances(home)` back `neuralosd instances`.
 `touch_manifest(instance_dir, event=...)` records `last_build` after a
 verified pi build.
 
+#### `evalgen` — eval-first build oracles and gate
+
+`neuralosd.evalgen` reads a local source independently of the generated
+bridge (`read_source_rows`: delimited, json/jsonl, sqlite, xlsx, syslog, har,
+rea, plasma; live API/browser/plugin/external logs stay unverified),
+computes the expected answers (`build_golden_bank`: counts, sums, averages,
+distinct sets, breakdown totals plus paraphrase variants, each with an
+oracle receipt carrying `by`, `when`, `source`, `method`, `dataset_sha256`,
+`as_of`, `framework`), writes `golden.json` (`write_golden`), and runs
+`run_build_gate(instance_dir, src, info, eval_meta)`: golden replay with
+value oracles, `evaluate` (routing/traps/execution/paraphrase), baseline
+`build_eval.json`, and `evals` status in `instance.json`. `source_drift`
+compares the recorded digest with the source now for
+`neuralosd eval --check-source`. `oracles.result_health(results)` fails
+closed when a probe reports `validation.parsed == 0` with failures or
+coverage below 95%, and `oracles.check_answer` adds the `text_set` shape.
+
 #### `Router.lint(top=8, max_triggers=40) → Dict`
 
 Run the trigger collision linter. Returns `{"hard": [...], "soft": [...], "bloat": [...],

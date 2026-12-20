@@ -335,6 +335,7 @@ def build_capability(question, instance_dir, model=DEFAULT_MODEL,
     # warning, never attributed to the builder); only failures the new
     # probe INTRODUCED block the delivery.
     problems, pre_existing = [], []
+    oracle_checked = wrong_values = 0
     for bank_name in ("golden.json", "traps.json"):
         bp = os.path.join(instance_dir, bank_name)
         if not os.path.isfile(bp):
@@ -346,6 +347,9 @@ def build_capability(question, instance_dir, model=DEFAULT_MODEL,
             continue
         baseline = _bank_baseline.get(bank_name)
         summary = inst.golden_run(bank)
+        if bank_name == "golden.json":
+            oracle_checked += int(summary.get("value_checked") or 0)
+            wrong_values += int(summary.get("wrong_values") or 0)
         after_bad = summary["wrong"] + summary["answered_traps"]
         before_bad = None
         if baseline:
@@ -364,17 +368,25 @@ def build_capability(question, instance_dir, model=DEFAULT_MODEL,
                 "restored": True, "verified": False,
                 "pi_output": (pi_out or "")[-400:]}
 
-    _touch_manifest(instance_dir, "build")
+    receipt = {"level": "oracle" if oracle_checked else "routing_only",
+               "oracle_checked": oracle_checked,
+               "wrong_values": wrong_values}
+    if not oracle_checked:
+        receipt["not_verifiable"] = (
+            "no source-derived oracle cases in golden.json for this build; "
+            "routing and bank regressions were replayed")
+    _touch_manifest(instance_dir, "build", verification=receipt)
     return {"ok": True, "verified": True, "restored": False,
-            "pre_existing": pre_existing,
+            "pre_existing": pre_existing, "verification": receipt,
             "pi_output": (pi_out or "")[-400:]}
 
 
-def _touch_manifest(instance_dir, event):
+def _touch_manifest(instance_dir, event, **extra):
     """Refresh instance.json after a verified build; metadata only."""
     try:
         from .instances import touch_manifest
-        touch_manifest(instance_dir, event=event, generator="pi")
+        touch_manifest(instance_dir, event=event, generator="pi",
+                       extra=extra or None)
     except Exception:                                          # noqa: BLE001
         pass
 
@@ -591,7 +603,23 @@ def build_durable(question, instance_dir, model=DEFAULT_MODEL,
                 "pre_existing": pre_existing, "restored": True,
                 "verified": False, "storage": storage_path,
                 "pi_output": (pi_out or "")[-400:]}
-    _touch_manifest(instance_dir, "durable_build")
+    oracle_checked = 0
+    for bank_name in ("golden.json", "traps.json"):
+        bp = os.path.join(instance_dir, bank_name)
+        if os.path.isfile(bp):
+            try:
+                s2 = inst.golden_run(json.loads(open(
+                    bp, encoding="utf-8").read()))
+                oracle_checked += int(s2.get("value_checked") or 0)
+            except (ValueError, OSError):
+                pass
+    receipt = {"level": "oracle" if oracle_checked else "routing_only",
+               "oracle_checked": oracle_checked}
+    if not oracle_checked:
+        receipt["not_verifiable"] = (
+            "no source-derived oracle cases in golden.json for this build")
+    _touch_manifest(instance_dir, "durable_build", verification=receipt)
     return {"ok": True, "verified": True, "restored": False,
             "pre_existing": pre_existing, "storage": storage_path,
+            "verification": receipt,
             "request_id": rid, "pi_output": (pi_out or "")[-400:]}

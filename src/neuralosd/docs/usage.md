@@ -123,7 +123,12 @@ Without `--out`, an instance is created under the user's instance home at
 Every generated instance carries the standard layout: `instance.json`
 (`neuralosd.instance/1`), `probes.py`, `bridge.py`, `golden.json`,
 `traps.json` and `README.md`; `neuralosd instances --check` verifies it and
-`neuralosd instances --fix` adopts legacy instances.
+`neuralosd instances --fix` adopts legacy instances. `init` is eval-first:
+it derives golden value oracles from the source with receipts, replays them,
+runs the build eval (routing, traps, execution, paraphrase), saves
+`build_eval.json`, and records `evals.status`
+(`verified`/`unverified`/`failed`) in `instance.json` — a failed gate exits
+1. See [build evals](evals.md).
 
 For every data source it produces four kinds of probe:
 

@@ -343,6 +343,9 @@ def build_parser():
     p_ev.add_argument("--paraphrase", action="store_true",
                       help="route three phrasings of every probe's first "
                            "trigger and require the same winner")
+    p_ev.add_argument("--check-source", action="store_true",
+                      help="compare the source digest recorded at build time "
+                           "with the source now; exit 1 when it changed")
     p_ev.add_argument("--seed-golden", action="store_true",
                       help="append the routings this run PROVED to "
                            "golden.json (no values)")

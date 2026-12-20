@@ -48,6 +48,12 @@ def check_answer(shape, expected, actual):
             return False
         return str(actual).strip().casefold() == \
             str(expected).strip().casefold()
+    if shape in ("set", "text_set"):
+        if not isinstance(expected, (list, tuple)) or \
+                not isinstance(actual, (list, tuple)):
+            return False
+        norm = lambda xs: sorted(str(x).strip().casefold() for x in xs)
+        return norm(expected) == norm(actual)
     return False
 
 
@@ -96,6 +102,60 @@ def extract_answer(results, path=None):
 
     walk(results, "")
     if path:
+        # Precise walk from the root first. `results` is usually a one-item
+        # list wrapper ([{"count": N}]) because the client envelope tags one
+        # row; unwrap it when the requested key is inside that dict. This
+        # also returns a whole list/list field (e.g. "distinct") intact.
+        _MISS = object()
+
+        def _direct(node, dotted):
+            cur = node
+            import re as _re
+            for seg in dotted.split("."):
+                if not seg:
+                    continue
+                m = _re.match(r"^([^\[\]]+)((?:\[\d+\])*)$", seg)
+                if m:
+                    key, indices = m.group(1), m.group(2)
+                    if isinstance(cur, dict):
+                        if key not in cur:
+                            return _MISS
+                        cur = cur[key]
+                    elif isinstance(cur, list) and key.isdigit():
+                        i = int(key)
+                        if i >= len(cur):
+                            return _MISS
+                        cur = cur[i]
+                    else:
+                        return _MISS
+                elif seg.startswith("["):
+                    idx_match = _re.match(r"^\[(\d+)\]$", seg)
+                    if not idx_match or not isinstance(cur, list):
+                        return _MISS
+                    i = int(idx_match.group(1))
+                    if i >= len(cur):
+                        return _MISS
+                    cur = cur[i]
+                    indices = ""
+                else:
+                    return _MISS
+                for idx in _re.findall(r"\[(\d+)\]", indices):
+                    if not isinstance(cur, list):
+                        return _MISS
+                    i = int(idx)
+                    if i >= len(cur):
+                        return _MISS
+                    cur = cur[i]
+            return cur
+
+        got = _direct(results, path)
+        if got is _MISS and isinstance(results, list):
+            for item in results:
+                got = _direct(item, path)
+                if got is not _MISS:
+                    break
+        if got is not _MISS:
+            return got
         want = [p for p in path.split(".") if p]
         for dotted, v in leaves:
             parts = [p for p in (seg.split("[")[0]
@@ -103,10 +163,59 @@ def extract_answer(results, path=None):
             if parts == want:
                 return v
         return None
-    # candidate scan: numeric leaves first, then strings
+    # No path: a scan of every leaf — numeric leaves first, then strings.
     numerics = [v for _, v in leaves
                 if isinstance(v, (int, float)) and not isinstance(v, bool)]
     if numerics:
         return numerics
     strings = [v for _, v in leaves if isinstance(v, str) and v.strip()]
     return strings
+
+
+def result_health(results):
+    """Data-quality issues visible in a probe result envelope.
+
+    A bridge that reports its validation counts (the documented envelope
+    `{"validation": {"parsed": N, "failed": M}}`) must never look healthy
+    when every record failed validation or coverage fell below 95%. Such a
+    result is a data error, not a zero/empty answer. Returns a list of human
+    issue strings; empty means no validation metadata problem was found.
+    """
+    issues = []
+    seen = set()
+
+    def walk(node, path=""):
+        if len(seen) > 200:
+            return
+        if isinstance(node, dict):
+            val = node.get("validation")
+            if isinstance(val, dict):
+                parsed, failed = val.get("parsed"), val.get("failed")
+                if isinstance(parsed, (int, float)) and \
+                        isinstance(failed, (int, float)) and \
+                        not isinstance(parsed, bool) and \
+                        not isinstance(failed, bool):
+                    total = parsed + failed
+                    if total > 0:
+                        cov = float(parsed) / total
+                        key = (path, parsed, failed)
+                        if key not in seen:
+                            seen.add(key)
+                            if parsed == 0 and failed > 0:
+                                issues.append(
+                                    f"{path or 'result'}: all {int(failed)} "
+                                    "record(s) failed validation")
+                            elif cov < 0.95:
+                                issues.append(
+                                    f"{path or 'result'}: validation coverage "
+                                    f"{int(parsed)}/{int(total)} is below 95%")
+            for k, v in node.items():
+                if isinstance(v, (dict, list)):
+                    walk(v, f"{path}{k}.")
+        elif isinstance(node, list):
+            for i, v in enumerate(node[:50]):
+                if isinstance(v, (dict, list)):
+                    walk(v, f"{path}[{i}].")
+
+    walk(results)
+    return issues

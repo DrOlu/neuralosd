@@ -368,7 +368,12 @@ profiler step) and scaffolds a working standard instance. Without `--out`
 the instance is created under the user's instance home at
 `~/neuralos-instances/<name>` (override with `$NEURALOSD_INSTANCES_HOME`);
 every generated instance carries `instance.json` (`neuralosd.instance/1`),
-`golden.json`, `traps.json` and `README.md`. See [instances](instances.md).
+`golden.json`, `traps.json` and `README.md`. `init` is eval-first: it reads
+the source independently, writes source-derived golden value oracles with
+receipts, replays them, runs the build eval (routing, traps, execution,
+paraphrase), saves `build_eval.json`, and labels `evals.status` in the
+manifest (`verified` / `unverified` / `failed`; a failed gate exits 1). See
+[build evals](evals.md) and [instances](instances.md).
 Supported sources:
 
 | Source | Profile |

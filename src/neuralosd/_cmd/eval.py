@@ -61,6 +61,11 @@ def run(a):
                for p in baseline.get("probes", []) if p.get("question")]
               if baseline else None)
 
+    drift = None
+    if getattr(a, "check_source", False):
+        from ..evalgen import source_drift
+        drift = source_drift(a.dir)
+
     inst = load_instance(a.dir)
     report = evaluate(
         inst, a.dir,
@@ -70,6 +75,8 @@ def run(a):
         seed_golden=bool(getattr(a, "seed_golden", False)),
         check_questions=checks,
         paraphrase=bool(getattr(a, "paraphrase", False)))
+    if drift is not None:
+        report["source_drift"] = drift
 
     if getattr(a, "json", False):
         print(json.dumps(report, indent=2, ensure_ascii=False, default=str))
@@ -90,6 +97,14 @@ def run(a):
         print("\n" + summary_line(report))
         for warning in report["summary"]["warnings"]:
             print(f"  warning: {warning}")
+        if drift is not None:
+            if not drift.get("checked"):
+                print(f"  source drift: not checked "
+                      f"({drift.get('reason') or 'no digest'})")
+            elif drift.get("changed"):
+                print(f"  source drift: CHANGED — {drift.get('reason')}")
+            else:
+                print("  source drift: unchanged")
 
     if getattr(a, "save", False):
         path = save_report(a.dir, report)
@@ -97,6 +112,8 @@ def run(a):
             print(f"baseline written -> {path}")
 
     failed = not report["summary"]["ok"]
+    if drift is not None and drift.get("changed"):
+        failed = True
     if baseline is not None:
         delta = compare_reports(baseline, report)
         if not getattr(a, "json", False):

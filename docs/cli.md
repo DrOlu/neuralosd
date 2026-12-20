@@ -47,13 +47,27 @@ neuralosd init --source plugin:acme:events.csv --plugin-dir ./acme --name acme
 | `--since` / `--on` | Time-window hints for log/API sources |
 | `--packages` | Extra pip packages the generated probes may import |
 | `--plugin-dir DIR` | Load a source plugin for `--source plugin:NAME:SPEC` |
+| `--no-eval` | Skip the build gate and baseline (oracle golden is still written) |
+
+`init` records `evals` in `instance.json`: `status` is `verified` when
+source-derived oracle values matched, `unverified` for live API / browser /
+plugin / external-log sources that cannot be read independently at build
+time (with `unverified_probes`), or `failed` on a wrong value, data-health
+failure, probe error or answered trap. Oracle receipts carry `by`, `when`,
+`source`, `method`, `dataset_sha256` and `as_of`. See
+[build evals](evals.md).
 
 Without `--out` the instance lands in the standard instance home at
 `~/neuralos-instances/<name>` (override with `$NEURALOSD_INSTANCES_HOME`).
 Every generator — `init`, plugin sources, `plasma init` — writes the same
 standard layout: `instance.json` (`neuralosd.instance/1` manifest),
 `probes.py` (or `needle_menu.json` + `bridge.py`), `golden.json`,
-`traps.json`, `README.md`. See [instances](instances.md) and
+`traps.json`, `README.md`. `init` is eval-first: it reads the source
+independently, writes source-derived oracle golden cases with receipts,
+replays them, runs the build eval (routing, traps, execution, paraphrase),
+saves `build_eval.json`, and records `evals.status`
+(`verified`/`unverified`/`failed`) in `instance.json`; a failed gate exits 1.
+See [build evals](evals.md), [instances](instances.md) and
 [usage §3](usage.md#3-build-an-instance).
 
 ### `instances` — list and check the standard instance home
@@ -346,6 +360,7 @@ Cryptographic baselines for every probe's current observation — the reference 
 neuralosd eval ./global-sales                    # routing only — no probe runs
 neuralosd eval ./global-sales --execute --budget 120
 neuralosd eval ./global-sales --seed-golden --save
+neuralosd eval ./global-sales --execute --compare --check-source
 neuralosd eval ./global-sales --compare --json
 ```
 
@@ -370,11 +385,19 @@ skipped and `--budget` (seconds, default 60) bounds the battery.
   a shape drifts, or a trap is answered. Shape drift is compared in the
   CLIENT envelope `neuralosd shapes` froze — a dict result is the one-row
   list the router returns — so `eval` and `shapes` cannot disagree.
+- `--check-source` compares the `dataset_sha256` recorded in `instance.json`
+  at build time with the source on disk now; exit 1 when it changed.
+- A probe result reporting `validation.parsed == 0` with failures, or
+  validation coverage below 95%, is treated as an execution error (fail
+  closed).
 
-This is a **build health** report, not an accuracy score: without a truth
-oracle or a value receipt it cannot know whether a number is right. `init`
-runs the routing half automatically; `doctor` includes it as its `build`
-check.
+`neuralosd init` now runs the full build gate automatically: it writes
+source-derived value oracles into `golden.json`, replays them, runs this
+eval (execution + paraphrase), saves the `build_eval.json` baseline and
+records `evals.status` in `instance.json` (`verified` / `unverified` /
+`failed`). Value-level accuracy comes from `golden` oracle receipts and
+`truth`; `eval` remains the routing/serving/regression gate. `doctor`
+includes it as its `build` check.
 
 ### `golden` — run the golden question bank
 

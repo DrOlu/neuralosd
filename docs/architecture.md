@@ -156,7 +156,13 @@ gates. It is the deployable unit of neuralOS.
 
 Instances created by neuralosd live in one home, `~/neuralos-instances/<name>`
 (created at install/first run; override with `$NEURALOSD_INSTANCES_HOME`), and
-carry the standard manifest `instance.json` (`neuralosd.instance/1`).
+carry the standard manifest `instance.json` (`neuralosd.instance/1`), whose
+`evals` block records the eval-first build gate (`verified` / `unverified` /
+`failed`, oracle counts, source digest, baseline). Build-time evals are
+produced by `neuralosd.evalgen`: independent source readers derive golden
+value oracles (count/sum/average/distinct set/breakdown total + paraphrase
+variants), which `init` replays before accepting the instance. See
+[build evals](evals.md).
 
 ```
 ~/neuralos-instances/my_instance/

@@ -273,7 +273,7 @@ def apply_feedback(instance_dir):
 
 def record_golden(instance_dir, q, expect_probe=None, expect_refusal=False,
                   value=None, by=None, source=None, method=None, ts=None,
-                  shape=None, weight=1.0, risk=None):
+                  shape=None, weight=1.0, risk=None, path=None):
     """Append a golden item WITH its receipt: who verified the expected
     value, when, from what source, and how. An oracle value without these
     four fields is a number nobody can defend.
@@ -282,10 +282,12 @@ def record_golden(instance_dir, q, expect_probe=None, expect_refusal=False,
     the ANSWER against the value — not just the routing (v2.4.0)."""
     golden_path = os.path.join(instance_dir, "golden.json")
     bank = _load_bank(golden_path)
-    item = {"q": q, "oracle": {"value": value, "by": by,
-                               "when": ts if ts is not None else time.time(),
-                               "source": source, "method": method,
-                               "shape": shape},
+    oracle = {"value": value, "by": by,
+              "when": ts if ts is not None else time.time(),
+              "source": source, "method": method, "shape": shape}
+    if path:
+        oracle["path"] = path
+    item = {"q": q, "oracle": oracle,
             "weight": max(0.0, float(weight or 1.0))}
     if risk:
         item["risk"] = str(risk)

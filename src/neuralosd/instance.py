@@ -241,6 +241,13 @@ class Instance:
                 # VALUE-LEVEL ORACLE (v2.4.0): routing right is not enough —
                 # a golden case with a typed oracle asserts the ANSWER too.
                 ok_value = None
+                if ok and answered:
+                    from .oracles import result_health
+                    health = result_health(env.get("results"))
+                    if health:
+                        ok = False
+                        print(f"FAIL  RESULT HEALTH  {q!r} -> {probe}: "
+                              f"{'; '.join(health)}")
                 if ok:
                     o = item.get("oracle") or {}
                     if o.get("value") is not None:
@@ -248,10 +255,13 @@ class Instance:
                         shape = o.get("shape") or "count"
                         actual = extract_answer(env.get("results"),
                                                 o.get("path"))
-                        cands = actual if isinstance(actual, list) \
-                            else [actual]
-                        ok_value = any(check_answer(shape, o["value"], c)
-                                       for c in cands)
+                        if shape in ("set", "text_set"):
+                            ok_value = check_answer(shape, o["value"], actual)
+                        else:
+                            cands = actual if isinstance(actual, list) \
+                                else [actual]
+                            ok_value = any(check_answer(shape, o["value"], c)
+                                           for c in cands)
                         value_checked += 1
                         if not ok_value:
                             ok = False

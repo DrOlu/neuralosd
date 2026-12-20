@@ -1,5 +1,45 @@
 # Changelog
 
+## 3.11.32 — eval-first builds: source-derived oracles + build gate
+
+- **Source-derived golden oracles at build time.** `neuralosd init` reads the
+  source independently (`evalgen.read_source_rows`: csv/tsv, json/jsonl,
+  sqlite, xlsx, syslog, har, rea, plasma) and writes `golden.json` cases
+  with typed value oracles and receipts (`by`, `when`, `source`, `method`,
+  `dataset_sha256`, `as_of`, `framework`) for row_count, distinct sets,
+  totals, averages and breakdown totals, plus paraphrase variants. Live
+  API/browser/plugin/external-log sources are labelled `unverified` with the
+  probe list instead of silently claiming success.
+- **Build gate.** After scaffolding, `init` replays the oracle golden bank,
+  runs the build eval (routing, traps, cold probe execution, paraphrase),
+  saves `build_eval.json` as regression baseline, and records `evals.status`
+  (`verified` / `unverified` / `failed`) with details in `instance.json`.
+  A failed gate exits non-zero and labels the manifest.
+- **Fail-closed validation and data health.** `oracles.result_health` treats
+  `validation.parsed == 0` with failures or <95% coverage as an error in
+  golden replay, build eval and probe execution; an empty independent read
+  against a non-empty profile fails the build.
+- **Oracle toolkit improvements.** `oracles.extract_answer` handles indexed
+  paths (`rows[0].region`) and preserves list fields (`distinct`);
+  `check_answer` gains the `text_set` shape; `record_golden` accepts `path`.
+- **Regression/drift gates.** `neuralosd eval --check-source` compares the
+  recorded `dataset_sha256` with the source now and exits 1 on change;
+  `--compare` uses the build baseline saved by init.
+- **Pi build verification receipt.** `build_capability` reports
+  `verification: {level: oracle|routing_only, oracle_checked, wrong_values,
+  not_verifiable?}` and records it under `last_build.verification`.
+- **Generated bridge fix.** Pretty-printed `.json` arrays are now read as
+  JSON (previously parsed line-by-line as JSONL).
+- **Docs/help.** New `evals` topic and `docs/evals.md` on the site; updated
+  `init`, `eval`, `golden`, `instances`, CLI reference, usage, architecture,
+  reference, README and index.
+- Tests: `tests/test_build_evals.py` (21 tests) covers independent readers,
+  oracle arithmetic, init oracle receipts/gate, pretty JSON, sqlite/xlsx,
+  unverified labelling, wrong-value failure and exit, data-health failure,
+  result health and fail-closed golden/eval, indexed/set oracle paths,
+  source drift + `--check-source`, baseline compare, and pi oracle/routing
+  receipts. Full suite: 2151 passed, 3 skipped.
+
 ## 3.11.31 — one standard instance home (`~/neuralos-instances`) + autopilot polish
 
 3.11.30 was superseded: its new home tests set only `HOME`, which fails on

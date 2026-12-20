@@ -262,6 +262,14 @@ The declaration is enforced, not advisory. Since 3.11.0 the runtime:
   `golden.json`, `traps.json` and `README.md`. `neuralosd init` defaults to
   `~/neuralos-instances/<name>`; `neuralosd instances [--check|--fix]` lists,
   validates and adopts instances. See [instances](docs/instances.md).
+- **eval-first builds** (3.11.32): `neuralosd init` reads the source
+  independently and writes source-derived golden value oracles with receipts,
+  then runs a build gate (golden replay, routing/traps/execution/paraphrase,
+  baseline `build_eval.json`) and records `evals.status`
+  (`verified`/`unverified`/`failed`) in `instance.json`, exiting 1 on a
+  failed gate. Validation failure/coverage <95% fails closed;
+  `neuralosd eval --check-source` catches source drift; pi builds return a
+  verification receipt. See [build evals](docs/evals.md).
 
 ## Chains (multi-step answers)
 

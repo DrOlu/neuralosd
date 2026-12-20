@@ -52,7 +52,7 @@ Every generator (`neuralosd init` for every source kind, plugin sources,
   "generator": "neuralosd init",
   "created_at": "2026-12-19T10:00:00Z",
   "updated_at": "2026-12-19T10:00:00Z",
-  "neuralosd_version": "3.11.31"
+  "neuralosd_version": "3.11.32"
 }
 ```
 
@@ -68,8 +68,13 @@ Credentials in a source DSN or URL are redacted (`user:pass@host` →
 | `README.md` | yes | What the instance answers and how to run it |
 
 A verified pi build (`neuralosd build`, `ask --auto-extend`) refreshes
-`instance.json` with a `last_build` record and is forbidden from editing the
-manifest or the banks.
+`instance.json` with a `last_build` record (including its verification
+receipt) and is forbidden from editing the manifest or the banks.
+
+`neuralosd init` also records its build-time evaluation under `evals` in the
+manifest: `status` (`verified` / `unverified` / `failed`), oracle counts,
+verified/unverified probe lists, `source_sha256`, and the baseline path. See
+[build evals](evals.md).
 
 ## `neuralosd instances`
 
