@@ -851,7 +851,8 @@ class Handler(BaseHTTPRequestHandler):
                 result.get("error") or "refused",
                 extra={"refusal_reason": result.get("refusal_reason"),
                        "write": result.get("write")})
-        if isinstance(result, dict) and result.get("error"):
+        from .oracles import error_message
+        if isinstance(result, dict) and error_message(result.get("error")):
             raise _HttpError(404, "not_found", result["error"])
         result = dict(result) if isinstance(result, dict) else {
             "result": result}

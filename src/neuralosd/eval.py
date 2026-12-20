@@ -139,12 +139,17 @@ def _execute(meta, kwargs, shapes_map, budget_left, pii_mask=True):
                 "ms": int((time.perf_counter() - started) * 1000),
                 "shape": None}
     ms = int((time.perf_counter() - started) * 1000)
+    from .oracles import result_health, results_error_message
+    err_msg = results_error_message(out)
+    if err_msg:
+        return {"execute": "error",
+                "reason": f"error envelope: {err_msg[:200]}",
+                "rows": 0, "bytes": 0, "ms": ms, "shape": None}
     empty = out in (None, [], {})
     row: Dict[str, Any] = {"execute": "empty" if empty else "ok",
                            "reason": None, "rows": _rows(out),
                            "bytes": _bytes(out), "ms": ms, "shape": None}
     if not empty:
-        from .oracles import result_health
         health = result_health(out)
         if health:
             row.update({"execute": "error",

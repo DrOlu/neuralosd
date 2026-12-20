@@ -1,5 +1,5 @@
 <div class="raft-hero" markdown="0">
-<p class="raft-eyebrow">Verified agent runtime &middot; v3.11.34</p>
+<p class="raft-eyebrow">Verified agent runtime &middot; v3.11.35</p>
 <h1>The model picks.<br>The runtime verifies.<br>The code answers.</h1>
 <p class="raft-lede">neuralOSd is an offline, on-device data-answering runtime that refuses
 what it cannot verify, accounts for what it excludes, and ships with its own tests.
@@ -163,6 +163,15 @@ conversation before every question. Before this, all questions joined one
 thread: on a 24-question check the shipped path picked the right probe 7
 times; with a reset it picked 18. macOS binaries are Arm-only from this
 release.
+
+## What's new in 3.11.35 — golden error-field fix
+
+Fixed a false-positive regression in golden/eval result classification: a
+probe result field named `error` is now treated as a failure only when its
+value is a genuine non-empty message string. Results with `"error": null`,
+`""`, `0` or data lists/dicts pass again, while real error envelopes still
+fail. The same shared classification is applied across golden replay, router
+verification/caching, `eval --execute`, online eval and write probes.
 
 ## What's new in 3.11.34 — evaluation spine & security hardening
 

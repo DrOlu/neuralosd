@@ -211,11 +211,11 @@ class Instance:
                     env = self.ask(q, use_cache=False)
                     probe, refusal_reason = env.get("probe"), env.get("refusal_reason")
                     _res = env.get("results")
+                    from .oracles import (error_message,
+                                          results_error_message)
                     _err = (str(env.get("mode") or "").endswith("-error")
-                            or bool(env.get("error"))
-                            or (isinstance(_res, list)
-                                and any(isinstance(r, dict) and "error" in r
-                                        for r in _res)))
+                            or bool(error_message(env.get("error")))
+                            or bool(results_error_message(_res)))
                     answered = (_res not in (None, [], {})) and not _err
                     error_env = _err
                 except NoResults as e:

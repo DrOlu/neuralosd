@@ -1665,6 +1665,10 @@ Every subcommand accepts standard flags. See `neuralosd <command> --help`.
 
 ## Evaluation spine (3.11.34)
 
+- `neuralosd.oracles.error_message(value)` / `result_error_message(result)` /
+  `results_error_message(results)` — genuine-failure classification: only a
+  non-empty string `error` value is an error; null/empty/zero/data values are
+  normal result data.
 - `neuralosd.graders` — deterministic receipt graders (`grade_route`,
   `grade_refusal`, `grade_oracle`, `grade_result_health`, `grade_shape`,
   `grade_args`, `grade_write_state`, `grade_trajectory`, `grade_exit_code`,

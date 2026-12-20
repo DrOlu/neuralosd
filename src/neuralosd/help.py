@@ -533,6 +533,8 @@ and `diff` can show what changed.""",
         """The regression test: every golden case must map to its expected
 probe, or refuse when expected, and a case with an `oracle` receipt must
 also return the expected value (typed shapes count/number/text/date/set).
+Only a non-empty string `error` value is a failure envelope; a result field
+named `error` with null/empty/zero/data value is ordinary data and passes.
 `neuralosd init` writes source-derived oracle cases with receipts (who, when,
 source, method, dataset sha256) for independently readable sources. Exit 1
 on any mismatch makes it a CI gate. Adding a case requires `--record` with
@@ -618,7 +620,9 @@ trap is answered. `--check-source` compares the source digest recorded in
 `extra_sources` digests) and exits 1 when a source changed or is missing
 (re-run `init` or re-verify after source changes). A probe that
 returns all-validation-failed or <95% validation coverage counts as an
-execution error (fail closed). Shape drift is compared in the CLIENT
+execution error (fail closed). Only a non-empty string `error` value is a
+failure envelope; `error: null`, `""`, `0` or data lists/dicts are ordinary
+result data. Shape drift is compared in the CLIENT
 envelope that `neuralosd shapes` froze — a dict result is the one-row list
 the router returns — so the two commands cannot disagree.
 

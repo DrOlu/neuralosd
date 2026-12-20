@@ -117,12 +117,12 @@ def classify_row(row: Dict[str, Any]) -> Dict[str, Any]:
                         "detail": v.get("reason") or "verification failed"}
             return {"category": f"write:{mode}", "severity": "info",
                     "detail": mode}
-        if mode.endswith("-error") or (
-                isinstance(results, list) and any(
-                    isinstance(r, dict) and isinstance(r.get("error"), str)
-                    for r in results)):
+        from .oracles import results_error_message
+        res_err = results_error_message(results)
+        if mode.endswith("-error") or res_err:
             return {"category": "execution_error", "severity": "error",
-                    "detail": str(row.get("error") or "probe error")[:200]}
+                    "detail": str(row.get("error") or res_err
+                                  or "probe error")[:200]}
     if outcome is not None:
         if outcome == "refused" or refusal:
             reason = str(refusal or "unspecified")
@@ -140,11 +140,11 @@ def classify_row(row: Dict[str, Any]) -> Dict[str, Any]:
                     "detail": str(row.get("path"))}
         return {"category": "answer", "severity": "info",
                 "detail": str(row.get("probe") or "")}
-    if isinstance(results, list) and any(
-            isinstance(r, dict) and isinstance(r.get("error"), str)
-            for r in results):
+    from .oracles import error_message, results_error_message
+    res_err = results_error_message(results)
+    if res_err:
         return {"category": "execution_error", "severity": "error",
-                "detail": str((results[0] or {}).get("error"))[:200]}
+                "detail": str(res_err)[:200]}
     if results not in (None, [], {}):
         try:
             from .oracles import result_health
@@ -160,9 +160,9 @@ def classify_row(row: Dict[str, Any]) -> Dict[str, Any]:
                     "detail": "verification band execution-error"}
         return {"category": "answer", "severity": "info",
                 "detail": str(row.get("probe") or "")}
-    if row.get("error"):
+    if error_message(row.get("error")):
         return {"category": "execution_error", "severity": "error",
-                "detail": str(row.get("error"))[:200]}
+                "detail": str(error_message(row.get("error")))[:200]}
     return {"category": "empty_result", "severity": "warn",
             "detail": "no results"}
 

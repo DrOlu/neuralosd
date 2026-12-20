@@ -867,7 +867,8 @@ def _call(inst, name, arguments):
             raise ValueError("confirm: 'token' is required")
         _admin(inst, _text(arguments.get("agent_id")), "confirm")
         result = _confirm_store(os.path.abspath(inst.state_dir)).confirm(token)
-        if isinstance(result, dict) and result.get("error"):
+        from .oracles import error_message
+        if isinstance(result, dict) and error_message(result.get("error")):
             return result, True, None
         result = dict(result) if isinstance(result, dict) else {"result": result}
         result["content_trust"] = "untrusted"

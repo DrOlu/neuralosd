@@ -79,6 +79,11 @@ Bridge results that carry `validation: {parsed, failed}` are checked by
 - `parsed == 0` with `failed > 0` → error ("all records failed validation")
 - coverage `parsed / (parsed + failed) < 95%` → error
 
+A probe result field named `error` is a failure only when its value is a
+non-empty string (for example `{"error": "source unavailable"}`). A result
+with `"error": null`, `""`, whitespace, `0`, or a data list/dict is ordinary
+data and passes golden/eval.
+
 A zero answer from a source whose records all failed validation can never
 pass as a legitimate zero. The generated instance also records a source data
 health check (`rows_read` vs `profile_rows`): 0 rows read against a non-empty

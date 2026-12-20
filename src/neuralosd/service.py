@@ -47,6 +47,7 @@ from .agentic import (BudgetStore, IdempotencyStore, RunCapacityError,
                       effective_role, hash_token, refusal_contract,
                       resolve_agent)
 from .hitl import ConfirmRequired, ConfirmStore
+from .oracles import error_message
 from .router import NoResults, audit_fields, audit_source, pii_policy
 
 

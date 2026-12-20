@@ -12,6 +12,39 @@ import datetime
 _TOL = 1e-6
 
 
+def error_message(value):
+    """Return a genuine failure message, or "" when the value is not one.
+
+    A probe result may legitimately contain a field named ``error`` whose
+    value is null, empty, zero, a count, or a data list/dict. Only a
+    non-empty string is a failure message. (3.11.33 briefly treated any
+    ``"error"`` key as an error, causing valid golden answers to fail.)
+    """
+    if isinstance(value, str):
+        return value.strip()
+    return ""
+
+
+def result_error_message(result):
+    """Genuine error message from one probe result object, or ""."""
+    if isinstance(result, dict):
+        return error_message(result.get("error"))
+    return ""
+
+
+def results_error_message(results):
+    """Genuine error message from a raw result or client-wrapped result list."""
+    if isinstance(results, list):
+        for row in results:
+            msg = result_error_message(row)
+            if msg:
+                return msg
+        return ""
+    if isinstance(results, dict):
+        return result_error_message(results)
+    return ""
+
+
 def check_answer(shape, expected, actual):
     """True iff `actual` satisfies the typed oracle (expected, shape)."""
     if expected is None:

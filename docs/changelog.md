@@ -1,3 +1,23 @@
+## 3.11.35 — fix golden error-field false positives
+
+- **Genuine error envelopes only.** A probe result field named `error` is no
+  longer treated as a failure by key presence. Only a non-empty error message
+  string (`{"error": "source unavailable"}`) is a failure envelope;
+  `"error": null`, `""`, whitespace, `0`, numeric/boolean data, and data
+  lists/dicts are ordinary result data and pass.
+- **Applied consistently.** New shared helpers in `neuralosd.oracles`
+  (`error_message`, `result_error_message`, `results_error_message`) drive
+  golden replay (`Instance._golden_run`), router classification/cache
+  (`deterministic-error`/`model-error` only for genuine messages),
+  `Router._verification`, `eval --execute`, online-eval classification,
+  write-probe result handling, and API/service/MCP confirm error checks.
+- **Tests.** New `tests/test_error_envelope_classification.py` (32 tests)
+  covers `error: null`, `""`, `0`, data list/dict, whitespace, missing key,
+  and genuine failure messages across golden, router/verification, eval,
+  caching, online eval and writes. Full suite: 2294 passed, 3 skipped.
+- **Docs/help/site.** Updated golden/eval `--help`, `docs/evals.md`,
+  `docs/reference.md`, README, site index and this changelog.
+
 ## 3.11.34 — evaluation spine: graders, suites, stability, red-team, trajectories, online eval
 
 - **Deterministic grader engine (`neuralosd.graders`).** Typed, receipt-shaped

@@ -288,12 +288,13 @@ def _verify_outcome(meta, args: Dict[str, Any], target: Any, result: Any,
                 "reason": f"{type(exc).__name__}: {str(exc)[:200]}"}
     reason = None
     if isinstance(out, dict):
+        from .oracles import error_message
         if "ok" in out:
             ok = bool(out.get("ok"))
         elif "verified" in out:
             ok = bool(out.get("verified"))
         else:
-            ok = not bool(out.get("error"))
+            ok = not bool(error_message(out.get("error")))
         reason = out.get("reason") or out.get("detail") or out.get("error")
     else:
         ok = bool(out)
@@ -623,8 +624,10 @@ def apply(meta, args: Dict[str, Any], instance_dir: str,
             return {"error": f"{type(exc).__name__}: {str(exc)[:200]}",
                     "plan_id": plan_id, "state": state, "probe": meta.name}
 
-        if isinstance(result, dict) and result.get("error"):
-            err = str(result.get("error"))[:300]
+        from .oracles import result_error_message
+        result_err = result_error_message(result)
+        if result_err:
+            err = result_err[:300]
             _append(journal_path(instance_dir),
                     {"op": "error", "plan_id": plan_id, "probe": meta.name,
                      "error": err, "ts": time.time()})

@@ -21,7 +21,8 @@ import uuid
 from contextvars import ContextVar
 from typing import Any, Callable, Dict, List, Optional
 
-from .oracles import check_answer, extract_answer
+from .oracles import (check_answer, error_message, extract_answer,
+                      results_error_message)
 from .probe import InvalidArgumentsError, ProbeMeta
 
 # The ask cache is an OPTIMISATION: exceeding this only costs a
@@ -2556,6 +2557,16 @@ class Router:
                 self._audit(abstain_env)
                 raise NoResults(abstain_env)
 
+        # A genuine error envelope (non-empty error message) is a failed
+        # probe call, not a normal answer: mark it so verification/caching/MCP
+        # agree. A data field named `error` with null/empty/zero/list value is
+        # ordinary data and keeps the normal mode.
+        if results_error_message(results):
+            if mode == "deterministic":
+                mode = "deterministic-error"
+            elif mode == "model":
+                mode = "model-error"
+
         # Cap ROWS before masking: a probe that ignored its own "small
         # results" promise used to have every one of 50k rows walked by the
         # PII masker before 49,800 were thrown away. Masking never changes
@@ -2740,17 +2751,16 @@ def _discard_summary(discarded):
 
 
 def _is_error_envelope(env) -> bool:
-    """True when this envelope represents a failure rather than an answer."""
-    if env.get("error"):
+    """True when this envelope represents a failure rather than an answer.
+
+    Only a genuine error (non-empty message string) counts; a result field
+    named `error` with null, "", 0, or data list/dict value is normal data.
+    """
+    if error_message(env.get("error")):
         return True
     if str(env.get("mode") or "").endswith("-error"):
         return True
-    results = env.get("results")
-    if isinstance(results, list):
-        for r in results:
-            if isinstance(r, dict) and "error" in r:
-                return True
-    return False
+    return bool(results_error_message(env.get("results")))
 
 
 def extract_args(meta: ProbeMeta, question: str) -> Optional[Dict[str, Any]]:

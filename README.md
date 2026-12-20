@@ -287,6 +287,10 @@ The declaration is enforced, not advisory. Since 3.11.0 the runtime:
   audit hardened URL schemes, connector path encoding, XML parsing, backup
   restore allowlists and plugin-name traversal. See
   [build evals](docs/evals.md) and [changelog](docs/changelog.md).
+- **golden error-field fix** (3.11.35): result fields named `error` with
+  null, empty, zero or data values no longer fail golden/eval; only genuine
+  non-empty error messages do, consistently across golden, router, eval,
+  online trace analysis and writes. See [changelog](docs/changelog.md).
 
 ## Chains (multi-step answers)
 
