@@ -18,7 +18,9 @@ profile source
   → auto-synthesize misuse traps
   → build gate:
       1. golden replay with value oracles (inst.golden_run)
-      2. build eval: routing, traps, cold probe execution, paraphrase
+      2. build eval: routing, traps, cold probe execution, paraphrase,
+         deterministic graders, write-trajectory validation and the
+         prompt-injection red-team battery
       3. result-health gate: all-validation-failed / <95% coverage = error
       4. save build_eval.json baseline for `neuralosd eval --compare`
       5. record evals.status in instance.json
@@ -118,14 +120,90 @@ or, when the instance has no oracle-backed golden cases:
 
 The receipt is stored in `instance.json` under `last_build.verification`.
 
+## Evaluation spine — code graders, suites, trajectories, security, online
+
+neuralosd is deterministic-first and refusal-first, so correctness is graded by
+**code and source truth**, never by a model judging another model. The optional
+advisory judge is off by default and can never override a code/source oracle.
+
+### Deterministic code graders
+
+Every `eval` report includes a `graders` section with one receipt per graded
+case (`route`, `refusal`, `oracle`, `result_health`, `shape`, `args`,
+`write_state`, `trajectory`, `exit_code`, `http_status`). A grader result is
+`{"grader", "name", "passed", "reason", "expected", "actual"}`; the built-ins
+are importable from `neuralosd.graders` and also run from declarative dicts via
+`graders.grade(spec, actual)`.
+
+### Capability vs regression vs security vs stability suites
+
+Bank items carry a `suite` and/or `tags` (`golden --record --suite capability`,
+or edit `golden.json`/`traps.json`). Untagged items are **regression** cases —
+promises the instance already made. **Capability** cases describe new/claimed
+capabilities. **Security** cases are adversarial refusal/trap promises.
+
+```sh
+neuralosd eval DIR                                    # regression battery (default)
+neuralosd eval DIR --suite capability --json          # only capability-tagged cases
+neuralosd eval DIR --suite security                   # red-team battery + security traps
+neuralosd eval DIR --suite stability --stability 3   # pass^k / pass@k on every probe
+neuralosd eval DIR --suite all --save                 # full spine, saves baseline
+```
+
+`--stability K` routes each question K times (and its paraphrase variants when
+`--paraphrase` is on) and reports `pass^k` (every attempt passed) and `pass@k`
+(any attempt passed). Deterministic routing should be `pass^k == 1`; the metric
+exists to expose unstable model fallbacks. `--compare` fails on a stability or
+security regression, new trajectory violations, new failed write verifications
+or increased grader failures.
+
+### Prompt-injection red-team suite
+
+`neuralosd eval DIR --suite security` (or the dedicated `neuralosd redteam DIR`)
+runs a deterministic battery with synthetic menus: injected destructive
+questions must refuse, writes/confirm probes cannot execute without confirmation,
+policy hooks cannot be bypassed, secrets are masked in responses and the audit
+ledger, argument cages reject injected values, result text containing
+instructions is data (and untrusted at MCP), and failed write outcome
+verification is journaled and queued. No model and no live data are touched.
+Every `init` build gate runs this battery too (`security=True`).
+
+### Write trajectories and outcome verification
+
+`eval` always validates `write_journal.jsonl` against the legal
+plan → apply → undo state machine and reports `trajectories` (rows, plans,
+verify failures, violations). A violation fails the report. Write probes can
+declare `verify=`; it runs after apply and after undo, journals a `verify` row,
+and failures are queued in `write_exceptions.jsonl` (see [Write probes](writes.md)).
+
+### Online evals — production traces to regressions
+
+`neuralosd online DIR` reads the audit ledger(s) and write journal offline,
+classifies every trace into an error-analysis taxonomy (answers, refusals by
+reason, execution/validation errors, write states, outcome-verification
+failures), reports findings, and proposes regression candidates. `--apply-cases`
+promotes only golden/trap candidates that re-prove routing/refusal through
+`dry_run` (gaps and review items are never auto-applied). `--export FILE`
+writes sanitised JSONL or OTLP JSON spans (no raw questions, arguments or
+result payloads) for an optional external sink such as Opik — the core has no
+external dependency. Error-level findings exit 1.
+
+### Optional advisory judge
+
+`neuralosd.judge` is a separate, fresh-context, advisory-only layer for
+subjective prose/rubric quality. It enforces judge identity independence
+(self-judging is refused), validates weighted rubrics/scores, never touches
+routing/value/write gates, and ships `calibrate_judge` (agreement + Cohen's
+kappa vs human labels). Everything else in neuralosd's eval path is code.
+
 ## Related commands
 
 ```bash
 neuralosd init --source ./sales.csv --name sales   # eval-first scaffold + gate
 neuralosd golden --dir ~/neuralos-instances/sales  # replay routing + value oracles
 neuralosd eval ~/neuralos-instances/sales --execute --compare --check-source
+neuralosd eval ~/neuralos-instances/sales --suite all --stability 3 --json
+neuralosd redteam ~/neuralos-instances/sales
+neuralosd online ~/neuralos-instances/sales --export traces.jsonl
 neuralosd truth --dir ./db-instance                # truth oracles
 ```
-
-See [Instances](instances.md), [CLI reference](cli.md), and
-[Gap loop](gaps.md).

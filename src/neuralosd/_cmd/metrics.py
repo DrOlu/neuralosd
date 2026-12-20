@@ -5,8 +5,13 @@ import urllib.request
 
 def run(a):
     if getattr(a, "url", None):
-        req = urllib.request.Request(
-            a.url.rstrip("/") + "/v1/metrics")
+        from ..urls import require_http_url
+        try:
+            base = require_http_url(a.url, "metrics --url")
+        except ValueError as exc:
+            print(f"error: {exc}")
+            return 1
+        req = urllib.request.Request(base.rstrip("/") + "/v1/metrics")
         if getattr(a, "api_key", None):
             req.add_header("Authorization", f"Bearer {a.api_key}")
         try:

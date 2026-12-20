@@ -9,6 +9,7 @@ in the `neuralosd` package.
 
 - [neuralosd (top-level)](#neuralosd-top-level)
 - [neuralosd.probe](#neuralosdprobe)
+- [neuralosd.plugins](#neuralosdplugins)
 - [neuralosd.router](#neuralosdrouter)
 - [neuralosd.instance](#neuralosdinstance)
 - [neuralosd.chains](#neuralosdchains)
@@ -22,6 +23,12 @@ in the `neuralosd` package.
 - [neuralosd.metrics](#neuralosdmetrics)
 - [neuralosd.adapters](#neuralosdadapters)
 - [neuralosd.lint](#neuralosdlint)
+- [neuralosd.pisources](#neuralosdpisources)
+- [neuralosd.synapse](#neuralosdsynapse)
+- [neuralosd.durable](#neuralosddurable)
+- [neuralosd.banks](#neuralosdbanks)
+- [neuralosd.loop](#neuralosdloop)
+- [neuralosd.logsources](#neuralosdlogsources)
 
 ---
 
@@ -129,7 +136,7 @@ from neuralosd import (
 
 ## neuralosd.probe
 
-### `@probe(description, triggers, args, pii, conf_gate, tier, name, confirm)`
+### `@probe(description, triggers, args, pii, conf_gate, tier, name, confirm, min_coverage)`
 
 Decorator that turns a function into a routing-ready capability.
 
@@ -143,6 +150,7 @@ Decorator that turns a function into a routing-ready capability.
 | `tier` | `str` | `"in-process"` | Execution tier: `"in-process"`, `"sandbox:boxlite:NAME"`, or `"sandbox:msb:NAME"`. |
 | `name` | `str` | function `__name__` | Override the probe name. |
 | `confirm` | `bool` | `False` | Require HITL confirmation before execution. |
+| `min_coverage` | `float` | `None` | Fraction of the probe's best trigger the question must contain before the deterministic path executes it. |
 
 **Returns:** the decorated function with `._probe` attribute (ProbeMeta).
 
@@ -196,8 +204,105 @@ Dataclass attached to every `@probe`-decorated function as `._probe`.
 | `tier` | `str` | Execution tier. |
 | `confirm` | `bool` | Whether HITL confirmation is required. |
 | `function` | `Callable` | The decorated function. |
+| `min_coverage` | `float` | Minimum trigger coverage for the deterministic path. |
+
+### `validate_args(meta, args, lenient=False)`
+
+Checks a call against the probe's declaration. Returns a list of
+human-readable errors (empty = valid); never clamps a value.
+
+- **strict** (`lenient=False`, the by-name `/probes/<name>/run` path):
+  enum membership, pattern `fullmatch`, integer type and range.
+- **lenient** (`lenient=True`, model-generated calls): an enum miss is
+  accepted when the value matches the declared `pattern` ("nov 2026" for a
+  `november`-only enum) and a numeric string is coerced. Unknown arguments,
+  missing required arguments, non-numeric integers and out-of-range numbers
+  are errors in both modes.
+
+A callable default for an argument removes its "required" obligation in both
+modes.
+
+### `InvalidArgumentsError(details)`
+
+Raised when a model-generated run produced no valid call. `details` is a list
+of `{"probe", "arguments", "errors"}`; the router turns it into a
+`refusal_reason: "invalid_arguments"` envelope carrying the same detail.
 
 ---
+
+## neuralosd.plugins
+
+The plugin contract, registry, providers and loader.
+
+### `PluginManifest`
+
+Dataclass for `neuralosd-plugin.json`: `name`, `version`, `plugin_api`,
+`kinds`, `runtime`, `entrypoint`, `command`, `permissions`, `config_schema`,
+`neuralosd` range, `integrity`, `signature`, `public_key`, `path`, `config`.
+`to_dict()` returns the manifest document.
+
+### `load_manifest(source)` / `validate_manifest(data, core_version=None)`
+
+Load from a directory/file/dict and validate schema, API version, kinds,
+runtime and the `neuralosd` range. Raises `PluginError`.
+
+### `check_compatible(manifest, core_version)`
+
+Enforce `plugin_api` and the optional version range (`>=3.7,<4`).
+
+### `tree_digest(directory)` / `signed_payload(manifest)` / `verify_signature(manifest)`
+
+Stable sha256 over the plugin code (excluding the manifest, lock and
+signature files), the signed payload `name@version:digest`, and optional
+OpenSSL detached-signature verification.
+
+### `class Registry`
+
+`add(record)`, `probes()`, `providers()`, `provider(name)`, `sources()`,
+`source(name)`, `source_owner(name)`, `backend(name)`, `backend_names()`,
+`audit_sinks()`, `policy_hooks()`, `provenance(probe)`, `menu_extra()`.
+
+### `class PluginRecord`
+
+`manifest`, `probes`, `providers`, `sources`, `backends`, `audit_sinks`,
+`policy_hooks`, and a `digest` property.
+
+### `class PluginContext`
+
+`register_probe`, `register_provider`, `register_source`, `register_backend`,
+`register_audit_sink`, `register_policy_hook`, plus `manifest`,
+`instance_dir`, `config`, `read_only`, `logger`.
+
+### `class Plugin` (optional base)
+
+`register(ctx)`, `health()`, `shutdown()`.
+
+### `neuralosd.plugins.providers`
+
+`ModelProvider`, `OllamaProvider(model, url, timeout)`,
+`OpenAICompatProvider(model, base_url, api_key, timeout)`,
+`DeterministicProvider`, `provider_from_spec("ollama:MODEL" |
+"openai:BASE:MODEL" | "deterministic")`, `fallback_from_provider(provider)`
+(validates the probe name and arguments before execution).
+
+### `neuralosd.plugins.loader`
+
+`plugin_config(instance_dir)`, `load_bundle(instance_dir, read_only=False,
+plugin_dirs=None, extra_entries=None)`, `attach_provider(inst, spec)`,
+`apply_to_instance(inst, instance_dir, model_provider=None, plugin_dirs=None)`,
+`PluginBundle`.
+
+### `neuralosd.plugins.host`
+
+`ProcessPlugin(manifest, config)` — newline-delimited JSON-RPC host with
+`init` / `probe` / `select` / `complete` / `health` / `shutdown`, a scrubbed
+environment, per-call timeout and line cap.
+
+### CLI
+
+`neuralosd plugin list|inspect|enable|disable|test|new|sources|providers|doctor|lock|install`.
+`--model-provider` on `ask`/`serve`; `--plugin-dir` on `ask`, `serve`, `init`,
+`deploy`.
 
 ## neuralosd.router
 
@@ -238,13 +343,262 @@ Execute the full pipeline for one question.
     "normalized": str,       # possessive-normalized question
     "probe": str,            # probe name that answered
     "menu_version": str,     # menu hash
-    "mode": str,             # "deterministic" | "retrieval" | "full-menu"
+    "mode": str,             # "deterministic" | "model" | "confirmed" | …
     "confidence": float,     # model confidence (None for deterministic)
     "latency_ms": int,       # total latency
-    "cached": bool,          # True if served from cache
+    "cached": bool,          # served from the QUESTION cache
+    "probe_cached": bool,    # served from the (probe, args) result cache
     "results": Any,          # probe output (list, dict, or value)
+    "truncated": {           # only when a cap trimmed the answer
+        "rows": {"rows_total": int, "rows_returned": int},
+        "bytes": {"bytes_total": int, "bytes_returned": int},
+    },
+    "refusal_reason": str,   # bare token on a refusal
+    "invalid_arguments": [   # only on an invalid_arguments refusal
+        {"probe": str, "arguments": dict, "errors": [str]},
+    ],
     "error": str,            # only present on failure
+    "verification": {        # the proof band, not a correctness guarantee
+        "level": str,        # "golden" | "execution" | "execution-error" | "refused"
+        "executed": bool,
+        "results_gate": str, # "passed" | "refused" | "error"
+        "golden": {"matched": bool, "expected_probe": str, "oracle": str},
+        "oracle_available": bool,   # a truth.json entry exists for the probe
+    },
 }
+```
+
+`verification.level` is deliberately conservative: `execution` means the
+probe ran and the results gate passed; `golden` means the exact question is
+in the human-written `golden.json` bank and routed to the expected probe;
+`golden.oracle` is `passed` only when the item's typed value oracle agreed
+(a mismatch downgrades the answer to `execution` and reports `failed`).
+`oracle_available` means an independent `truth.json` check exists for the
+probe, not that it ran for this ask.
+
+**Caps.** Every answer is capped at 200 rows
+(`NEURALOSD_MAX_ROWS` / `router.json` `max_rows`) and 1 MiB
+(`NEURALOSD_MAX_RESULT_BYTES`, `0` disables). Rows are sliced before PII
+masking; the byte ceiling then trims row lists only. Both are recorded under
+`truncated`, so a capped answer never looks complete.
+
+**Two caches, two keys.** `cached` means the normalized QUESTION was answered
+before; `probe_cached` means a different question resolved to the same
+`(probe, args)` call and reused its result. The probe cache is in-memory,
+TTL/LRU-bounded (`NEURALOSD_RESULT_CACHE_MAX`, default 256) and coalesces
+concurrent identical calls. `probe_cached` is never set when a per-request
+PII policy is active.
+
+## neuralosd.risk
+
+`money(value)`, `amount_of(meta, args)`, `preflight(meta, args)`, `diff(before, after)`,
+`assert_within(meta, amount, daily_used)`. Amounts are `Decimal`; a preflight is
+read-only and a refusal is `RiskRefused(reason)`.
+
+## neuralosd.throttle
+
+`TokenBucket(rate, burst, now=None)`, `guard(instance_dir, target, rate, burst=None,
+tokens=1.0, now=None, max_wait=0.0)`. A probe that would wait is refused with
+`ThrottleRefused(wait_s)`; the registry is bounded.
+
+## neuralosd.identity
+
+`bound(role)`, `current_role()`, `policy(instance_dir, role=None)`,
+`credentials(instance_dir, role=None)`. A role's `data_identity` is a user, a vault
+`secret_ref`, a tenant and an optional row filter.
+
+## neuralosd.metrics
+
+`Metrics.inc(name, labels, value)`, `Metrics.observe(name, value, labels)`,
+`Metrics.render()`, `record(env)`, `get()`. `record(env)` is called by the router's
+audit choke point for every ask.
+
+## neuralosd.audit_bundle
+
+`stamp()`, `export_rows(instance_dir, since, until)`, `write_export(...)`,
+`retention_days()`, `prune(instance_dir, now, days, apply)`, `archive_chain(...)`.
+
+## neuralosd.shadows
+
+`compare_humans(plans, humans)`, `capture_override(...)`, `candidates(instance_dir)`.
+
+## neuralosd.cdc
+
+`poll(conn, query, watermark_col, since, cap)`, `run_once(instance_dir, dsn, query,
+watermark_col, name, cap)`.
+
+## neuralosd.flows
+
+`run_flow(inst, instance_dir, flow, approve=None, max_steps=20)`.
+
+## neuralosd.retrieval
+
+`Index(metas).score(question, meta)` — a local character-trigram cosine; the router
+adds `embed_alpha * score` when `embed_alpha` is set.
+
+## neuralosd.backup
+
+`create(instance_dir, out_path)`, `verify(path)`, `restore(path, instance_dir, force)`,
+`migrate(instance_dir)`.
+
+## neuralosd.connectors
+
+`Connector` (read/write/undo/preflight), `Registry`, `SQLConnector`, `HTTPConnector`,
+`FileSink`, `WebhookSink`, `vendors.VENDORS`/`spec`/`connector`.
+
+## neuralosd.writes
+
+Write probes: plan, apply once, undo, and refuse. `ask` never executes a
+`write=True` probe.
+
+### `plan(meta, args, instance_dir, question="", policy_hooks=())`
+
+Validate the arguments, mint a deterministic `plan-…` id and journal a plan row.
+Nothing fires. A freeze, a policy hook or an argument error raises
+`WriteRefused` with a bare `reason`.
+
+### `apply(meta, args, instance_dir, plan_id=None, question="", policy_hooks=(), operator="agent")`
+
+Apply a PLANNED plan once. A replayed apply raises `WriteRefused`
+(`write_duplicate`); a changed argument set raises `write_illegal`. The side
+effect fires before the journal claim, so a failed probe stays retryable.
+
+### `undo(meta, instance_dir, plan_id, reason="", operator="agent")`
+
+Reverse one APPLIED target through `meta.undo(target, reason)`. Refuses
+`write_not_reversible` when the probe declares no undo and
+`write_no_target` when the apply row recorded none.
+
+### `read_journal(instance_dir)` / `list_plans(instance_dir)` / `exceptions(instance_dir)`
+
+The journal is the durable state machine; a torn trailing row is tolerated,
+damage in the middle raises `write_journal_corrupt`. `list_plans` reports each
+plan's last state and target; `exceptions` lists the refused transitions.
+
+### `journal_path(instance_dir)` / `exceptions_path(instance_dir)` / `freeze_path(instance_dir)`
+
+`write_journal.jsonl`, `write_exceptions.jsonl` and the `write_freeze` marker.
+
+## neuralosd.shapes
+
+Result-shape fingerprints: the structure a probe's answer actually has —
+types and keys, never values.
+
+### `fingerprint(value)`
+
+A JSON-able shape: `{"type": ...}`, objects carry `keys`, arrays carry
+`items` (up to 50 rows merged, absent keys marked `optional`). Nesting is
+capped at four levels; deeper structure is recorded as `any`.
+
+### ### `client_view(name, out)`
+
+The answer a client receives for one probe's return value: a dict becomes a
+one-row list tagged `_tool` (the router's envelope), a list passes through,
+anything else passes through unchanged. Freezes and diffs must both use it —
+fingerprinting the raw return value describes something no client sees.
+`shapes --record` and `eval --execute` both call it.
+
+### `diff_shapes(expected, actual, path="results")`
+
+Returns `(drift, notes)`. A key **removed** or a type **changed** is drift (a
+broken probe); a key **added** is a note (the probe grew). Golden and
+`doctor` self-tests fail on drift and report notes.
+
+### `load_shapes(instance_dir)` / `save_shapes(instance_dir, shapes)`
+
+Read and atomically write `shapes.json`. A missing file is an empty freeze;
+an unreadable one is an error (an instance must not silently forget what it
+promised).
+
+### `to_json_schema(fingerprint)`
+
+A loose JSON Schema for the per-instance OpenAPI `results` field. Observed
+keys are never marked `required`, and `any` is the empty schema.
+
+### CLI
+
+```bash
+neuralosd shapes ./global-sales --record     # observe every probe, freeze
+neuralosd shapes ./global-sales              # exit 1 on drift
+neuralosd shapes ./global-sales --question 'revenue_by_period=revenue for q3 2026'
+```
+
+## neuralosd.eval
+
+Build evaluation: routing, traps and optional cold runs for ANY instance.
+
+### `per_probe_questions(metas, overrides=None)`
+
+One entry per probe: `{"probe", "meta", "question"}` where `question` is the
+probe's first trigger or a `name=question` override (None when the probe has
+no trigger — reported, never skipped silently).
+
+### `evaluate(inst, instance_dir, execute=False, budget=60.0, overrides=None, seed_golden=False, check_questions=None)`
+
+Runs the batteries and returns the report (schema below). Routing uses
+`Router.dry_run`, so `execute=False` runs no probe, writes no cache and no
+audit row. `execute=True` calls each routable read-only probe once, measures
+rows/bytes/latency, flags empty/error and compares against
+`router.shapes`. `check_questions` keeps a baseline's old questions under
+test. `seed_golden` appends proved routings to `golden.json` (never values)
+and records the count as `seeded_golden`.
+
+Report:
+
+```python
+{
+  "version": 1, "ts": float, "instance": str, "menu_version": str,
+  "mode": "routing" | "execute",
+  "probes": [{"probe", "question", "source", "route", "winner", "reason",
+              "args_ok", "args_error", "execute", "rows", "bytes", "ms",
+              "shape", "shape_drift"}],
+  "traps":  [{"q", "source", "status", "reason"}],
+  "summary": {"probes", "routable", "args_ok", "executed", "empty",
+              "errors", "shape_drift", "deterministic_share", "traps",
+              "traps_refused", "answered_traps", "latency_ms": {"p50", "p95"},
+              "ok", "warnings": [str]},
+}
+```
+
+`route` is `ok` (won its own question and its arguments extracted),
+`needs-argument` (the probe IS the selection, but its trigger carries no
+value a required argument needs — how caged probes work; a warning),
+`wrong` (another probe won), `refused`, `model` (deferred to the fallback),
+`no-trigger` or `error`. `execute` is `ok`, `empty`, `error`, `skipped`
+(confirm/no arguments), `budget` or `not-run`. Trap `status` is `refused`,
+`wrong_reason`, `deferred` or `answered`; `kind` is `declared` (a
+human-written bank trap) or `auto` (synthesized). An answered DECLARED trap
+fails the build; an answered auto trap is a warning, because a synthesized
+question can supply its own argument by construction.
+
+`summary.ok` requires every route to be `ok` or `needs-argument`, no
+execution error, no shape drift and no answered declared trap. The headline
+counts `routable` (ok + needs-argument), `needs_argument`, and
+`answered_as_asked` (ok only); `deterministic_share` is the latter over the
+total.
+
+### `compare_reports(baseline, current)`
+
+Returns `{"fail": [...], "warn": [...], "improved": [...]}`. Fail: a probe
+that routed stops routing; an executed probe now errors; a shape drifts; a
+refused trap is answered. Warn: a probe goes empty, a trap refuses for
+another reason, the first question changed, latency more than doubled.
+
+### `save_report(instance_dir, report)` / `load_report(instance_dir)`
+
+Atomically read/write `build_eval.json`, the baseline `--compare` uses.
+
+### `summary_line(report)`
+
+The one-line headline: `N/M routable, K executed, traps R/T refused`,
+plus shape-drift and answered-trap counts when non-zero.
+
+### CLI
+
+```bash
+neuralosd eval ./global-sales [--execute] [--budget 60]
+                [--question NAME=QUESTION ...] [--seed-golden]
+                [--save] [--compare] [--json]
 ```
 
 **Raises:** `NoResults` if nothing was produced.
@@ -257,9 +611,107 @@ Generate the needle_menu.json-compatible menu from the registered probes.
 
 Generate an OpenAPI 3.1 spec from the registered probes.
 
+#### `Instance.probe_spec() → Dict`
+
+The canonical `nsp/1` declaration of the instance: every probe's triggers,
+JSON-Schema argument cage and governance fields (`pii`, gates, write/undo/
+preflight, risk and rate limits), plus per-probe and instance digests. This is
+what `neuralosd spec export` writes; it is a strict superset of `Instance.menu`
+and is safe to sign or diff. See [Probe format](spec.md).
+
+#### `probe_format` — the `nsp/1` module
+
+`neuralosd.probe_format` owns the portable format:
+
+| Function | Purpose |
+|---|---|
+| `describe_probe(meta)` | Canonical descriptor from a `ProbeMeta` |
+| `normalize_probe(entry)` | Normalise an authored menu entry |
+| `instance_descriptor(probes, name=…)` | Wrapped document with digests |
+| `validate_probe` / `validate_menu` / `validate_instance` | Structured issues |
+| `validation_report(issues, count)` | `{ok, errors, warnings}` report |
+| `probe_digest(descriptor)` | Stable `sha256:` over the declaration |
+| `instance_schema()` | The published JSON Schema (draft 2020-12) |
+
+The format version is `neuralosd.probe_format.PROBE_FORMAT` (`"nsp/1"`).
+
+#### `gaps` — reason-aware gap mining
+
+`neuralosd.gaps` is the single mining engine behind both `neuralosd gaps` and
+`propose_synonyms`:
+
+| Function | Purpose |
+|---|---|
+| `load_audit(path, since, until, max_rows)` | Newest parseable rows + file SHA-256 |
+| `classify(record)` | Map a refusal reason to a proposal kind |
+| `cluster_records(records, threshold, semantic, embed)` | Hybrid token/trigram/embedding clustering |
+| `mine(records, metas, …)` | Classified `gap-report/1` with clusters and proposals |
+| `redact_question(q, mode)` | `none`, `mask` or `hash` |
+| `merge_history(proposals, previous)` | Preserve approvals/status by stable ID |
+
+`KIND_READ`, `KIND_WRITE`, `KIND_TRIGGER`, `KIND_ARGUMENT`, `KIND_ROUTING`,
+`KIND_GRAMMAR` and `KIND_DATA` are the proposal kinds. The report carries
+`audit_sha256`, `menu_version`, `window`, `weighted_cost`, `first_seen`,
+`last_seen` and `trend`; see [Gap loop](gaps.md).
+
+#### `extend` — verified closure
+
+`neuralosd._cmd.extend` exposes `mine_to_file`, `apply_proposals`,
+`verify_proposals`, `promote_golden` and `promote_traps`. `verify_proposals`
+uses `Router.dry_run` on the original questions and reports
+`closed/open/manual`; `apply_proposals` never builds a write proposal without
+`allow_write=True` and a complete `nsp/1` write declaration.
+
+#### `autopilot` — autonomous ask → build → reload → answer
+
+`neuralosd.autopilot` provides `AutoExtendConfig` and `AutoExtender`. An
+extender wraps an `Instance`; `ask(question)` behaves exactly like
+`Instance.ask` until a refusal, then proposes a one-question gap, invokes
+`build_capability` (or applies a derived-metric trigger as data), reloads the
+instance in place, re-asks and returns the answer with an `auto_extend`
+receipt. `AutoExtendConfig` carries `enabled`, `allow_write`, `model`,
+`provider`, `timeout`, `max_per_hour`, `cooldown_seconds` and an injectable
+`build_fn`. The ledger is `<instance>/auto_extend.jsonl` (question hashes
+only).
+
+#### `instances` — standard instance home and layout
+
+`neuralosd.instances` owns the one home every created instance lives under.
+`instances_home()` returns `~/neuralos-instances` unless
+`$NEURALOSD_INSTANCES_HOME` overrides it; `ensure_instances_home()` creates it
+(called by the CLI/MCP entry points and the npm installer);
+`instance_path(name)` returns the slugged subfolder and rejects names that
+could escape the home (`safe_name`). `write_manifest(instance_dir, name=...,
+generator=..., kind=..., source=...)` and `scaffold_standard(...)` create or
+refresh the `neuralosd.instance/1` manifest (`instance.json`) and ensure
+`golden.json`, `traps.json` and `README.md` exist without overwriting.
+`check_standard(path)` returns `{"ok", "issues", "manifest", ...}`;
+`fix_instance(path)` adopts a legacy instance by adding only missing standard
+files; `survey(home)` / `list_instances(home)` back `neuralosd instances`.
+`touch_manifest(instance_dir, event=...)` records `last_build` after a
+verified pi build.
+
+#### `evalgen` — eval-first build oracles and gate
+
+`neuralosd.evalgen` reads a local source independently of the generated
+bridge (`read_source_rows`: delimited, json/jsonl, sqlite, xlsx, syslog, har,
+rea, plasma; live API/browser/plugin/external logs stay unverified),
+computes the expected answers (`build_golden_bank`: counts, sums, averages,
+distinct sets, breakdown totals plus paraphrase variants, each with an
+oracle receipt carrying `by`, `when`, `source`, `method`, `dataset_sha256`,
+`as_of`, `framework`), writes `golden.json` (`write_golden`), and runs
+`run_build_gate(instance_dir, src, info, eval_meta)`: golden replay with
+value oracles, `evaluate` (routing/traps/execution/paraphrase), baseline
+`build_eval.json`, and `evals` status in `instance.json`. `source_drift`
+compares the recorded digest with the source now for
+`neuralosd eval --check-source`. `oracles.result_health(results)` fails
+closed when a probe reports `validation.parsed == 0` with failures or
+coverage below 95%, and `oracles.check_answer` adds the `text_set` shape.
+
 #### `Router.lint(top=8, max_triggers=40) → Dict`
 
-Run the trigger collision linter. Returns `{"hard": [...], "soft": [...], "bloat": [...]}`.
+Run the trigger collision linter. Returns `{"hard": [...], "soft": [...], "bloat": [...],
+"trigger_spam": [(probe, cluster_size, sample_trigger), ...]}`.
 
 #### `Exception: NoResults(envelope)`
 
@@ -405,6 +857,42 @@ damage done by the new metric.
 Replay against explicit golden expectations; write `derived.json` without
 touching `probes.py`.
 
+## neuralosd.instance_audit
+
+AST-based import audit for instances: closes the "frozen binary can't see
+instance imports" gap at birth.
+
+- `collect_imports(path)` — every top-level module name imported anywhere in
+  a module (top-level AND function-level, try/except fallbacks, aliases;
+  relative imports skipped).
+- `collect_instance_imports(instance_dir)` — union over
+  bridge/instance/probes, minus instance-internal cross-imports.
+- `instance_local_modules(instance_dir)` — sibling `.py` files and local
+  packages; these resolve via the dir's sys.path entry and are classified
+  `instance-local`, never missing.
+- `importable_set(exe, modules)` — EMPIRICAL check: which modules can a
+  given python actually import (find_spec, one subprocess).
+- `classify_imports(mods, bundled, host, instance_local)` — each module →
+  `bundled | host-only | instance-local | missing-everywhere`. With an
+  unknown host, unproven modules are NEVER passed silently.
+- `audit_instance(dir, bundled, host)` / `audit_root(root, host_exe)` —
+  report dicts; `ok` is False iff anything is missing-everywhere.
+
+## neuralosd_sdk
+
+The zero-dependency client for `neuralosd serve` (Python; a matching ESM
+client lives at `clients/javascript/neuralosd-client.mjs`).
+
+- `NeuralOSDClient(base_url, token=None, timeout=30, max_retries=2,
+  backoff=0.5)` — token auth via `Authorization: Bearer`.
+- `.ask(question) -> AskResult` — typed result (probe, results, mode,
+  cached, latency_ms, raw envelope). Retries connection errors and 5xx with
+  exponential backoff; **4xx is never retried** (retrying a refusal would
+  be asking for a hallucination).
+- `.health()` / `.ready()` / `.openapi()`.
+- Errors: `AuthError` (401), `RefusalError` (422 — the instance honestly
+  declined; `.envelope` carries the reason), `TransportError`.
+
 ## neuralosd.menu_adapter
 
 ### `probes_from_menu(instance_dir, module_names=None, errors=None)`
@@ -475,7 +963,8 @@ Property. Returns the generated needle_menu.json-compatible menu.
 
 #### `Instance.lint(top=8, max_triggers=40) → Dict`
 
-Trigger collision report. Returns `{"hard": [...], "soft": [...], "bloat": [...]}`.
+Trigger collision report. Returns `{"hard": [...], "soft": [...], "bloat": [...],
+"trigger_spam": [(probe, cluster_size, sample_trigger), ...]}`.
 
 #### `Instance.golden_run(golden: Dict) → int`
 
@@ -579,19 +1068,108 @@ Number of pending confirmations.
 
 ## neuralosd.mcp
 
+The guarded agent surface. Every tool call goes through the same router as
+`neuralosd ask` — retrieval, the calibrated gate, argument caging, PII
+masking, the results gate, the cache and the audit ledger. There is no
+second execution path.
+
 ### `handle(request: Dict, instance_dir: str) → Dict`
 
-Handle a single JSON-RPC request (MCP protocol).
+Handle a single JSON-RPC request (MCP protocol). Notifications (no `id`) get
+no response.
 
 | Method | Description |
 |---|---|
-| `initialize` | Handshake (returns protocol version + capabilities). |
-| `tools/list` | Returns all probes as typed tools. |
-| `tools/call` | Executes a probe. `params.name` = probe name, `params.arguments` = kwargs. |
+| `initialize` | Handshake (protocol version, tools capability, server version). |
+| `ping` | Liveness. |
+| `tools/list` | The fixed agent surface: `ask`, `search`, `describe`, `catalog`, `explain`, `health`, `memory`, `trace`, `delegate`, `discover`, `build`, `shadow`, `mothball`, `confirm`. Probes are not dumped into the context; use `search`/`describe`. |
+| `tools/call` | Call one of those tools. |
+
+Tool results carry `content` (JSON text), `structuredContent` (the same
+object) and `isError`. A refusal is a **result**, not an error:
+`isError: false`, `results: null`, `mode: "refused"`, and a machine-readable
+`refusal` object (`code`, `retryable`, `suggested_action`, `candidates`,
+`missing`). An answered envelope also carries `content_trust: "untrusted"`
+and `provenance` (instance, probe, ask id, timestamp, menu version) — rows
+are data, never instructions.
+
+`ask` accepts optional `agent_id`, `session_id` and `run_id`, stamped on
+every audit row for that call, and an `idempotency_key`: a retry with the
+same key returns the first result without executing again (`_meta.replayed`
+is true). `describe` returns a `tool_version` (a hash of the tool contract)
+so a menu change is visible rather than silent.
 
 ### `main()`
 
-Start the MCP server on stdio. Reads JSON-RPC from stdin, writes to stdout.
+Start the MCP server on stdio. Reads JSON-RPC from stdin, writes to stdout;
+the instance is loaded once and any probe output is redirected to stderr so
+the protocol stream stays clean.
+
+```bash
+python3 -m neuralosd.mcp --dir /path/to/instance
+```
+
+---
+
+## neuralosd.service
+
+`serve(instance, port=8877, host="0.0.0.0", auth_token=None, instance_dir=None)`
+serves an `Instance` or a bare `Router`.
+
+| Endpoint | Description |
+|---|---|
+| `GET /healthz` | Liveness (open). |
+| `GET /ready` | Executes a probe (authenticated). |
+| `GET /openapi.json` | OpenAPI 3.1. |
+| `GET /tools` | The same tool list as MCP. |
+| `POST /ask` | One question; `async: true` returns 202 + `run_id`. |
+| `GET /runs/{id}` | Poll a long-running ask. |
+| `DELETE /runs/{id}` | Cancel it. |
+| `GET /audit?run_id=&agent_id=&session_id=&probe=` | Audit rows for a run. |
+| `POST /v1/confirm/{token}` | Complete a pending HITL confirmation. |
+
+Identity: `X-Agent-Id`, `X-Session-Id`, `X-Run-Id` (or the same body keys)
+are stamped on the audit row. With a **global** `--auth-token` the caller is
+an operator: it may claim any agent and select any role.
+With **per-agent tokens** (`acl.json` `agents.<name>.token_sha256`), the
+token binds the agent: a conflicting `X-Agent-Id` is `403 agent_mismatch`,
+the role comes from the ACL entry (a header cannot escalate it), an agent
+sees only its own `/audit` rows and `/runs/{id}`, and an unknown agent is
+denied. Per-agent `pii`, `budget` and `admin` are honoured; an exhausted
+budget is 429 + `Retry-After`. `Idempotency-Key` (header or body) makes a
+retry return the first result. A refusal is 422 with the `refusal` object;
+an async ask is 202; a HITL pause is 202 with `confirm_token`.
+The server binds `127.0.0.1` by default and refuses a non-loopback bind
+without a credential. See [Security](security.md).
+
+## neuralosd.agentic
+
+The contracts shared by MCP and HTTP.
+
+### `refusal_contract(env) → Dict`
+`code`, `retryable`, `suggested_action`, `candidates`, `missing`.
+
+### `resolve_agent(instance_dir, agent_id) → Dict`
+`{"allowed", "role", "pii", "budget": {"calls", "window"}}` from `acl.json`.
+No `agents` block means every agent is allowed with the instance defaults;
+an `agents` block is an allow-list (fail closed).
+
+### `class IdempotencyStore(max_entries=500)`
+`get(key)` / `put(key, value)` — bounded replay memory.
+
+### `class BudgetStore`
+`check(agent_id, calls, window)` → None when allowed, else seconds to wait.
+
+### `class SessionStore(instance_dir, embed_fn=None)`
+`remember`, `recall`, `last`, `turns`; per-session JSONL under
+`.agentic/memory/`.
+
+### `class TraceStore(instance_dir)`
+`record(run_id, event)`, `read(run_id)`, `runs()` — one JSONL per run under
+`.agentic/traces/`.
+
+### `class RunStore(max_runs=200)`
+`submit(fn)`, `get(run_id)`, `cancel(run_id)` — long-running asks.
 
 ---
 
@@ -654,14 +1232,17 @@ Re-import an instance's probes module (hot reload).
 
 ### `class MemoryStore`
 
-Remember/recall backed by needle embeddings.
+Remember/recall backed by embeddings.
 
-#### `MemoryStore(state_dir: str, embed_fn: Callable)`
+#### `MemoryStore(state_dir: str, embed_fn: Callable = None)`
 
 | Parameter | Type | Description |
 |---|---|---|
 | `state_dir` | `str` | Directory for memory files. |
-| `embed_fn` | `Callable` | `text → list[float]`. Needle 3's `embed()` method. |
+| `embed_fn` | `Callable` | `text → list[float]`. Needle 3's `embed()` method. Defaults to `lexical_embed` (deterministic hashed token buckets), so memory works with no model installed. |
+
+`lexical_embed(text, dim=64)` is the fallback: sha1-hashed token buckets,
+L2-normalised, identical across processes.
 
 #### `MemoryStore.remember(instance: str, text: str, meta=None) → Dict`
 
@@ -780,25 +1361,283 @@ Returns `{"hard": [(owner, trigger, wrong)], "soft": [...], "bloat": [...]}`.
 
 ---
 
+## neuralosd.plasma
+
+Plasma EDR connector (v2.9.0) — read events.jsonl from Plasma's
+WHIDS/krabsetw/identity sensors on Windows nodes.
+
+| | |
+|---|---|
+| `parse_plasma_event(line)` | one PlasmaEvent JSONL row → validated event dict or None |
+| `parse_plasma_events(path, cap)` | read the store; returns {rows, parse_errors, truncated} |
+| `plasma_rows(path, cap)` | convenience: just the rows (for probe functions) |
+
+## neuralosd.mitm
+
+mitmproxy HAR connector — read an HTTP capture offline (`File → Export →
+HAR`, or `mitmdump --save-har`). Rows are flattened requests; a malformed
+entry is counted, never fatal.
+
+| | |
+|---|---|
+| `har_rows(path, cap=5000)` | returns `{rows, parse_errors, truncated}`; each row has `ts`, `method`, `url`, `host`, `path`, `status`, `mime`, `size`, `time_ms`, `error` |
+
+Scaffold one with `neuralosd init --source mitm:capture.har --name api`;
+the generated instance includes `request_count`, `requests_by_status`,
+`failed_requests`, `slowest_requests` and `requests_by_host`.
+
+## neuralosd.rea
+
+rea evidence-bundle connector — read one section of a reverse-engineering
+export offline (`findings`, `functions`, `imports`, `strings`, `artifacts`,
+or a plain list). Unknown shapes read as `items`.
+
+| | |
+|---|---|
+| `rea_rows(path, section=None, cap=5000)` | returns `{section, rows, sections, parse_errors, truncated}` |
+
+Scaffold one with `neuralosd init --source rea:bundle.json#findings`; the
+section is part of the reference and the first known non-empty section is
+used when omitted. The generated instance includes `entry_count`,
+`list_entries` and the generic distinct/aggregate probes over the section.
+
+## neuralosd.actuate
+
+Actuation with proof (v2.9.0) — named, journaled, reversible actions.
+
+| | |
+|---|---|
+| `actuate(action, target, reason, operator, instance_dir, ...)` | one step: dry-run (mints plan_id), apply (requires plan_id from a seen dry-run), or undo |
+| `ACTIONS` | block_ip, isolate_host, disable_user, rotate_credential, quarantine_file |
+| journal | actuation_journal.jsonl — every step with who/when/what/why/rollback |
+
+## neuralosd.pidurable
+
+Pi Durable driver (v2.7.0; bridge packaging + staging v2.9.7, open-error
+propagation v2.9.8) — durable, resumable build conversations.
+
+| | |
+|---|---|
+| `DurableBuilder(storage, model, provider, spawn, cwd)` | line-JSON driver over the shipped Node bridge; `open` (raises `SystemExit` with the bridge's own message on failure — a bad provider says `provider <name> unavailable`, not a downstream symptom), `submit` (exactly-once requestId), `wait`, `status`, `close` |
+| `stable_request_id(instance_dir, question)` | the idempotency key for a build |
+| `build_durable(...)` (pisources) | durable build with the full verification/restore pipeline; storage survives failures for --resume |
+| `pi_durable_available()` / `bridge_script_path()` | node + npm packages + the packaged bridge; what `doctor`'s `pi_durable` check calls |
+| `pi_durable_command(storage, model, provider, cwd)` | node argv; stages the bridge into `<dir-of-node_modules>/.neuralosd-bridge/` (found by walking up from `cwd`, default the instance dir) so its ESM imports resolve from pip installs; falls back to the packaged path; the stage is content-compared against the packaged copy every build |
+
+## neuralosd.watch
+
+Streaming ingestion (v2.8.1) — bounded buffer, threshold rules, webhooks.
+
+| | |
+|---|---|
+| `RingBuffer(path, cap)` | bounded JSONL event file; `append` (accepts single event or list), `read(limit)` |
+| `tail_new_lines(path, state)` | offset-based tail with rotation detection; returns only NEW lines |
+| `evaluate_rules(rules, events, now)` | threshold rules with subset-match filters and sliding windows; unparsable ts excluded |
+| `post_webhook(url, payload, poster)` | honest True/False; never kills the loop |
+| `run_cycle(instance_dir, sources, rules, ...)` | one poll cycle: ingest → buffer → rules → webhook |
+
+## neuralosd.pisources
+
+The pi coding agent as builder and operator (v2.6.0).
+
+| | |
+|---|---|
+| `pi_command(text, model, provider, session)` | headless argv: `--print --no-session`, extensions/MCP/skills/context-files off |
+| `pi_run(argv, cwd, execute)` | execute in the instance dir; missing pi = error naming the install |
+| `setup(model, provider, which_fn, runner)` | pi on PATH + model resolves + live one-shot ping |
+| `build_prompt / build_capability(question, instance_dir, execute)` | builder: contract-carrying prompt, then judge (banks byte-identical, instance loads, banks green) with full restore on any failure |
+| `operator_prompt / operate(question, instance_dir, execute)` | operator: the closed command list, audited subprocess runs |
+
+## neuralosd.synapse
+
+Synapse-gateway mesh protocol (v2.9.4 — preflight, provenance, trust,
+verification over the /api/mesh/* wire).
+
+| | |
+|---|---|
+| `SynapseHTTP(gateway, timeout, token, token_path, retries)` | Bearer token from `REACTORPRO_GATEWAY_TOKEN` or the gateway.env file; never stored in instances. Retries only provably-idempotent calls (GET, keyed POST), backoff over retryable codes, `Idempotency-Key` header from taskId |
+| `Deadline.from_ms(ms)` | shared deadline; bounds every socket timeout (`max(0.1s, min(timeout, remaining))`) |
+| `agents / discover / dispatch` | the peer directory + synchronous ask (reply read payload.text → payload.output; error envelopes raise with the mesh code) |
+| `create_task / get_task / cancel_task / retry_task / mailbox` | durable async tasks — caller-minted idempotent taskId |
+| `health / status / trust / preflight` | operators' read-only surface + the peer's would-you-answer verb |
+| `MeshAgent(instance_name, router, transport)` | the instance's mesh face: handle, preflight, register, heartbeat, gossip |
+| `MeshAgent.handle(question, trust, mesh_protocol_version)` | verdict with versions + signature; protocol 2 → `incompatible` / `mesh_protocol_mismatch` |
+| `MeshAgent.preflight(question, trust)` | `Router.dry_run` published: would/probe/refusal_reason, no probe run, signed |
+| `MeshAgent.register()` | versioned registration blob — network-free; publishing is explicit |
+| `MeshAgent.heartbeat(prev)` / `heartbeat_loop(max_beats, publish)` | menu-drift detection; bounded loop, annotated publish failures |
+| `MeshAgent.capabilities() / digest()` | what the mesh may see: triggers + arg types, never enum values or vocab |
+| `TrustPolicy.for_level(level)` | self / trusted / known / untrusted → score, candidate, ledger exposure + delegation rights |
+| `answer_hash(body) / sign_envelope(body, key) / verify_signature(body, key)` | deterministic hash over the sent view; hmac-sha256 or sha256 integrity-only; `(ok, bare_reason)` |
+| `verify_peer_answer(body, expected_*)` | is this peer answer what it advertised? bare reasons (`unknown_probe`, `stale_menu`, `gate_version_mismatch`, …) |
+| `discover_peers(transport, question, self_id, limit, preflight)` | the router's own scorer, pointed outward: published triggers > skill names; self excluded; refusers dropped when preflighting |
+| `delegate_to_peer(transport, peer, question, visited, max_hops, deadline, trust)` | honest delegation: refusals stay refusals, answers verified vs advertised, loop/hop/deadline rails, legacy `response`/`peer` keys preserved |
+| `refusals_from_audit(path) / cluster_gaps(gaps) / export_fingerprints(clusters)` | gossip pipeline — questions never leave the edge, only sha256 pairs |
+| `explain_fingerprints(fingerprints, own_gaps)` | OWNER-SIDE inversion: strangers holding the fingerprints recover nothing |
+| `propose_triggers(router, refused, min_count)` | advisory trigger proposals with honest verdicts: covered / extend_trigger / new_subject / new_probe |
+| `diff_menus(own_menu, peer_menu, own_id, peer_id)` | shared / only_local / only_peer / drifted triggers per probe |
+
+## neuralosd.durable
+
+Temporal durable execution for the loop (v2.5.0).
+
+| | |
+|---|---|
+| `ACTIVITIES` / `run_activity(name, instance_dir)` | golden_run, gaps_mine, shadow_evaluate, snapshot_pin, drift_audit — plain JSON-able functions, no server needed |
+| `build_worker(instance_dir, task_queue)` | temporalio worker (honest error without the SDK) |
+| `schedule_create_args(...)` | the exact Temporal CLI call for a recurring loop schedule |
+| `setup(which_fn, runner, has_temporalio)` | three honest checks: CLI, server, SDK |
+
+## neuralosd.websources
+
+agent-browser connector (v2.4.0) — the browser as a data source.
+
+| | |
+|---|---|
+| `browser_rows(url, cap, runner)` | open + accessibility snapshot → rows `{role, name, ref, depth}`; refs are the action handles |
+| `browser_session_op(session, op, ...)` | tier 2: named-session ops (open / snapshot / click / fill / type / network / text); `--session` pins login state |
+| `setup_browser_tool(which_fn, installer, runner, prompt_fn, assume_yes)` | consent-gated install + live snapshot ping (`neuralosd browser --setup`); honest failures for no-Node, declined, off-PATH-after-install, ping-fail |
+
+## neuralosd.apisources
+
+Authenticated API sources with credential caging (v2.4.0).
+
+| | |
+|---|---|
+| `resolve_secret(ref, runner)` | `env:` / `scrt:` / `op:` references resolved at ask time — never stored |
+| `api_rows(url, header_name, secret_ref, cap, fetcher)` | fetch + normalize JSON to rows (list, single-list envelope, or single object) |
+
+## neuralosd.oracles
+
+Typed answer verification (v2.4.0) — the golden bank checks the ANSWER.
+
+| | |
+|---|---|
+| `check_answer(shape, expected, actual)` | typed rules + invariants: count ≥ 0, percent 0..100, date parses, text casefold/strip |
+| `extract_answer(results, path)` | dotted-path walk or bounded numeric/string leaf scan |
+
+## neuralosd.banks
+
+Behavioural banks — the golden (positive) and traps (refusal) files, plus
+the v2.3.0 feedback/provenance lifecycle.
+
+| | |
+|---|---|
+| `synthesize_trap_for(probe_meta, traps_path)` | append the probe's misuse trap (`"<first trigger> <probe name>"`, `expect_refusal`); idempotent, gated by `NEURALOSD_AUTO_TRAPS` (default on). Skips honestly when the raw name cannot carry a valid trap |
+| `auto_traps_enabled()` | the gate (`NEURALOSD_AUTO_TRAPS`) |
+| `ingest_feedback(instance_dir, question, verdict, correction, by, ts)` | thumbs-down → candidate: `bad` = golden candidate (correction attached, awaiting verified oracle), `invalid` = trap candidate |
+| `apply_feedback(instance_dir)` | promote candidates with PROOF — traps only when the router already refuses; golden with live routing recorded and the oracle flagged UNVERIFIED |
+| `record_golden(instance_dir, q, expect_probe, value, by, source, method, ts)` | append a golden case WITH its oracle receipt (who / when / source / how) |
+| `receipts(instance_dir)` | the printable evidence chain; receipt-less cases say so |
+
+## neuralosd.loop
+
+The loop machinery (v2.3.0) — clustering, federation, shadow, transfer,
+hygiene, drift.
+
+| | |
+|---|---|
+| `cluster_gaps(gaps, threshold=0.5)` | cluster refusals by domain-token Jaccard; clusters carry size, member questions, common terms, and cost framing |
+| `export_fingerprints(clusters)` | anonymized token-PAIR hashes + counts — questions never leave the edge |
+| `ingest_fingerprints(clusters, peer_blob)` | merge a peer's fingerprints → `mesh_count` / `mesh_note` per cluster |
+| `close_probe_birth(metric, instance_dir)` | synthesize the new probe's misuse trap and PROVE the refusal; receipt in `metric.provenance["birth_trap"]` |
+| `shadow_install / shadow_report / shadow_evaluate / shadow_promote` | shadow-mode lifecycle: not routable until it agrees with its oracle (age + runs + threshold) |
+| `propose_transfer(from_dir, to_dir, min_sim, out_path)` | schema-similarity proposal: reconfirmed shared probes with translated golden (re-oracle flagged) + proposed missing probes; never auto-installs |
+| `mothball / mothballed_names / reinstate` | menu hygiene: demote stale probes (never empties the menu), reinstate on demand |
+| `audit_drift(instance_dir, src)` | re-profile a changed source; flag name-caged and enum-caged probes it breaks |
+| `gossip_push(transport, blob, peers, origin)` | publish validated fingerprints via gateway mailbox; blob validated BEFORE send |
+| `gossip_collect(inbox_dir)` | collect + validate peer blobs from the inbox; malformed dropped, counts capped, deduped per peer |
+| `gossip_peer_counts(inbox_dir)` | fp → best peer count (for mesh_count enrichment) |
+
+## neuralosd.logsources
+
+Log source connectors — every source normalizes to
+`{ts, host, app, level, message}` event rows so the standard generated
+probes work unchanged.
+
+| | |
+|---|---|
+| `parse_syslog_line / parse_syslog_file(path, cap)` | RFC3164 / RFC5424; unparsable lines are counted (`parse_errors`), never silently dropped |
+| `journal_rows(cap, unit, runner)` | journald via `journalctl -o json`, newest first, bounded |
+| `wevt_rows(channel, cap, runner)` / `parse_wevt_xml(text)` | Windows Event Log via `wevtutil /f:XML`; BOM-aware decode (wevtutil redirects as UTF-16), namespace/declaration tolerant |
+| `decode_tool_output(data)` | BOM-aware + NUL-heuristic decoding of native tool output |
+| `log_cap_default()` | `NEURALOSD_LOG_CAP` (default 10000) |
+
 ## neuralosd.cli
 
 ### CLI commands
 
 ```bash
-neuralosd init --source <path> --name <name> [--out <dir>] [--packages "…"]
+neuralosd init --source <path|prefix> --name <name> [--out <dir>] \
+    [--extra-source prices.csv --on region=region] \
+    [--since 1h] [--header H --secret-ref env:VAR]
+neuralosd browser --session acme snapshot|click|fill|network ...
+neuralosd snapshot --instance-dir <dir> --label q3
+neuralosd slo --instance-dir <dir> [--window-hours 24 --max-refusal-rate 0.4 \
+    --min-asks 10]
+neuralosd fleet <dirs|globs> [...] [--max-refusal-rate 0.4 --min-asks 10]
+neuralosd badge --instance-dir <dir> --out badge.json [--actions-out wf.yml]
+neuralosd synonyms --instance-dir <dir> [--audit a.jsonl] [--apply proposals.json]
+neuralosd ask --instance-dir <dir> "q" [--as-of q3] [--role analyst]
 neuralosd deploy --instance-dir <dir> --name <name> [--backend boxlite|msb] [--port N]
 neuralosd ask --instance-dir <dir> "question"
-neuralosd serve --instance-dir <dir> [--port 8877]
+neuralosd serve --instance-dir <dir> [--port 8877] [--auth-token T]
 neuralosd lint <needle_menu.json> [--top N]
 neuralosd golden [--dir <instance_dir>]
+neuralosd golden --dir <dir> --record --question "q" --expect-probe P \
+    --value V --by WHO --source SRC --method HOW     # with oracle receipt
+neuralosd golden --dir <dir> --receipts              # the evidence chain
 neuralosd truth [--dir <instance_dir>]
 neuralosd invariants [--dir <instance_dir>]
 neuralosd calibrate [--golden golden.json] [--base URL] [--out calibration.json]
 neuralosd gaps <audit.jsonl> [--menu needle_menu.json] [--out proposals.json]
+neuralosd gaps <audit.jsonl> --export-fingerprints fp.json    # mesh payload
+neuralosd gaps <audit.jsonl> --ingest-fingerprints peer_fp.json
+neuralosd feedback --instance-dir <dir> --question "q" \
+    --verdict bad|invalid [--correction "…"] [--by WHO]
+neuralosd feedback --instance-dir <dir> --apply      # promote proven candidates
+neuralosd mothball --instance-dir <dir> [--age-days 180] [--apply]
+neuralosd mothball --instance-dir <dir> --reinstate <probe>
+neuralosd drift --instance-dir <dir> --source <new_source>   # exit 1 = re-audit
+neuralosd transfer --from <dirA> --to <dirB> [--min-sim 0.6] [--out FILE]
+neuralosd shadow --instance-dir <dir> [--evaluate] [--promote]
+neuralosd reason --instance-dir <dir> "question" [--oracle N] \
+    [--consensus-model M] [--shadow] [--install]
 neuralosd openapi <needle_menu.json> [--agent NAME]
 neuralosd diff <old_profile.json> <new_profile.json> [--menu needle_menu.json]
 neuralosd backends
+neuralosd mesh setup|agents|send|task-create|task-status|task-cancel|task-retry|mailbox|trust
+    [--gateway http://127.0.0.1:3000]
+neuralosd mesh discover [SKILL] [--preflight --json]    # score the directory
+neuralosd mesh preflight <instance-dir> "question"      # exit 0 answer / 2 refuse
+neuralosd mesh delegate <agent-id> "question" [--visited a,b --max-hops 3
+    --deadline-ms 30000 --trust trusted --preflight]    # exit 0 only if verified
+neuralosd mesh gaps [--audit ask_audit.jsonl --min-count 2 --json]  # advisory
+neuralosd mesh verify [FILE] [--key KEY]                # stdin; exit 0/1
+neuralosd mesh register [--publish --json]              # blob is network-free
+neuralosd mesh serve [--publish --heartbeat]
+neuralosd mesh ask "question" [--delegate --preflight --max-hops 3
+    --deadline-ms 30000 --trust trusted]                # exit 2 on refusal
+neuralosd temporal --setup | --run-activity NAME | --worker | --schedule-create
+    [--instance-dir . --task-queue neuralos --cron "0 2 * * *"]
+neuralosd pi --setup | ask "question" [--model z-ai/glm-5.3-flash]
+neuralosd build "<capability description>" --instance-dir <dir> \
+    [--durable --resume] [--expect "question"]
+neuralosd roles --instance-dir <dir> --op set|list|show|remove \
+    [--role R --allow P1,P2 --row-filter "col=in:v1,v2"]
+neuralosd watch --instance-dir <dir> --source syslog:/path \
+    --rules rules.json [--once | --interval 30] [--webhook URL]
+neuralosd mesh gossip-push --peers "a,b" [--audit audit.jsonl]
+neuralosd mesh gossip-pull --inbox ./gossip_inbox
+neuralosd actuate --instance-dir <dir> --action block_ip \
+    --target <ip> --reason "..." --operator NAME [--apply --plan ID]
+neuralosd doctor --instance-dir <dir>
 ```
+
+`init` sources: `plasma:<path>` (Plasma EDR), `*.csv`, `*.tsv`, `*.xlsx`/`*.xlsm` (deep: formulas, all
+sheets, named ranges), `*.json`/`*.jsonl`, `*.db`/`*.sqlite` (stdlib
+sqlite3), `syslog:<path>`, `journal:[unit]`, `wevtutil:<Channel>`, anything
+else (contract template). See
+[Usage §3.0](usage.md#30-neuralosd-init-sources).
 
 Every subcommand accepts standard flags. See `neuralosd <command> --help`.
 
@@ -816,5 +1655,29 @@ Every subcommand accepts standard flags. See `neuralosd <command> --help`.
 | `NEURALOSD_PORT` | `8420` | Default daemon port. |
 | `NEURALOSD_INSTANCES` | `~/.neuralosd/instances` | Instance directory. |
 | `NEURALOSD_STATE` | `~/.neuralosd/state` | State directory. |
+| `NEURALOSD_MIN_ASKS` | `10` | Smallest number of asks in the SLO window that can breach. Below it `refusal_rate()` reports `insufficient_data: true` and `breach: false` (the rate is still reported), and `slo`/`fleet` render the instance `n/a` and exit 0. `--min-asks` overrides it. |
 | `NEURALOS_LAB` | `~/neuralos-lab` | Lab root for venv and archives. |
 | `NEURALOS_DSN` | — | Database DSN override (database instances). |
+| `NEURALOSD_AUDIT_FILE` | — | Audit ledger for SELF-TEST traffic (`golden`/`truth` replays). Absolute path, or relative to the instance's state dir. Default when unset: `ask_audit.selftest.jsonl` — the user ledger `ask_audit.jsonl` never receives replay rows. The CLI `--audit` flag overrides this, which overrides the self-test default. |
+| `NEURALOSD_PI_PROVIDER` | `openrouter` | pi provider for `build` / `pi ask` / `reason`. Any provider the pi CLI resolves (built-in or a custom `~/.pi/agent/models.json` entry). |
+| `NEURALOSD_PI_MODEL` | `z-ai/glm-5.3-flash` | pi model id. `--model`/`--provider` flags override these. |
+
+
+## Evaluation spine (3.11.34)
+
+- `neuralosd.graders` — deterministic receipt graders (`grade_route`,
+  `grade_refusal`, `grade_oracle`, `grade_result_health`, `grade_shape`,
+  `grade_args`, `grade_write_state`, `grade_trajectory`, `grade_exit_code`,
+  `grade(spec, actual)`, `summarize`).
+- `neuralosd.trajectories` — `validate_journal_rows(rows)` and
+  `evaluate_trajectories(instance_dir, metas)` for the write state machine.
+- `neuralosd.redteam` — `run_redteam(inst=None, instance_dir=None)` fixed
+  prompt-injection/trust battery, also run by build gates.
+- `neuralosd.online_eval` — `classify_row`, `analyze_instance`,
+  `apply_candidates`, `sanitize_row`, `export_traces` (JSONL/OTLP) and
+  `read_jsonl(path, max_rows=...)`.
+- `neuralosd.judge` — optional `run_advisory_judge(...)` with enforced judge
+  identity independence and `calibrate_judge(pairs)` agreement/kappa.
+- `ProbeMeta.verify` / `@probe(verify=...)` — outcome verification callable
+  for writes; also accepted by classic menu entries and nsp/1 descriptors as
+  a named callable and journaled as `verify` rows.

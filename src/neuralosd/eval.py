@@ -31,11 +31,13 @@ import os
 import time
 from typing import Any, Dict, List, Optional
 
-from .banks import _trap_is_a_valid_refusal_guard, auto_traps_enabled
+from .banks import (_trap_is_a_valid_refusal_guard, auto_traps_enabled,
+                    suites_of)
 from .router import ArgOutOfRange, extract_args
-from .shapes import client_view, diff_shapes, fingerprint
+from .shapes import diff_shapes, fingerprint
 
 EVAL_VERSION = 1
+ALL_SUITES = ("regression", "capability", "security", "stability")
 BASELINE_FILE = "build_eval.json"
 
 
@@ -164,15 +166,22 @@ def _execute(meta, kwargs, shapes_map, budget_left, pii_mask=True):
     return row
 
 
-def _load_refusal_bank(instance_dir) -> List[Dict[str, Any]]:
+def _load_refusal_bank(instance_dir, suites=None) -> List[Dict[str, Any]]:
     path = os.path.join(instance_dir, "traps.json")
     try:
         with open(path, encoding="utf-8") as fh:
             bank = json.load(fh)
     except (OSError, ValueError):
         return []
-    return [i for i in (bank.get("items") or [])
-            if isinstance(i, dict) and i.get("expect_refusal")]
+    wanted = {str(x).strip().lower() for x in (suites or [])}
+    out = []
+    for i in (bank.get("items") or []):
+        if not isinstance(i, dict) or not i.get("expect_refusal"):
+            continue
+        if wanted and not (set(suites_of(i)) & wanted):
+            continue
+        out.append(i)
+    return out
 
 
 def _trap_status(router, q, declared_reason=None):
@@ -194,9 +203,10 @@ def _trap_status(router, q, declared_reason=None):
     return {"status": "refused", "reason": reason}
 
 
-def _run_traps(router, metas, instance_dir) -> List[Dict[str, Any]]:
+def _run_traps(router, metas, instance_dir, suites=None,
+               include_auto=True) -> List[Dict[str, Any]]:
     rows, seen = [], set()
-    for item in _load_refusal_bank(instance_dir):
+    for item in _load_refusal_bank(instance_dir, suites=suites):
         q = item.get("q")
         if not isinstance(q, str) or q in seen:
             continue
@@ -204,9 +214,11 @@ def _run_traps(router, metas, instance_dir) -> List[Dict[str, Any]]:
         note = item.get("note") or ""
         kind = ("auto" if "auto-synthesized misuse trap for" in note
                 else "declared")
-        rows.append({"q": q, "source": "bank", "kind": kind,
-                     **_trap_status(router, q, item.get("refusal_reason"))})
-    if auto_traps_enabled():
+        row = {"q": q, "source": "bank", "kind": kind,
+               "suites": suites_of(item),
+               **_trap_status(router, q, item.get("refusal_reason"))}
+        rows.append(row)
+    if auto_traps_enabled() and include_auto:
         for meta in metas:
             if not _trap_is_a_valid_refusal_guard(meta):
                 continue
@@ -216,27 +228,36 @@ def _run_traps(router, metas, instance_dir) -> List[Dict[str, Any]]:
                 continue
             seen.add(q)
             rows.append({"q": q, "source": "auto", "kind": "auto",
+                         "suites": ["regression"],
                          **_trap_status(router, q)})
     return rows
 
 
-def _golden_routing_questions(instance_dir) -> List[Dict[str, Any]]:
-    """Positive bank entries are routings the instance already claims."""
+def _golden_bank_items(instance_dir) -> List[Dict[str, Any]]:
     path = os.path.join(instance_dir, "golden.json")
     try:
         with open(path, encoding="utf-8") as fh:
             bank = json.load(fh)
     except (OSError, ValueError):
         return []
+    return [i for i in (bank.get("items") or []) if isinstance(i, dict)]
+
+
+def _golden_routing_questions(instance_dir, suites=None) -> List[Dict[str, Any]]:
+    """Positive bank entries are routings the instance already claims."""
+    wanted = {str(x).strip().lower() for x in (suites or [])}
     out = []
-    for item in (bank.get("items") or []):
-        if not isinstance(item, dict) or item.get("expect_refusal"):
+    for item in _golden_bank_items(instance_dir):
+        if item.get("expect_refusal"):
+            continue
+        if wanted and not (set(suites_of(item)) & wanted):
             continue
         q, expect = item.get("q"), item.get("expect_probe")
         if isinstance(q, str) and isinstance(expect, str):
             out.append({"probe": expect, "question": q, "source": "golden",
                         "weight": float(item.get("weight") or 1.0),
-                        "risk": item.get("risk") or "standard"})
+                        "risk": item.get("risk") or "standard",
+                        "suites": suites_of(item)})
     return out
 
 
@@ -277,53 +298,121 @@ def _seed_golden(instance_dir, rows) -> int:
     return added
 
 
+def _stability_rows(router, metas, k: int, paraphrase: bool = False):
+    """pass^k / pass@k stability receipts over repeated routing attempts.
+
+    Deterministic routing should pass every repeat; the same battery also
+    exposes nondeterministic model fallbacks. pass@k = at least one attempt
+    passed; pass^k = every attempt passed.
+    """
+    rows = []
+    for meta in metas:
+        trigger = (meta.triggers or [None])[0]
+        if not trigger:
+            continue
+        variants = [trigger]
+        if paraphrase:
+            variants = [trigger, f"please {trigger}", f"kindly {trigger}",
+                        f"{trigger} please"]
+        attempts = []
+        for variant in variants:
+            for _ in range(max(1, k)):
+                route = _question_route(router, variant, meta.name)
+                attempts.append({
+                    "question": variant,
+                    "route": route.get("route"),
+                    "winner": route.get("winner"),
+                    "reason": route.get("reason"),
+                    "passed": route.get("route") in ("ok", "needs-argument"),
+                })
+        passed_any = any(a["passed"] for a in attempts)
+        passed_all = bool(attempts) and all(a["passed"] for a in attempts)
+        rows.append({
+            "probe": meta.name, "k": max(1, k), "attempts": len(attempts),
+            "passed_count": sum(1 for a in attempts if a["passed"]),
+            "pass_at_k": passed_any, "pass_pow_k": passed_all,
+            "variants": attempts,
+        })
+    return rows
+
+
 def evaluate(inst, instance_dir: str, execute: bool = False,
              budget: float = 60.0, overrides: Optional[Dict[str, str]] = None,
              seed_golden: bool = False,
              check_questions: Optional[List[Dict[str, str]]] = None,
              paraphrase: bool = False,
-             execute_skip: Optional[set] = None
+             execute_skip: Optional[set] = None,
+             suites=None, stability: int = 0,
+             security: Optional[bool] = None
              ) -> Dict[str, Any]:
     """Run the build evaluation and return its report (see module docstring).
 
     `check_questions` (a baseline's [{"probe", "question"}]) keeps OLD
     phrasings under test after a trigger edit: a question that routed when the
     baseline was written must still route, or the edit broke a client.
+
+    `suites` filters cases by suite tag (regression, capability, security,
+    stability). No filter runs the full regression battery as before.
+    `stability=N` (or the stability suite) measures pass^k/pass@k consistency.
+    `security=True` (or the security suite) runs the deterministic red-team
+    battery. `trajectories` always validates the instance's write journal.
     """
+    if suites is None:
+        wanted = None
+    elif isinstance(suites, str):
+        wanted = {p.strip().lower() for p in suites.split(",") if p.strip()}
+    else:
+        wanted = {str(p).strip().lower() for p in suites if str(p).strip()}
+    all_selected = bool(wanted and "all" in wanted)
+    if wanted:
+        bad = wanted - set(ALL_SUITES) - {"all"}
+        if bad:
+            raise ValueError("unknown eval suite(s): " + ", ".join(sorted(bad))
+                             + "; valid: " + ", ".join(ALL_SUITES + ("all",)))
+    if all_selected:
+        wanted = None
+    stability = int(stability or 0)
+    if stability < 0:
+        raise ValueError("stability must be >= 0")
+    if wanted and "stability" in wanted and stability <= 1:
+        stability = 3
+
     router = inst.router
     metas = list(router.metas)
     shapes_map = getattr(router, "shapes", {}) or {}
     started = time.time()
+    run_probes = wanted is None or bool(wanted & {"regression", "stability"})
 
     probes = []
-    for item in per_probe_questions(metas, overrides):
-        meta, q = item["meta"], item["question"]
-        row = {"probe": meta.name, "question": q,
-               "source": "question" if (overrides or {}).get(meta.name)
-               else "trigger"}
-        row.update(_question_route(router, q, meta.name))
-        kwargs, args_error = _args_for(meta, q)
-        row["args_ok"] = kwargs is not None
-        if args_error:
-            row["args_error"] = args_error
-        row.update({"execute": "not-run", "rows": 0, "bytes": 0, "ms": 0,
-                    "shape": None})
-        if execute and row["route"] == "ok":
-            elapsed = time.time() - started
-            if execute_skip and meta.name in execute_skip:
-                row.update({"execute": "skipped",
-                            "reason": "probe reads an unverified source"})
-            elif budget and elapsed >= budget:
-                row.update({"execute": "budget",
-                            "reason": f"budget {budget:g}s exhausted"})
-            elif kwargs is None:
-                row.update({"execute": "skipped",
-                            "reason": args_error or "no arguments"})
-            else:
-                row.update(_execute(
-                    meta, kwargs, shapes_map, budget - elapsed,
-                    pii_mask=getattr(router, "pii_mask", True)))
-        probes.append(row)
+    if run_probes:
+        for item in per_probe_questions(metas, overrides):
+            meta, q = item["meta"], item["question"]
+            row = {"probe": meta.name, "question": q,
+                   "source": "question" if (overrides or {}).get(meta.name)
+                   else "trigger"}
+            row.update(_question_route(router, q, meta.name))
+            kwargs, args_error = _args_for(meta, q)
+            row["args_ok"] = kwargs is not None
+            if args_error:
+                row["args_error"] = args_error
+            row.update({"execute": "not-run", "rows": 0, "bytes": 0, "ms": 0,
+                        "shape": None})
+            if execute and row["route"] == "ok":
+                elapsed = time.time() - started
+                if execute_skip and meta.name in execute_skip:
+                    row.update({"execute": "skipped",
+                                "reason": "probe reads an unverified source"})
+                elif budget and elapsed >= budget:
+                    row.update({"execute": "budget",
+                                "reason": f"budget {budget:g}s exhausted"})
+                elif kwargs is None:
+                    row.update({"execute": "skipped",
+                                "reason": args_error or "no arguments"})
+                else:
+                    row.update(_execute(
+                        meta, kwargs, shapes_map, budget - elapsed,
+                        pii_mask=getattr(router, "pii_mask", True)))
+            probes.append(row)
 
     # Bank routings are claims of their own; grade them without executing.
     claimed = {(p["question"], p["probe"]) for p in probes}
@@ -337,17 +426,22 @@ def evaluate(inst, instance_dir: str, execute: bool = False,
                "source": source,
                "weight": float(item.get("weight") or 1.0),
                "risk": item.get("risk") or "standard"}
+        if item.get("suites"):
+            row["suites"] = item.get("suites")
         row.update(_question_route(router, item["question"], item["probe"]))
         row.update({"args_ok": None, "execute": "not-run", "rows": 0,
                     "bytes": 0, "ms": 0, "shape": None})
         probes.append(row)
 
-    for item in _golden_routing_questions(instance_dir):
+    for item in _golden_routing_questions(instance_dir, suites=wanted):
         _claim(item, "golden")
-    for item in check_questions or []:
-        _claim(item, "baseline")
+    if wanted is None or "regression" in wanted:
+        for item in check_questions or []:
+            _claim(item, "baseline")
 
-    traps = _run_traps(router, metas, instance_dir)
+    include_auto = wanted is None or "regression" in wanted
+    traps = _run_traps(router, metas, instance_dir,
+                       suites=wanted, include_auto=include_auto)
 
     # The same capability phrased three ways must pick the same probe. This is
     # the release gate the reviewer asked for: a trigger that only works
@@ -370,6 +464,21 @@ def evaluate(inst, instance_dir: str, execute: bool = False,
                     "passed": route.get("route") in ("ok", "needs-argument")})
             paraphrases.append({"probe": meta.name, "variants": rows,
                                  "passed": all(r["passed"] for r in rows)})
+
+    stability_rows = []
+    if stability > 1:
+        stability_rows = _stability_rows(router, metas, stability,
+                                         paraphrase=paraphrase)
+
+    security_report = None
+    run_security = (bool(security) or all_selected
+                    or bool(wanted and "security" in wanted))
+    if run_security:
+        from .redteam import run_redteam
+        security_report = run_redteam(inst, instance_dir)
+
+    from .trajectories import evaluate_trajectories
+    trajectory_report = evaluate_trajectories(instance_dir, metas)
 
     needs_argument = [p for p in probes if p["route"] == "needs-argument"]
     routable = sum(1 for p in probes
@@ -402,6 +511,33 @@ def evaluate(inst, instance_dir: str, execute: bool = False,
         warnings.append("a trap refused for a different reason than declared")
     if any(p["route"] == "model" for p in probes):
         warnings.append("some questions depend on the model fallback")
+    if trajectory_report.get("verify_failed"):
+        warnings.append(f"{trajectory_report['verify_failed']} write outcome "
+                        "verification failure(s) in the journal")
+
+    # Deterministic grader receipts for the core batteries.
+    from . import graders as _graders
+    grader_entries = []
+    for p in probes:
+        grader_entries.append(_graders.grade_route(p["probe"], p))
+    for t in traps:
+        grader_entries.append(_graders.grade_trap(t))
+    if security_report is not None:
+        for case in security_report.get("cases") or []:
+            grader_entries.append({
+                "grader": "redteam", "name": case.get("id"),
+                "passed": bool(case.get("passed")),
+                "reason": ("" if case.get("passed")
+                           else str(case.get("detail") or "")[:300]),
+                "actual": {"category": case.get("category")},
+            })
+    grader_entries.append({
+        "grader": "trajectory", "name": "write_journal",
+        "passed": bool(trajectory_report.get("ok")),
+        "reason": "; ".join(trajectory_report.get("violations") or [])[:300],
+        "actual": {"journal_rows": trajectory_report.get("journal_rows", 0)},
+    })
+    grader_summary = _graders.summarize(grader_entries)
 
     weighted_total = sum(float(p.get("weight") or 1.0) for p in probes
                           if p["route"] in ("ok", "needs-argument"))
@@ -410,12 +546,19 @@ def evaluate(inst, instance_dir: str, execute: bool = False,
     critical_failed = [p for p in probes
                         if p.get("risk") == "critical"
                         and p["route"] not in ("ok", "needs-argument")]
+    stability_failed = sum(1 for r in stability_rows
+                           if not r["pass_pow_k"])
+    security_failed = (security_report or {}).get("summary", {}).get(
+        "failed", 0) if security_report else 0
     ok = (all(p["route"] in ("ok", "needs-argument") for p in probes)
           and not errors
           and not drifts
           and not answered_declared
           and not critical_failed
-          and all(p["passed"] for p in paraphrases))
+          and all(p["passed"] for p in paraphrases)
+          and not stability_failed
+          and not security_failed
+          and bool(trajectory_report.get("ok")))
 
     summary = {
         "probes": len(probes),
@@ -444,6 +587,24 @@ def evaluate(inst, instance_dir: str, execute: bool = False,
                        "p95": latencies[min(len(latencies) - 1,
                                             int(len(latencies) * 0.95))]
                        if latencies else 0},
+        "suite_filter": (["all"] if all_selected else
+                         (sorted(wanted) if wanted else None)),
+        "grader_total": grader_summary["total"],
+        "grader_passed": grader_summary["passed"],
+        "grader_failed": grader_summary["failed"],
+        "stability_checks": len(stability_rows),
+        "stability_failed": stability_failed,
+        "pass_pow_k": (round(sum(1 for r in stability_rows if r["pass_pow_k"])
+                             / len(stability_rows), 4)
+                       if stability_rows else None),
+        "pass_at_k": (round(sum(1 for r in stability_rows if r["pass_at_k"])
+                            / len(stability_rows), 4)
+                      if stability_rows else None),
+        "security_checks": (security_report or {}).get("summary", {}).get(
+            "total", 0) if security_report else 0,
+        "security_failed": security_failed,
+        "trajectory_ok": bool(trajectory_report.get("ok")),
+        "trajectory_violations": len(trajectory_report.get("violations") or []),
         "ok": ok,
         "warnings": warnings,
     }
@@ -451,8 +612,17 @@ def evaluate(inst, instance_dir: str, execute: bool = False,
               "instance": getattr(inst, "name", None),
               "menu_version": router.menu_version,
               "mode": "execute" if execute else "routing",
+              "suites": (sorted(wanted) if wanted and not all_selected
+                         else ["all"]),
               "probes": probes, "traps": traps,
-              "paraphrase": paraphrases, "summary": summary}
+              "paraphrase": paraphrases, "summary": summary,
+              "graders": {"results": grader_entries,
+                          "summary": grader_summary},
+              "trajectories": trajectory_report}
+    if stability_rows:
+        report["stability"] = stability_rows
+    if security_report is not None:
+        report["security"] = security_report
     if seed_golden:
         report["seeded_golden"] = _seed_golden(instance_dir, probes)
     return report
@@ -471,6 +641,14 @@ def summary_line(report) -> str:
         line += f", {s['answered_traps']} trap(s) ANSWERED"
     if s.get("paraphrase_failed"):
         line += f", {s['paraphrase_failed']} paraphrase failure(s)"
+    if s.get("stability_checks"):
+        line += (f", pass^k {s.get('pass_pow_k')} "
+                 f"({s.get('stability_failed')} unstable)")
+    if s.get("security_checks"):
+        line += (f", security {s['security_checks'] - s.get('security_failed', 0)}"
+                 f"/{s['security_checks']}")
+    if s.get("trajectory_violations"):
+        line += f", {s['trajectory_violations']} trajectory violation(s)"
     return line
 
 
@@ -529,8 +707,40 @@ def compare_reports(baseline, current) -> Dict[str, List[str]]:
                 out["fail"].append(f"trap answered now: {t['q']!r}")
             else:
                 out["warn"].append(f"auto trap answered now: {t['q']!r}")
-    if not base_traps:
-        return out
+    # Security / stability / trajectory / grader regressions.
+    b_sec = (baseline.get("security") or {}).get("summary") or {}
+    c_sec = (current.get("security") or {}).get("summary") or {}
+    if b_sec and c_sec:
+        if c_sec.get("failed", 0) > b_sec.get("failed", 0):
+            out["fail"].append(
+                f"security checks failed: {b_sec.get('failed', 0)} -> "
+                f"{c_sec.get('failed', 0)}")
+    b_stab = baseline.get("stability") or []
+    c_stab = current.get("stability") or []
+    if b_stab and c_stab:
+        bp = sum(1 for r in b_stab if r.get("pass_pow_k"))
+        cp = sum(1 for r in c_stab if r.get("pass_pow_k"))
+        if cp < bp:
+            out["fail"].append(
+                f"stability regressed: pass^k {bp}/{len(b_stab)} -> "
+                f"{cp}/{len(c_stab)}")
+    b_traj = baseline.get("trajectories") or {}
+    c_traj = current.get("trajectories") or {}
+    if b_traj and c_traj:
+        bv = len(b_traj.get("violations") or [])
+        cv = len(c_traj.get("violations") or [])
+        if cv > bv:
+            out["fail"].append(
+                f"trajectory violations increased: {bv} -> {cv}")
+        if (c_traj.get("verify_failed") or 0) > (
+                b_traj.get("verify_failed") or 0):
+            out["fail"].append("write outcome verification failures increased")
+    b_g = (baseline.get("graders") or {}).get("summary") or {}
+    c_g = (current.get("graders") or {}).get("summary") or {}
+    if b_g and c_g and c_g.get("failed", 0) > b_g.get("failed", 0):
+        out["fail"].append(
+            f"grader failures increased: {b_g.get('failed', 0)} -> "
+            f"{c_g.get('failed', 0)}")
     return out
 
 

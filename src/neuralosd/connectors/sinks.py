@@ -23,7 +23,8 @@ class FileSink:
 class WebhookSink:
     def __init__(self, url: str, token_ref: Optional[str] = None,
                  timeout: float = 5.0):
-        self.url = url
+        from ..urls import require_http_url
+        self.url = require_http_url(url, "webhook URL")
         self.token_ref = token_ref
         self.timeout = timeout
 

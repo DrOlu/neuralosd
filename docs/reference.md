@@ -1661,3 +1661,23 @@ Every subcommand accepts standard flags. See `neuralosd <command> --help`.
 | `NEURALOSD_AUDIT_FILE` | — | Audit ledger for SELF-TEST traffic (`golden`/`truth` replays). Absolute path, or relative to the instance's state dir. Default when unset: `ask_audit.selftest.jsonl` — the user ledger `ask_audit.jsonl` never receives replay rows. The CLI `--audit` flag overrides this, which overrides the self-test default. |
 | `NEURALOSD_PI_PROVIDER` | `openrouter` | pi provider for `build` / `pi ask` / `reason`. Any provider the pi CLI resolves (built-in or a custom `~/.pi/agent/models.json` entry). |
 | `NEURALOSD_PI_MODEL` | `z-ai/glm-5.3-flash` | pi model id. `--model`/`--provider` flags override these. |
+
+
+## Evaluation spine (3.11.34)
+
+- `neuralosd.graders` — deterministic receipt graders (`grade_route`,
+  `grade_refusal`, `grade_oracle`, `grade_result_health`, `grade_shape`,
+  `grade_args`, `grade_write_state`, `grade_trajectory`, `grade_exit_code`,
+  `grade(spec, actual)`, `summarize`).
+- `neuralosd.trajectories` — `validate_journal_rows(rows)` and
+  `evaluate_trajectories(instance_dir, metas)` for the write state machine.
+- `neuralosd.redteam` — `run_redteam(inst=None, instance_dir=None)` fixed
+  prompt-injection/trust battery, also run by build gates.
+- `neuralosd.online_eval` — `classify_row`, `analyze_instance`,
+  `apply_candidates`, `sanitize_row`, `export_traces` (JSONL/OTLP) and
+  `read_jsonl(path, max_rows=...)`.
+- `neuralosd.judge` — optional `run_advisory_judge(...)` with enforced judge
+  identity independence and `calibrate_judge(pairs)` agreement/kappa.
+- `ProbeMeta.verify` / `@probe(verify=...)` — outcome verification callable
+  for writes; also accepted by classic menu entries and nsp/1 descriptors as
+  a named callable and journaled as `verify` rows.

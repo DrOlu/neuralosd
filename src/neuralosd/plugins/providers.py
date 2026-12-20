@@ -97,9 +97,11 @@ class OllamaProvider(ModelProvider):
 
     def __init__(self, model: str = "llama3.1", url: Optional[str] = None,
                  timeout: float = 120.0):
+        from ..urls import require_http_url
         self.model = model
-        self.url = (url or os.environ.get("OLLAMA_URL")
-                    or "http://127.0.0.1:11434").rstrip("/")
+        self.url = require_http_url(
+            url or os.environ.get("OLLAMA_URL")
+            or "http://127.0.0.1:11434", "Ollama URL").rstrip("/")
         self.timeout = timeout
 
     def available(self) -> bool:
@@ -148,8 +150,10 @@ class OpenAICompatProvider(ModelProvider):
 
     def __init__(self, model: str, base_url: str = "http://127.0.0.1:8000/v1",
                  api_key: Optional[str] = None, timeout: float = 120.0):
+        from ..urls import require_http_url
         self.model = model
-        self.base_url = base_url.rstrip("/")
+        self.base_url = require_http_url(
+            base_url, "model provider base URL").rstrip("/")
         self.api_key = api_key or os.environ.get("OPENAI_API_KEY")
         self.timeout = timeout
 
@@ -223,7 +227,10 @@ def provider_from_spec(spec: str) -> ModelProvider:
         # BASE_URL may itself contain a colon (http://host:port); the MODEL is
         # the LAST segment, so rejoin the middle.
         base = ":".join(parts[1:-1])
-        return OpenAICompatProvider(model=parts[-1], base_url=base)
+        try:
+            return OpenAICompatProvider(model=parts[-1], base_url=base)
+        except ValueError as exc:
+            raise ProviderError(str(exc)) from exc
     raise ProviderError(f"unknown model provider: {name}")
 
 

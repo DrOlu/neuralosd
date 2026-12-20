@@ -287,6 +287,7 @@ def menu_backed_probes(instance_dir: str, mods: List,
             max_amount=entry.get("max_amount"),
             daily_amount=entry.get("daily_amount"),
             preflight=named("preflight"),
+            verify=named("verify"),
             require_ticket=bool(entry.get("require_ticket")),
             target_rate=entry.get("target_rate"),
             target_burst=entry.get("target_burst"))

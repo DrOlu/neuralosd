@@ -69,6 +69,7 @@ the wrapped instance document is emitted by `spec export`.
 | `write` | boolean | no | A mutating probe; `ask` mints a plan, never executes it |
 | `undo` | string | with writes | Callable name that reverses one applied target |
 | `preflight` | string | no | Read-only callable that previews a write |
+| `verify` | string | no | Outcome-verification callable run after apply/undo; journals + queues failures |
 | `risk_class` | string | no | Declared risk class (e.g. `master_data`, `payments`) |
 | `amount_arg` | string | no | The parameter holding the money amount |
 | `max_amount` | decimal string | no | Per-plan ceiling, as a string so no float touches money |
@@ -104,7 +105,9 @@ back to `default` (or are omitted). A value outside the cage is a refusal
 
 - **Writes never run on `ask`.** The router mints a deterministic plan
   (`plan_id` = sha1 of probe + arguments), returns a pending confirmation, and
-  only an explicit confirm applies it. The journal records plan, apply and undo.
+  only an explicit confirm applies it. The journal records plan, apply, verify
+  and undo; a declared `verify` callable checks the real end state after
+  apply/undo and failures are queued as exceptions (never silently ignored).
 - **Limits are code, not prompts.** `max_amount`, `daily_amount`, freezes,
   daily write caps and target throttles are checked by the runtime. `amount_arg`
   must name a numeric parameter; a string amount is rejected at validation time.

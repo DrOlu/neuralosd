@@ -271,17 +271,48 @@ def apply_feedback(instance_dir):
 
 
 
+def suites_of(item) -> list:
+    """The eval suite(s) a bank item belongs to.
+
+    Explicit `suite` (string) and/or `tags` (list) are honoured; an untagged
+    item is a regression case (what the instance already promised to keep
+    doing). Capability cases are new/claimed capabilities; security cases are
+    adversarial/refusal promises; stability cases are rerun checks.
+    """
+    if not isinstance(item, dict):
+        return ["regression"]
+    raw = []
+    if item.get("suite"):
+        raw.append(item["suite"])
+    tags = item.get("tags")
+    if isinstance(tags, str):
+        raw.append(tags)
+    elif isinstance(tags, (list, tuple)):
+        raw.extend(tags)
+    out = []
+    for value in raw:
+        for part in str(value).split(","):
+            part = part.strip().lower()
+            if part and part not in out:
+                out.append(part)
+    return out or ["regression"]
+
+
 def record_golden(instance_dir, q, expect_probe=None, expect_refusal=False,
                   value=None, by=None, source=None, method=None, ts=None,
-                  shape=None, weight=1.0, risk=None, path=None):
+                  shape=None, weight=1.0, risk=None, path=None,
+                  suite=None, tags=None, provenance=None):
     """Append a golden item WITH its receipt: who verified the expected
     value, when, from what source, and how. An oracle value without these
     four fields is a number nobody can defend.
 
-    With `shape` (count | percent | ratio | date | text), the bank verifies
-    the ANSWER against the value — not just the routing (v2.4.0)."""
+    With `shape` (count | percent | ratio | date | text | text_set), the bank
+    verifies the ANSWER against the value — not just the routing (v2.4.0).
+    `suite`/`tags` classify the case for capability vs regression evals."""
     golden_path = os.path.join(instance_dir, "golden.json")
     bank = _load_bank(golden_path)
+    if not isinstance(bank, dict):
+        bank = {"items": list(bank or [])}
     oracle = {"value": value, "by": by,
               "when": ts if ts is not None else time.time(),
               "source": source, "method": method, "shape": shape}
@@ -295,10 +326,55 @@ def record_golden(instance_dir, q, expect_probe=None, expect_refusal=False,
         item["expect_refusal"] = True
     else:
         item["expect_probe"] = expect_probe
+    if suite:
+        item["suite"] = str(suite).strip().lower()
+    if tags:
+        item["tags"] = ([str(t) for t in tags] if isinstance(tags, (list, tuple))
+                        else [str(t) for t in str(tags).split(",") if t.strip()])
+    if provenance:
+        item["provenance"] = provenance
     bank["items"].append(item)
-    with open(golden_path, "w", encoding="utf-8") as fh:
+    tmp = golden_path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(bank, fh, indent=2, ensure_ascii=False)
         fh.write("\n")
+    os.replace(tmp, golden_path)
+    return item
+
+
+def record_trap(instance_dir, q, refusal_reason=None, suite=None, note=None,
+                provenance=None):
+    """Append one trap (idempotent by question) atomically; returns the item.
+
+    Returns {"added": bool, ...}? Callers expect the item; use `record_trap`
+    returning `(item, added)` is awkward — expose `record_trap` returning item
+    and `trap_exists`? Keep simple: return item with `_added`? No: return item
+    only if added, else the existing item; use `_write_traps` helper.
+    """
+    traps_path = os.path.join(instance_dir, "traps.json")
+    bank = _load_bank(traps_path)
+    if not isinstance(bank, dict):
+        bank = {"items": list(bank or [])}
+    items = bank.setdefault("items", [])
+    existing = next((i for i in items if isinstance(i, dict)
+                     and i.get("q") == q), None)
+    if existing is not None:
+        return existing
+    item = {"q": q, "expect_refusal": True}
+    if refusal_reason:
+        item["refusal_reason"] = str(refusal_reason)
+    if note:
+        item["note"] = str(note)
+    if suite:
+        item["suite"] = str(suite).strip().lower()
+    if provenance:
+        item["provenance"] = provenance
+    items.append(item)
+    tmp = traps_path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(bank, fh, indent=2, ensure_ascii=False)
+        fh.write("\n")
+    os.replace(tmp, traps_path)
     return item
 
 

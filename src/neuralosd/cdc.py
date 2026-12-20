@@ -12,6 +12,7 @@ from a user question. Values are always bound as parameters.
 """
 import json
 import os
+import re
 import sqlite3
 import time
 from typing import Any, Dict, List, Optional, Tuple
@@ -41,7 +42,7 @@ def poll(conn, query: str, watermark_col: str, since: Any,
          cap: int = 200) -> Tuple[List[Dict[str, Any]], Any]:
     """Rows above `since`, plus the new watermark (the last row's value)."""
     col = str(watermark_col)
-    if not col.replace("_", "").isalnum():
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", col):
         raise ValueError(f"invalid watermark column {col!r}")
     sql = (f"SELECT * FROM ({query}) AS cdc "
            f"WHERE cdc.{col} > ? ORDER BY cdc.{col} ASC LIMIT ?")

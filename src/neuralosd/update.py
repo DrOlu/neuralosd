@@ -312,6 +312,11 @@ def download_verified(url, dest, digest=None, opener=urllib.request.urlopen,
     if not digest:
         raise UpdateError("release asset has no sha256 digest; refusing "
                           "an unverified binary (use pip or npm instead)")
+    from .urls import require_http_url
+    try:
+        url = require_http_url(url, "update asset URL")
+    except ValueError as exc:
+        raise UpdateError(str(exc))
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     h = hashlib.sha256()
     total = 0

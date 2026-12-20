@@ -14,7 +14,9 @@ class BoxLiteAdapter:
 
     def __init__(self, serve_url: str = "http://localhost:8100",
                  api_key: str = None, box_name: str = "chinook-1gb"):
-        self.serve_url = serve_url.rstrip("/")
+        from .urls import require_http_url
+        self.serve_url = require_http_url(
+            serve_url, "BoxLite serve URL").rstrip("/")
         self.api_key = api_key
         self.box_name = box_name
 

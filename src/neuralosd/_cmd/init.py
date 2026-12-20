@@ -641,10 +641,11 @@ def _profile_sqlite(path):
             " AND name NOT LIKE 'sqlite_%'")]
         tables = {}
         for t in names:
-            info_rows = list(conn.execute(f'PRAGMA table_info("{t}")'))
+            qt = str(t).replace('"', '""')
+            info_rows = list(conn.execute(f'PRAGMA table_info("{qt}")'))
             sample = [tuple(r) for r in conn.execute(
-                f'SELECT * FROM "{t}" LIMIT 500')]
-            n = conn.execute(f'SELECT COUNT(*) FROM "{t}"').fetchone()[0]
+                f'SELECT * FROM "{qt}" LIMIT 500')]
+            n = conn.execute(f'SELECT COUNT(*) FROM "{qt}"').fetchone()[0]
             cols = []
             for i, cid in enumerate(info_rows):
                 cname, decl = cid[1], (cid[2] or "").upper()

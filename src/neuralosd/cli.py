@@ -299,6 +299,11 @@ def build_parser():
                           help="a critical case fails the build even at weight 0")
     p_golden.add_argument("--method", default=None,
                           help="how it was verified (manual count, SQL...)")
+    p_golden.add_argument("--suite", default=None,
+                          choices=["regression", "capability", "security",
+                                   "stability"],
+                          help="eval suite tag for the recorded case "
+                               "(default: regression)")
     p_golden.add_argument("--audit", default=None,
                           help="audit ledger for this replay (default: "
                                "ask_audit.selftest.jsonl — the user ledger is "
@@ -354,7 +359,42 @@ def build_parser():
     p_ev.add_argument("--compare", action="store_true",
                       help="compare against build_eval.json; exit 1 on a "
                            "regression")
+    p_ev.add_argument("--suite", action="append", default=None,
+                      help="evaluate only these suite(s): regression, "
+                           "capability, security, stability (repeatable or "
+                           "comma-separated); default runs all regression "
+                           "cases")
+    p_ev.add_argument("--stability", type=int, default=0, metavar="K",
+                      help="run each routing question K times and report "
+                           "pass^k / pass@k stability")
     p_ev.add_argument("--json", action="store_true")
+
+    # redteam
+    p_rt = sub.add_parser(
+        "redteam", help="Prompt-injection and runtime-trust red-team suite")
+    p_rt.add_argument("dir", help="Instance dir")
+    p_rt.add_argument("--json", action="store_true")
+
+    # online
+    p_ol = sub.add_parser(
+        "online", help="Analyze production audit traces and derive "
+                       "regression candidates")
+    p_ol.add_argument("dir", help="Instance dir")
+    p_ol.add_argument("--audit-file", default=None,
+                      help="audit ledger (default <dir>/ask_audit.jsonl)")
+    p_ol.add_argument("--apply-cases", action="store_true",
+                      help="promote routing-proven golden/trap candidates "
+                           "into the banks (reviewed candidates only; "
+                           "never auto-applies <dir> gaps/reviews)")
+    p_ol.add_argument("--export", default=None, metavar="FILE",
+                      help="write sanitised traces (no raw questions or "
+                           "results) to FILE")
+    p_ol.add_argument("--export-format", choices=["jsonl", "otlp"],
+                      default="jsonl",
+                      help="export format (default jsonl; otlp = OTLP JSON)")
+    p_ol.add_argument("--max-rows", type=int, default=250000,
+                      help="newest audit rows to analyze (default 250000)")
+    p_ol.add_argument("--json", action="store_true")
 
     # calibrate
     p_cal = sub.add_parser("calibrate", help="Learn per-probe confidence gates")
@@ -1228,6 +1268,12 @@ def main():
     elif a.command == "eval":
         from ._cmd import eval as eval_cmd
         eval_cmd.run(a)
+    elif a.command == "redteam":
+        from ._cmd import redteam
+        raise SystemExit(redteam.run(a) or 0)
+    elif a.command == "online":
+        from ._cmd import online
+        raise SystemExit(online.run(a) or 0)
     elif a.command == "calibrate":
         from ._cmd import calibrate
         _rc = calibrate.run(a)

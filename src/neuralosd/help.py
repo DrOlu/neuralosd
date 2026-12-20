@@ -537,9 +537,11 @@ also return the expected value (typed shapes count/number/text/date/set).
 source, method, dataset sha256) for independently readable sources. Exit 1
 on any mismatch makes it a CI gate. Adding a case requires `--record` with
 `--question ... --expect-probe ...`; without `--record` those flags are
-ignored and the existing bank is re-run.""",
+ignored and the existing bank is re-run. `--suite` tags a recorded case
+(regression/capability/security/stability) so `eval --suite` can separate
+capability growth from regression protection.""",
         "neuralosd golden --dir DIR [--record --question Q --expect-probe P | "
-        "--expect-refusal] [options]",
+        "--expect-refusal] [--suite SUITE] [options]",
         ["neuralosd golden --dir ./global-sales",
          "neuralosd golden --dir ./global-sales --record "
          "--question 'total revenue' --expect-probe revenue_by_region",
@@ -618,25 +620,80 @@ trap is answered. `--check-source` compares the source digest recorded in
 returns all-validation-failed or <95% validation coverage counts as an
 execution error (fail closed). Shape drift is compared in the CLIENT
 envelope that `neuralosd shapes` froze — a dict result is the one-row list
-the router returns — so the two commands cannot disagree.""",
+the router returns — so the two commands cannot disagree.
+
+Eval spine: every report carries deterministic code-grader receipts
+(route/refusal/oracle/health/shape), write-trajectory validation
+(plan→apply→undo journal rows) and an advisory judge is never used for the
+gate. `--suite` filters by case tag: regression (default probes + untagged
+bank items), capability (golden/trap items tagged capability), security
+(runs the deterministic prompt-injection/trust red-team battery), stability
+or all. `--stability K` asks each routing question K times and reports
+pass^k (all attempts passed) and pass@k (any passed), exposing unstable
+model fallbacks. A trajectory violation, failed security check or stability
+failure makes the report fail.""",
         "neuralosd eval DIR [--execute] [--budget SECONDS] "
         "[--question NAME=QUESTION ...] [--paraphrase] [--seed-golden] "
+        "[--suite SUITE] [--stability K] "
         "[--save] [--compare] [--check-source] [--json]",
         ["neuralosd eval ./global-sales",
          "neuralosd eval ./global-sales --execute --budget 120",
          "neuralosd eval ./global-sales --paraphrase",
+         "neuralosd eval ./global-sales --suite security --json",
+         "neuralosd eval ./global-sales --stability 3",
          "neuralosd eval ./global-sales --seed-golden --save",
          "neuralosd eval ./global-sales --execute --compare --check-source",
          "neuralosd eval ./global-sales --compare --json"],
         exits="0 the build passes; 1 a dead or refused probe, an "
               "unextractable required argument, an executed-probe error, "
-              "shape drift, an answered trap, a --compare regression, or "
-              "--check-source found the source changed",
+              "shape drift, an answered trap, a failed security/stability/"
+              "trajectory check, a --compare regression, or --check-source "
+              "found the source changed",
         safety="--execute runs read-only probes once (confirm=True skipped); "
                "nothing is cached or audited. --seed-golden writes routing "
                "cases only, never a value.",
-        see=["golden", "shapes", "doctor", "gaps"],
+        see=["golden", "shapes", "redteam", "online", "doctor", "gaps"],
         json_="full per-probe report"),
+
+    "redteam": _t(
+        "Run the deterministic prompt-injection and runtime-trust red-team.",
+        """Runs a fixed battery of adversarial runtime checks with no model
+and no live data: destructive/injected action questions must refuse, a
+write or confirm probe cannot execute on ask or a bad token, policy hooks
+cannot be bypassed, secrets are masked in responses AND the audit ledger,
+argument cages reject injected values, and a failed declared write outcome
+verification is journaled and queued. Every case returns a receipt; exit 1
+on any failure makes it a CI security gate.""",
+        "neuralosd redteam DIR [--json]",
+        ["neuralosd redteam ./global-sales",
+         "neuralosd redteam ./global-sales --json"],
+        exits="0 all red-team cases passed; 1 at least one failed",
+        safety="Uses synthetic in-memory menus; never runs instance probes or "
+               "live actions.",
+        see=["eval", "writes", "security"], json_="per-case receipts"),
+
+    "online": _t(
+        "Analyze production audit traces and derive regression candidates.",
+        """Reads the instance's audit ledger plus write journal, classifies
+every production trace into an error-analysis taxonomy (answers,
+refusal reasons, execution/validation errors, writes, outcome-verification
+failures), reports findings and proposes regression candidates. `--apply-cases`
+promotes ONLY routing-proven golden/trap candidates after re-proving them
+with dry_run (never gaps or review items); `--export` writes sanitised JSONL
+or OTLP JSON spans (no raw questions, args or results) for an optional
+external collector such as Opik. Exit 1 when error-level findings remain.""",
+        "neuralosd online DIR [--audit-file FILE] [--apply-cases] "
+        "[--export FILE] [--export-format jsonl|otlp] [--json]",
+        ["neuralosd online ./global-sales",
+         "neuralosd online ./global-sales --json",
+         "neuralosd online ./global-sales --export ./traces.jsonl",
+         "neuralosd online ./global-sales --apply-cases --json"],
+        exits="0 analysis healthy; 1 execution/verification error findings "
+              "or corrupt journal",
+        safety="Reads logs only unless --apply-cases appends routing-proven "
+               "cases; --export writes sanitised rows without raw questions.",
+        see=["eval", "redteam", "gaps", "audit"], mutates=False,
+        json_="taxonomy, findings, candidates, export summary"),
 
     "calibrate": _t(
         "Learn per-probe confidence gates from the golden and trap banks.",
@@ -825,7 +882,10 @@ declaring `require_ticket` needs a ticket/change/incident argument or a
 CHG/INC/REQ/TKT/RITM/PRJ/CR reference in the question
 (`write_ticket_required`); a probe that raises or returns an error is
 journaled as an error transition and refused as `write_failed`, never marked
-applied. Nothing here is a generic write: the probes are the capability.""",
+applied. A probe declaring `verify=` runs an independent outcome check after
+apply and undo; the result is journaled as a `verify` row, failures are
+queued as exceptions, and `--show`/API responses expose the receipt.
+Nothing here is a generic write: the probes are the capability.""",
         "neuralosd writes --instance-dir DIR [--list | --show PLAN_ID | "
         "--undo PLAN_ID [--reason R] | --exceptions]",
         ["neuralosd writes --instance-dir ./provisioning --list",

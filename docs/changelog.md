@@ -1,3 +1,55 @@
+## 3.11.34 — evaluation spine: graders, suites, stability, red-team, trajectories, online eval
+
+- **Deterministic grader engine (`neuralosd.graders`).** Typed, receipt-shaped
+  code graders for route, refusal, typed value oracle, result health, shape,
+  arguments, write state, trajectory, exit/HTTP status, plus declarative
+  `grade(spec, actual)` dispatch and `summarize`. Every `eval` report carries a
+  `graders` section with pass/fail receipts and failure summaries.
+- **Capability vs regression vs security vs stability suites.** Golden/trap
+  items carry `suite`/`tags` (`golden --record --suite ...`); untagged items
+  are regression. `eval --suite regression|capability|security|stability|all`
+  filters by suite. `eval --stability K` measures pass^k and pass@k over K
+  repeated routing attempts (and paraphrases), failing on unstable routing.
+  `eval --compare` now catches stability/security/trajectory/grader
+  regressions too.
+- **Prompt-injection red-team suite (`neuralosd redteam`, `eval --suite
+  security`).** Deterministic, model-free cases for injected/destructive
+  action refusal, write/confirm gating, policy-hook enforcement, secret
+  masking in responses and audit ledger, argument-cage injection rejection,
+  untrusted result payload handling at MCP, and journaled outcome-verification
+  failures. Every `init` build gate runs it (`security=True`).
+- **Write outcome verification and trajectories.** Probes (and classic menu
+  entries / nsp/1) may declare `verify=`; it runs after apply and undo, passes
+  only accepted args + target/result/phase/expected, journals a `verify` row,
+  masks PII in reasons, and queues failed verification in
+  `write_exceptions.jsonl`. `eval` validates `write_journal.jsonl` against the
+  plan→apply→undo state machine (`trajectories` report, violations fail).
+- **Online evals / error analysis (`neuralosd online`).** Offline analysis of
+  audit ledger(s) and write journal into a failure taxonomy, findings and
+  regression candidates; `--apply-cases` promotes only routing/refusal-proven
+  golden/trap candidates via dry_run; `--export` writes sanitised JSONL or
+  OTLP JSON spans (hashed questions, no args/results). `--max-rows` bounds
+  memory.
+- **Optional advisory judge (`neuralosd.judge`).** Separate fresh-context,
+  identity-independence-checked, rubric-validated advisory scoring with
+  human-label agreement/kappa calibration. Off by default; never
+  authoritative and never used for routing/value/write gates.
+- **Security audit fixes.** http(s)-only URL validation on network boundaries
+  (CLI confirm/metrics, connectors, providers, webhooks, browser, API
+  sources, deploy, BoxLite adapter); HTTP connector quotes path values;
+  wevtutil XML rejects DTD/ENTITY (defusedxml preferred + explicit fallback);
+  wevtutil/journalctl reject option-like arguments; backup verify/restore
+  validate manifest allowlists and stream/atomic-restore only allowed files;
+  plugin manifest names reject path traversal; malformed scrt refs fail
+  cleanly; SQLite table identifiers escaped during profiling; CDC watermark
+  column strictly validated; confirm CLI quotes tokens; judge rejects
+  non-finite rubric/score values.
+- **Tests/docs.** New `tests/test_evals_spine.py` (27 tests) and
+  `tests/test_security_audit_33.py` (14 tests); full suite: 2261 passed, 3 skipped.
+  Updated `--help` topics (eval, golden, writes, redteam, online),
+  `docs/evals.md`, `docs/writes.md`, `docs/spec.md`, `docs/cli.md`,
+  `docs/security.md`, README, site index and this changelog.
+
 ## 3.11.33 — full audit: FP/FN, state machines and edge cases
 
 - **Router and arguments.** Policy hooks are enforced before every execution

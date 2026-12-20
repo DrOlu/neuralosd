@@ -30,7 +30,8 @@ def run(a):
             source=getattr(a, "source", None),
             method=getattr(a, "method", None),
             weight=getattr(a, "weight", 1.0),
-            risk=getattr(a, "risk", None))
+            risk=getattr(a, "risk", None),
+            suite=getattr(a, "suite", None))
         print(json.dumps(item, indent=2, ensure_ascii=False))
         print("recorded with receipt — re-run `neuralosd golden --dir ...` "
               "to prove it routes")

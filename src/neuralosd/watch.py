@@ -146,7 +146,9 @@ def post_webhook(url, payload, poster=None, timeout=30):
         except Exception:                                  # noqa: BLE001
             return False
     import urllib.request
+    from .urls import require_http_url
     try:
+        url = require_http_url(url, "watch webhook URL")
         data = json.dumps(payload, ensure_ascii=False).encode()
         req = urllib.request.Request(url, data=data, headers={
             "Content-Type": "application/json"})

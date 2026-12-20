@@ -33,6 +33,7 @@ line (a crash mid-append) is tolerated on read; damage anywhere else refuses
 rather than deriving state from a partial history.
 """
 import hashlib
+import inspect
 import json
 import os
 import re
@@ -236,6 +237,92 @@ def _count_today(rows: Iterable[Dict[str, Any]]) -> int:
     today = date.today().isoformat()
     return sum(1 for r in rows
                if r.get("op") == "apply" and r.get("day") == today)
+
+
+def _mask_text(text: str) -> str:
+    """Mask credentials AND PII shapes in a free-text journal/response field."""
+    try:
+        from .router import _mask_storage_value
+        return _mask_storage_value(str(text))
+    except Exception:  # noqa: BLE001 — masking cannot break verification
+        return str(text)
+
+
+def _verify_outcome(meta, args: Dict[str, Any], target: Any, result: Any,
+                    phase: str):
+    """Run the probe's declared outcome verifier, if any.
+
+    The verifier checks the REAL end state after an apply or undo — it is
+    independent evidence about the side effect, not a re-read of the probe's
+    return value. Only parameters the callable actually accepts are passed:
+    declared args plus `target`, `result`, `phase` ("apply"|"undo") and
+    `expected` ("applied"|"reverted"). Returns None when no verifier is
+    declared, else {checked, ok, phase, reason?}.
+    """
+    fn = getattr(meta, "verify", None)
+    if fn is None:
+        return None
+    payload = dict(args or {})
+    payload.update({
+        "target": target,
+        "result": result,
+        "phase": phase,
+        "expected": "reverted" if phase == "undo" else "applied",
+    })
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        sig = None
+    if sig is None:
+        kwargs = payload
+    elif any(p.kind == inspect.Parameter.VAR_KEYWORD
+             for p in sig.parameters.values()):
+        kwargs = payload
+    else:
+        kwargs = {k: v for k, v in payload.items()
+                  if k in sig.parameters}
+    try:
+        out = fn(**kwargs)
+    except Exception as exc:  # noqa: BLE001 — verification failure is data
+        return {"checked": True, "ok": False, "phase": phase,
+                "reason": f"{type(exc).__name__}: {str(exc)[:200]}"}
+    reason = None
+    if isinstance(out, dict):
+        if "ok" in out:
+            ok = bool(out.get("ok"))
+        elif "verified" in out:
+            ok = bool(out.get("verified"))
+        else:
+            ok = not bool(out.get("error"))
+        reason = out.get("reason") or out.get("detail") or out.get("error")
+    else:
+        ok = bool(out)
+    res = {"checked": True, "ok": bool(ok), "phase": phase}
+    if reason:
+        res["reason"] = _mask_text(str(reason)[:300])
+    elif not ok:
+        res["reason"] = "outcome verifier returned false"
+    return res
+
+
+def _record_verification(instance_dir: str, plan_id: str, meta,
+                         args: Dict[str, Any], target: Any, phase: str,
+                         verification: Optional[Dict[str, Any]]) -> None:
+    if verification is None:
+        return
+    _append(journal_path(instance_dir),
+            {"op": "verify", "plan_id": plan_id, "probe": meta.name,
+             "phase": phase, "ok": bool(verification.get("ok")),
+             "reason": verification.get("reason"),
+             "target": _mask(target), "ts": time.time()})
+    if not verification.get("ok"):
+        record_exception(
+            instance_dir, plan_id, meta.name,
+            _mask_text(f"outcome verification failed after {phase}: "
+                       f"{verification.get('reason') or 'no detail'}"),
+            phase=phase, args=_mask(dict(args or {})),
+            verification={k: v for k, v in verification.items()
+                          if k != "target"})
 
 
 def _policy(question: str, probe_name: str, args: Dict[str, Any],
@@ -551,8 +638,14 @@ def apply(meta, args: Dict[str, Any], instance_dir: str,
                  "day": date.today().isoformat(),
                  "risk_class": getattr(meta, "risk_class", None),
                  "amount": None if amount is None else str(amount)})
-        return {"applied": True, "plan_id": plan_id, "state": "applied",
-                "probe": meta.name, "target": target, "result": result}
+        verification = _verify_outcome(meta, args, target, result, "apply")
+        _record_verification(instance_dir, plan_id, meta, args, target,
+                             "apply", verification)
+        out = {"applied": True, "plan_id": plan_id, "state": "applied",
+               "probe": meta.name, "target": target, "result": result}
+        if verification is not None:
+            out["verification"] = verification
+        return out
 
 
 def undo(meta, instance_dir: str, plan_id: str, reason: str = "",
@@ -590,6 +683,11 @@ def undo(meta, instance_dir: str, plan_id: str, reason: str = "",
                 {"op": "undo", "plan_id": plan_id, "probe": meta.name,
                  "target": target, "reason": reason, "operator": operator,
                  "ts": time.time()})
+        verification = _verify_outcome(
+            meta, dict(applied.get("args") or {}), target, None, "undo")
+        _record_verification(instance_dir, plan_id, meta,
+                             dict(applied.get("args") or {}), target,
+                             "undo", verification)
         # A human override is a bank candidate with the before/after. It is
         # captured, never promoted here: `feedback --apply` still reviews it.
         try:
@@ -600,8 +698,11 @@ def undo(meta, instance_dir: str, plan_id: str, reason: str = "",
                 reason=reason)
         except Exception:      # capture cannot break the undo
             pass
-        return {"undone": True, "plan_id": plan_id, "state": "undone",
-                "probe": meta.name, "target": target}
+        out = {"undone": True, "plan_id": plan_id, "state": "undone",
+               "probe": meta.name, "target": target}
+        if verification is not None:
+            out["verification"] = verification
+        return out
 
 
 def list_plans(instance_dir: str) -> List[Dict[str, Any]]:

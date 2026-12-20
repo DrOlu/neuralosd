@@ -574,7 +574,7 @@ def run_build_gate(instance_dir, src, info, eval_meta, *,
 
     report = evaluate(
         inst, instance_dir, execute=do_execute, budget=budget,
-        paraphrase=verified,
+        paraphrase=verified, security=True,
         execute_skip=set(eval_meta.get("skip_execute_probes") or []) or None)
     summary = report.get("summary", {})
     if do_execute and summary.get("errors"):
@@ -585,6 +585,14 @@ def run_build_gate(instance_dir, src, info, eval_meta, *,
                         "trap(s) answered")
     if summary.get("shape_drift"):
         problems.append(f"build eval: {summary['shape_drift']} shape drift")
+    if summary.get("security_failed"):
+        problems.append(
+            f"build eval: {summary['security_failed']} security red-team "
+            "check(s) failed")
+    if summary.get("trajectory_violations"):
+        problems.append(
+            f"build eval: {summary['trajectory_violations']} write "
+            "trajectory violation(s)")
     if not summary.get("ok"):
         bad = [p["probe"] for p in report.get("probes", [])
                if p.get("route") not in ("ok", "needs-argument")]

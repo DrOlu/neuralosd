@@ -277,6 +277,16 @@ The declaration is enforced, not advisory. Since 3.11.0 the runtime:
   idempotency, OpenAPI plan diff/exceptions/ack routes, multi-instance body
   limits and traversal checks; syslog newest-first ISO tails; sidecar,
   reload, plugin and autopilot race fixes. See [changelog](docs/changelog.md).
+- **evaluation spine** (3.11.34): deterministic code graders in every eval
+  report; capability/regression/security/stability suites; `eval --stability K`
+  pass^k/pass@k; model-free `neuralosd redteam` prompt-injection suite (also
+  run by every `init` build gate); write `verify=` outcome verification and
+  trajectory validation; `neuralosd online` production-trace error analysis,
+  routing-proven regression candidates and sanitised JSONL/OTLP export;
+  optional advisory judge with calibration — never authoritative. Security
+  audit hardened URL schemes, connector path encoding, XML parsing, backup
+  restore allowlists and plugin-name traversal. See
+  [build evals](docs/evals.md) and [changelog](docs/changelog.md).
 
 ## Chains (multi-step answers)
 

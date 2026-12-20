@@ -55,6 +55,8 @@ def _port_free(host: str, port: int) -> bool:
 
 def _http_json(url: str, payload: Optional[dict] = None, timeout: int = 30):
     """GET (payload None) or POST url. Returns parsed JSON or raises."""
+    from ..urls import require_http_url
+    url = require_http_url(url, "deploy URL")
     data = json.dumps(payload).encode() if payload is not None else None
     req = urllib.request.Request(
         url, data=data,

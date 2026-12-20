@@ -193,3 +193,16 @@ capability, and the runtime enforces the boundary:
 
 For a suspected vulnerability, contact the maintainers privately rather
 than opening a public issue with a reproduction.
+
+
+## Security evals and red-teaming
+
+`neuralosd redteam DIR` (also `neuralosd eval DIR --suite security`) runs a
+deterministic, model-free prompt-injection and runtime-trust battery against
+synthetic menus: injected/destructive action refusal, write/confirm gating,
+policy-hook enforcement, secret masking in responses and the audit ledger,
+argument-cage rejection of injected values, untrusted result payloads, and
+journaled outcome-verification failures. The `init` build gate runs it too.
+Production traces can be analyzed offline with `neuralosd online DIR`; exported
+traces (`--export`, JSONL/OTLP) are sanitised (hashed questions, no args or
+result payloads) and optional.

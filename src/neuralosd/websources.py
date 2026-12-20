@@ -24,6 +24,14 @@ _SNAP_RE = re.compile(
 _REF_RE = re.compile(r"ref=(\S+)")
 
 
+def _require_browser_url(url):
+    from .urls import require_http_url
+    try:
+        return require_http_url(url, "browser URL")
+    except ValueError as exc:
+        raise SystemExit(f"error: {exc}")
+
+
 def browser_rows(url, cap=500, runner=None):
     """Open the URL and return snapshot nodes as rows.
 
@@ -32,6 +40,7 @@ def browser_rows(url, cap=500, runner=None):
     things this instance can act on.
     """
     _exec = runner if runner is not None else _execute
+    url = _require_browser_url(url)
     try:
         _exec(["open", url], cap)
         text = _exec(["snapshot"], cap)
@@ -68,12 +77,19 @@ def browser_session_op(session, op, url=None, target=None, text=None,
     login state and SPA navigation survive across probes.
     """
     _exec = runner if runner is not None else _execute
+    if session:
+        if not isinstance(session, str) or session.startswith("-") \
+                or any(ord(c) < 32 for c in session):
+            raise SystemExit("error: browser --session must not start with "
+                             "'-' or contain control characters")
     base = ["--session", session] if session else []
 
     def _safe(value, label):
         if not isinstance(value, str) or not value or value.startswith("-"):
             raise SystemExit(
                 f"error: browser {label} must not be empty or start with '-'")
+        if label == "url":
+            return _require_browser_url(value)
         return value
 
     if op == "open":
@@ -97,8 +113,8 @@ def browser_session_op(session, op, url=None, target=None, text=None,
     if op == "network":
         return _exec(base + ["network"])
     if op == "text":
-        return _exec(base + ["get", "text", target] if target
-                     else base + ["read"])
+        return _exec(base + ["get", "text", _safe(target, "target")]
+                     if target else base + ["read"])
     raise SystemExit(f"error: unknown browser op {op!r} "
                      f"(open|snapshot|click|fill|type|network|text)")
 

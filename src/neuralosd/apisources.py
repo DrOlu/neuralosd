@@ -31,7 +31,15 @@ def resolve_secret(ref, runner=None):
                              f"environment variable {var!r} is not set")
         return val
     if ref.startswith("scrt:"):
-        _, store, key = ref.split(":", 2)
+        parts = ref.split(":", 2)
+        if len(parts) != 3 or not parts[1] or not parts[2]:
+            raise SystemExit("error: scrt secret ref must be "
+                             "scrt:<store-path>:<key>")
+        _, store, key = parts
+        if key.strip().startswith("-") or any(
+                ord(c) < 32 for c in store + key):
+            raise SystemExit("error: invalid scrt secret ref (control chars "
+                             "or option-like key)")
         password = os.environ.get("SCRT_PASS", "")
         return _run(["scrt", "get", key, "--storage", "local",
                      "--local-path", store, "-p", password],
@@ -68,6 +76,11 @@ def decode_out(data):
 
 def _http_get(url, headers, timeout=60):
     import urllib.request
+    from .urls import require_http_url
+    try:
+        url = require_http_url(url, "api source URL")
+    except ValueError as exc:
+        raise SystemExit(f"error: {exc}")
     req = urllib.request.Request(url, headers=headers or {})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return resp.read().decode("utf-8", errors="replace")

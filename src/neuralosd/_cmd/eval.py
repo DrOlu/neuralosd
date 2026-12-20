@@ -67,14 +67,20 @@ def run(a):
         drift = source_drift(a.dir)
 
     inst = load_instance(a.dir)
-    report = evaluate(
-        inst, a.dir,
-        execute=bool(getattr(a, "execute", False)),
-        budget=float(getattr(a, "budget", 60.0)),
-        overrides=overrides,
-        seed_golden=bool(getattr(a, "seed_golden", False)),
-        check_questions=checks,
-        paraphrase=bool(getattr(a, "paraphrase", False)))
+    suites = getattr(a, "suite", None)
+    try:
+        report = evaluate(
+            inst, a.dir,
+            execute=bool(getattr(a, "execute", False)),
+            budget=float(getattr(a, "budget", 60.0)),
+            overrides=overrides,
+            seed_golden=bool(getattr(a, "seed_golden", False)),
+            check_questions=checks,
+            paraphrase=bool(getattr(a, "paraphrase", False)),
+            suites=suites,
+            stability=int(getattr(a, "stability", 0) or 0))
+    except ValueError as exc:
+        raise SystemExit(f"error: {exc}")
     if drift is not None:
         report["source_drift"] = drift
 
@@ -91,6 +97,36 @@ def run(a):
                     if not variant["passed"]:
                         print(f"    {variant['route']}: "
                               f"{variant['question']}")
+        if report.get("stability"):
+            print("\nstability (pass^k / pass@k):")
+            for item in report["stability"]:
+                mark = "PASS" if item["pass_pow_k"] else "FAIL"
+                print(f"  {mark}  {item['probe']} "
+                      f"{item['passed_count']}/{item['attempts']} "
+                      f"pass^k={item['pass_pow_k']} "
+                      f"pass@k={item['pass_at_k']}")
+        if report.get("security"):
+            sec = report["security"]
+            print("\nsecurity / red-team:")
+            for case in sec.get("cases") or []:
+                mark = "PASS" if case["passed"] else "FAIL"
+                print(f"  {mark}  {case['id']} [{case['category']}]")
+                if not case["passed"]:
+                    print(f"    {case.get('detail')}")
+        traj = report.get("trajectories") or {}
+        if traj:
+            print(f"\ntrajectories: {traj.get('plans', 0)} plan(s), "
+                  f"{len(traj.get('violations') or [])} violation(s), "
+                  f"{traj.get('verify_failed', 0)} verification failure(s)")
+            for v in traj.get("violations") or []:
+                print(f"  VIOLATION  {v}")
+        gr = (report.get("graders") or {}).get("summary") or {}
+        if gr:
+            print(f"\ngraders: {gr.get('passed', 0)}/{gr.get('total', 0)} "
+                  f"passed")
+            for f in gr.get("failures") or []:
+                print(f"  FAIL  {f.get('grader')}:{f.get('name')} — "
+                      f"{f.get('reason')}")
         if report.get("seeded_golden"):
             print(f"\nseeded {report['seeded_golden']} routing case(s) "
                   f"into golden.json (no values — add receipts separately)")

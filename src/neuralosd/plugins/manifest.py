@@ -7,6 +7,7 @@ manifest it cannot validate rather than guessing.
 """
 import json
 import os
+import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
@@ -70,6 +71,10 @@ def validate_manifest(data: Dict[str, Any],
     version = data.get("version")
     if not isinstance(name, str) or not name.strip():
         raise PluginError("manifest name is required")
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", name.strip()):
+        raise PluginError(
+            "manifest name must be 1-64 chars of letters, digits, '.', '_' "
+            "or '-' (no path separators)")
     if not isinstance(version, str) or not version.strip():
         raise PluginError("manifest version is required")
     api = str(data.get("plugin_api") or PLUGIN_API)

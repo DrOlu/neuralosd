@@ -59,6 +59,16 @@ def create(instance_dir: str, out_path: str) -> Dict[str, Any]:
             "sha256": _digest(out_path)}
 
 
+def _hash_stream(handle) -> str:
+    h = hashlib.sha256()
+    while True:
+        chunk = handle.read(65536)
+        if not chunk:
+            break
+        h.update(chunk)
+    return h.hexdigest()
+
+
 def verify(path: str) -> Dict[str, Any]:
     try:
         with tarfile.open(path, "r:gz") as tar:
@@ -66,36 +76,67 @@ def verify(path: str) -> Dict[str, Any]:
             if member is None:
                 raise BackupError(f"{path} has no {MANIFEST}")
             data = json.loads(member.read().decode("utf-8"))
-            for name, want in (data.get("files") or {}).items():
+            if not isinstance(data, dict) or not isinstance(
+                    data.get("files"), dict):
+                raise BackupError(f"{path}: manifest is not an object with "
+                                  "a files map")
+            files = data["files"]
+            if not files:
+                raise BackupError(f"{path}: manifest lists no files")
+            for name, want in files.items():
+                if not isinstance(name, str) or os.path.basename(name) != name \
+                        or name not in FILES:
+                    raise BackupError(
+                        f"{path}: manifest names a disallowed file {name!r}")
+                if not isinstance(want, dict):
+                    raise BackupError(f"{path}: invalid manifest entry for "
+                                      f"{name!r}")
                 handle = tar.extractfile(name)
                 if handle is None:
                     raise BackupError(f"archive is missing {name}")
-                got = hashlib.sha256(handle.read()).hexdigest()
+                got = _hash_stream(handle)
                 if got != want.get("sha256"):
                     raise BackupError(f"{name} does not match its manifest")
+    except BackupError:
+        raise
     except (OSError, tarfile.TarError, ValueError) as exc:
         raise BackupError(f"cannot verify {path}: {exc}")
-    return {"archive": path, "files": len(data.get("files") or {}),
-            "ok": True}
+    return {"archive": path, "files": len(files), "ok": True,
+            "manifest": files}
 
 
 def restore(path: str, instance_dir: str, force: bool = False) -> Dict[str, Any]:
-    verify(path)
+    report = verify(path)
+    allowed = set(report.get("manifest") or {})
     if os.path.isdir(instance_dir) and os.listdir(instance_dir) and not force:
         raise BackupError(
             f"{instance_dir} is not empty — pass --force to overwrite")
     os.makedirs(instance_dir, exist_ok=True)
+    restored = []
     with tarfile.open(path, "r:gz") as tar:
         for member in tar.getmembers():
+            if member.name == MANIFEST:
+                continue
             name = os.path.basename(member.name)
-            if member.name == MANIFEST or not name:
+            if not name or name not in allowed or not member.isfile():
+                continue
+            if os.path.basename(name) != name or name not in FILES:
                 continue
             src = tar.extractfile(member)
             if src is None:
                 continue
-            with open(os.path.join(instance_dir, name), "wb") as dst:
-                dst.write(src.read())
-    return {"restored": instance_dir, "archive": path}
+            target = os.path.join(instance_dir, name)
+            tmp = target + ".tmp"
+            with open(tmp, "wb") as dst:
+                while True:
+                    chunk = src.read(65536)
+                    if not chunk:
+                        break
+                    dst.write(chunk)
+            os.replace(tmp, target)
+            restored.append(name)
+    return {"restored": instance_dir, "archive": path,
+            "files": len(restored)}
 
 
 def migrate(instance_dir: str) -> Dict[str, Any]:

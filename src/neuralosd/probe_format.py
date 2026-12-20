@@ -39,7 +39,7 @@ ARG_TYPES = ("enum", "pattern", "integer", "number", "string", "boolean")
 _TOP_KEYS = {
     "name", "description", "triggers", "parameters", "pii", "conf_gate",
     "min_coverage", "tier", "confirm", "write", "undo", "preflight",
-    "risk_class", "amount_arg", "max_amount", "daily_amount",
+    "verify", "risk_class", "amount_arg", "max_amount", "daily_amount",
     "require_ticket", "target_rate", "target_burst", "digest",
 }
 _PARAM_KEYS = {"type", "properties", "required"}
@@ -50,9 +50,9 @@ _INSTANCE_KEYS = {
     "$schema", "probe_format", "name", "description", "generator",
     "probe_count", "instance_digest", "probes",
 }
-_GOVERNANCE_ON_WRITE = ("undo", "preflight", "risk_class", "amount_arg",
-                        "max_amount", "daily_amount", "require_ticket",
-                        "target_rate", "target_burst")
+_GOVERNANCE_ON_WRITE = ("undo", "preflight", "verify", "risk_class",
+                        "amount_arg", "max_amount", "daily_amount",
+                        "require_ticket", "target_rate", "target_burst")
 
 _NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _AMOUNT_RE = re.compile(r"^(?:0|[1-9][0-9]*)(?:\.[0-9]{1,6})?$")
@@ -246,6 +246,9 @@ def describe_probe(meta: Any) -> Dict[str, Any]:
         preflight = _callable_name(getattr(meta, "preflight", None))
         if preflight:
             d["preflight"] = preflight
+        verify = _callable_name(getattr(meta, "verify", None))
+        if verify:
+            d["verify"] = verify
         for key in ("risk_class", "amount_arg", "max_amount", "daily_amount",
                     "require_ticket", "target_rate", "target_burst"):
             value = getattr(meta, key, None)
@@ -275,7 +278,7 @@ def normalize_probe(entry: Dict[str, Any]) -> Dict[str, Any]:
     if entry.get("tier") and entry.get("tier") != "in-process":
         d["tier"] = str(entry["tier"])
     if d["write"]:
-        for key in ("undo", "preflight", "risk_class", "amount_arg",
+        for key in ("undo", "preflight", "verify", "risk_class", "amount_arg",
                     "max_amount", "daily_amount", "require_ticket",
                     "target_rate", "target_burst"):
             value = entry.get(key)
@@ -632,7 +635,7 @@ def _validate_governance(raw: Dict[str, Any], probe: Optional[str]) -> List[Dict
                 f"{key} is set on a read probe and will be ignored", probe))
 
     if write:
-        for key in ("undo", "preflight"):
+        for key in ("undo", "preflight", "verify"):
             value = raw.get(key)
             if value is not None and (not isinstance(value, str)
                                       or not value.strip()):
@@ -857,6 +860,7 @@ def instance_schema() -> Dict[str, Any]:
             "write": {"type": "boolean"},
             "undo": {"type": "string", "minLength": 1},
             "preflight": {"type": "string", "minLength": 1},
+            "verify": {"type": "string", "minLength": 1},
             "risk_class": {"type": "string", "minLength": 1},
             "amount_arg": {"type": "string", "minLength": 1},
             "max_amount": {"type": "string",

@@ -1,5 +1,5 @@
 <div class="raft-hero" markdown="0">
-<p class="raft-eyebrow">Verified agent runtime &middot; v3.11.33</p>
+<p class="raft-eyebrow">Verified agent runtime &middot; v3.11.34</p>
 <h1>The model picks.<br>The runtime verifies.<br>The code answers.</h1>
 <p class="raft-lede">neuralOSd is an offline, on-device data-answering runtime that refuses
 what it cannot verify, accounts for what it excludes, and ships with its own tests.
@@ -163,6 +163,22 @@ conversation before every question. Before this, all questions joined one
 thread: on a 24-question check the shipped path picked the right probe 7
 times; with a reset it picked 18. macOS binaries are Arm-only from this
 release.
+
+## What's new in 3.11.34 — evaluation spine & security hardening
+
+neuralosd now ships a complete deterministic evaluation spine: code-based
+graders in every `eval` report, suite tags separating **regression** from
+**capability** cases, `--stability K` pass^k/pass@k consistency checks, a
+model-free prompt-injection **red-team** suite (`neuralosd redteam`,
+`eval --suite security` and every `init` build gate), write **outcome
+verification** (`verify=`) plus durable plan→apply→undo **trajectory** checks,
+and `neuralosd online` to turn production audit traces into error-analysis
+findings and routing-proven regression candidates with sanitised JSONL/OTLP
+export. An optional separate-context advisory judge and calibration helper
+exist off by default and can never override code/source truth. The security
+audit hardened URL schemes, connector path encoding, XML entity parsing,
+backup archive allowlists, plugin-name traversal, SQLite identifier escaping
+and more. See [Build evals](evals.md).
 
 ## What's new in 3.11.33 — full runtime audit
 

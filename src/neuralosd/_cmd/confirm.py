@@ -6,12 +6,20 @@ server; `--api-key` is the server's key (never stored here).
 """
 import json
 import urllib.error
+import urllib.parse
 import urllib.request
 
 
 def run(a):
-    url = (a.url or "http://127.0.0.1:8080").rstrip("/") \
-        + "/v1/confirm/" + a.token
+    from ..urls import require_http_url
+    try:
+        base = require_http_url(a.url or "http://127.0.0.1:8080",
+                                "confirm --url")
+    except ValueError as exc:
+        print(f"error: {exc}")
+        return 1
+    token = urllib.parse.quote(str(a.token or ""), safe="")
+    url = base.rstrip("/") + "/v1/confirm/" + token
     req = urllib.request.Request(url, data=b"{}", method="POST",
                                    headers={"Content-Type":
                                              "application/json"})

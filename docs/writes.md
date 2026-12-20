@@ -33,7 +33,8 @@ def plan_user_access(email, app, role):
           "change_ticket": pattern_arg(r"^(CHG[0-9]{7})$")},
     confirm=True,
     write=True,
-    undo=provisioning.revoke_access)
+    undo=provisioning.revoke_access,
+    verify=provisioning.check_access_state)
 def apply_user_access(plan_id, change_ticket):
     return provisioning.apply_plan(plan_id, change_ticket)
 ```
@@ -42,6 +43,13 @@ def apply_user_access(plan_id, change_ticket):
 * `confirm=True` — the pending confirmation is a first-class HITL token.
 * `undo=` — the callable that reverses one applied target. A write without
   one is journaled but reported as not reversible.
+* `verify=` — optional **outcome verification** callable. It runs after apply
+  and after undo with the declared args plus `target`, `result`, `phase`
+  (`"apply"`/`"undo"`) and `expected` (`"applied"`/`"reverted"`); only
+  parameters it accepts are passed. Return truthy / `{"ok": bool, "reason": str}`.
+  The receipt is journaled as a `verify` row; a false/exception result does not
+  undo the already-fired side effect but is queued in `write_exceptions.jsonl`
+  and exposed under `write.verification` (text is PII/credential masked).
 
 The probe function returns a dict. Include `"_target"` (an id string) so the
 journal can reverse **that specific object** later, never "the last write".
@@ -57,15 +65,17 @@ A pre-neuralosd instance can declare the same capability in its menu entry:
   "parameters": {"type": "object", "properties": {}},
   "write": true,
   "undo": "revoke_user",
+  "verify": "verify_user_disabled",
   "preflight": "check_user",
   "risk_class": "master_data"
 }
 ```
 
-`undo` and `preflight` name functions in the instance's `bridge.py`/`instance.py`.
-The adapter lifts `write`, `undo`, `preflight`, `risk_class`, `amount_arg`,
-`max_amount`, `daily_amount`, `require_ticket`, `target_rate` and `target_burst`
-into the probe, so a classic create-user probe stops running on a plain question.
+`undo`, `verify` and `preflight` name functions in the instance's
+`bridge.py`/`instance.py`. The adapter lifts `write`, `undo`, `verify`,
+`preflight`, `risk_class`, `amount_arg`, `max_amount`, `daily_amount`,
+`require_ticket`, `target_rate` and `target_burst` into the probe, so a classic
+create-user probe stops running on a plain question.
 
 ## Read questions cannot reach a write probe
 
@@ -93,9 +103,11 @@ cannot hit `create_user` by trigger overlap.
   Undo reverses the **newest** apply's target, and is allowed during a change
   freeze: remediation is not a new change.
 
-The journal stores a **masked** copy of the plan arguments and the apply
-result. The raw arguments never leave the pending confirmation, which is
-in-memory and expires with its token.
+The journal stores a **masked** copy of the plan arguments, the apply result,
+verify reasons and exception messages. The raw arguments never leave the
+pending confirmation, which is in-memory and expires with its token.
+`neuralosd eval` validates these rows as write-trajectory evals (`op` order,
+one-shot apply, verify phases, no illegal transitions).
 
 ## Refusals, in code
 

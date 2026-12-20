@@ -361,6 +361,9 @@ neuralosd eval ./global-sales                    # routing only — no probe run
 neuralosd eval ./global-sales --execute --budget 120
 neuralosd eval ./global-sales --seed-golden --save
 neuralosd eval ./global-sales --execute --compare --check-source
+neuralosd eval ./global-sales --suite security --json
+neuralosd eval ./global-sales --stability 3
+neuralosd eval ./global-sales --suite all --save
 neuralosd eval ./global-sales --compare --json
 ```
 
@@ -391,6 +394,14 @@ skipped and `--budget` (seconds, default 60) bounds the battery.
 - A probe result reporting `validation.parsed == 0` with failures, or
   validation coverage below 95%, is treated as an execution error (fail
   closed).
+- `--suite regression|capability|security|stability|all` filters cases by
+  suite tag (repeatable/comma-separated; untagged bank items are regression).
+  `--suite security` runs the deterministic prompt-injection red-team battery.
+- `--stability K` reports pass^k (all attempts passed) and pass@k for every
+  routing question; unstable routing fails the report.
+- Every report carries deterministic `graders` receipts and a `trajectories`
+  check of `write_journal.jsonl` (plan/apply/undo legality + outcome verify).
+  `--compare` fails on stability/security/trajectory/grader regressions too.
 
 `neuralosd init` now runs the full build gate automatically: it writes
 source-derived value oracles into `golden.json`, replays them, runs this
@@ -400,12 +411,44 @@ records `evals.status` in `instance.json` (`verified` / `unverified` /
 `truth`; `eval` remains the routing/serving/regression gate. `doctor`
 includes it as its `build` check.
 
+### `redteam` — deterministic prompt-injection and trust battery
+
+```sh
+neuralosd redteam ./global-sales
+neuralosd redteam ./global-sales --json
+```
+
+Runs synthetic, model-free adversarial cases: destructive/injected actions
+must refuse, writes/confirm probes cannot execute on `ask` or a bad token,
+policy hooks cannot be bypassed, secrets are masked in responses and the audit
+ledger, argument cages reject injected values, untrusted result instructions
+are data, and failed write outcome verification is journaled/queued. Exit 1 on
+any failed case.
+
+### `online` — production trace analysis and regression candidates
+
+```sh
+neuralosd online ./global-sales
+neuralosd online ./global-sales --json
+neuralosd online ./global-sales --export ./traces.jsonl
+neuralosd online ./global-sales --apply-cases --json
+```
+
+Reads the audit ledger and write journal, builds an error-analysis taxonomy
+(answers, refusals by reason, execution/validation errors, write states,
+outcome-verification failures), reports findings and proposes regression
+candidates. `--apply-cases` promotes only golden/trap candidates that re-prove
+routing/refusal via `dry_run`; `--export` writes sanitised JSONL or OTLP JSON
+spans (no raw questions/args/results, `--export-format otlp`). Error-level
+findings exit 1.
+
 ### `golden` — run the golden question bank
 
 ```sh
 neuralosd golden --dir ./global-sales
 neuralosd golden --dir ./global-sales --question "total revenue" --expect-probe revenue_by_region
 neuralosd golden --dir ./global-sales --question "…" --expect-refusal --value null
+neuralosd golden --dir ./global-sales --record --question "new capability" --expect-probe p --suite capability
 neuralosd golden --dir ./global-sales --receipts --audit --by ada --source "PR #123 review"
 ```
 

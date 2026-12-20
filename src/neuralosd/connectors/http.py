@@ -10,6 +10,7 @@ import urllib.error
 import urllib.request
 from typing import Any, Dict, Optional
 
+from ..urls import require_http_url, quote_path_value
 from .base import Connector, ConnectorError
 
 
@@ -25,7 +26,8 @@ class HTTPConnector(Connector):
                  burst: Optional[int] = None):
         super().__init__(rate=rate, burst=burst)
         self.name = name
-        self.base_url = base_url.rstrip("/")
+        self.base_url = require_http_url(base_url, "HTTP connector base URL"
+                                         ).rstrip("/")
         self.endpoints = dict(endpoints)
         self.auth_ref = auth_ref
         self._token = token
@@ -48,7 +50,8 @@ class HTTPConnector(Connector):
             raise ConnectorError(f"no endpoint {action!r}")
         path = str(spec.get("path") or "")
         try:
-            path = path.format(**{k: v for k, v in args.items()
+            path = path.format(**{k: quote_path_value(v)
+                                  for k, v in args.items()
                                   if "{" + k + "}" in path})
         except KeyError as exc:
             raise ConnectorError(f"{action} is missing path argument {exc}")

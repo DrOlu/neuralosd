@@ -157,7 +157,8 @@ class DurableBuilder:
         if self._fake is not None:
             return self._fake.handle(obj)
         proc = self._proc
-        assert proc and proc.stdin and proc.stdout
+        if not (proc and proc.stdin and proc.stdout):
+            raise RuntimeError("pi durable process is not running")
         proc.stdin.write((json.dumps(obj) + "\n").encode())
         proc.stdin.flush()
         deadline = time.time() + timeout

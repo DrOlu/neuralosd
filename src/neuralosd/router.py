@@ -2117,6 +2117,8 @@ class Router:
                          "target": out.get("target"),
                          "risk_class": getattr(meta, "risk_class", None),
                          "amount": out.get("amount")}}
+        if out.get("verification") is not None:
+            env["write"]["verification"] = out["verification"]
         if truncated:
             env["truncated"] = truncated
         self._audit(env)

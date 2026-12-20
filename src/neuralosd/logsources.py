@@ -171,6 +171,16 @@ def parse_syslog_file(path, cap=None):
 
 # ── journald (journalctl) ──────────────────────────────────────────────────
 
+def _check_tool_arg(value, label):
+    """Reject option-like/control-char values passed to a native tool argv."""
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip() or value.startswith("-") \
+            or any(ord(c) < 32 for c in value):
+        raise SystemExit(f"error: invalid {label}: {value!r}")
+    return value
+
+
 def journal_rows(cap=None, unit=None, runner=None):
     """Read journald via `journalctl -o json` (json-lines), newest first.
 
@@ -182,6 +192,7 @@ def journal_rows(cap=None, unit=None, runner=None):
     cap = cap or log_cap_default()
     cmd = ["journalctl", "-o", "json", "--no-pager", "-n", str(cap)]
     if unit:
+        _check_tool_arg(unit, "systemd unit")
         cmd += ["-u", unit]
     out = _execute(cmd, cap, runner)
     rows = []
@@ -227,7 +238,11 @@ def wevt_rows(channel, cap=None, runner=None):
     count/breakdown probes need.
     """
     cap = cap or log_cap_default()
-    cmd = ["wevtutil", "qe", channel, f"/c:{cap}", "/rd:true", "/f:XML"]
+    if not isinstance(channel, str) or not channel.strip() \
+            or channel.startswith("/") \
+            or any(ord(c) < 32 for c in channel):
+        raise SystemExit(f"error: invalid event channel: {channel!r}")
+    cmd = ["wevtutil", "qe", channel, f"/c:{max(1, int(cap))}", "/rd:true", "/f:XML"]
     out = _execute(cmd, cap, runner)
     return parse_wevt_xml(out)
 
@@ -241,26 +256,41 @@ def parse_wevt_xml(text):
     A capture that parses to zero rows is the classic silent failure, so
     every quirk is normalized here rather than trusted.
     """
-    import xml.etree.ElementTree as ET
     rows = []
     if not text or not text.strip():
         return rows
     # normalize: strip declarations, namespaces (both quote styles), BOMs
     text = re.sub(r"<\?xml[^>]*\?>", "", text)
     text = text.replace("\ufeff", "").replace("\ufffe", "")
+    # Refuse DTD/ENTITY declarations: event XML is data, never a document
+    # that may define entities (billion-laughs / XXE). defusedxml is used
+    # when installed; the explicit rejection is the fallback.
+    if re.search(r"<!\s*(?:DOCTYPE|ENTITY)\b", text, re.I):
+        return rows
     text = re.sub(r"\sxmlns='[^']*'", "", text)
     wrapped = "<__events__>" + text + "</__events__>"
     wrapped = re.sub(r'\sxmlns="[^"]*"', "", wrapped)
+
+    def _safe_parse(xml_text):
+        import xml.etree.ElementTree as ET
+        try:
+            from defusedxml import ElementTree as DET
+            return DET.fromstring(xml_text)
+        except ImportError:
+            if re.search(r"<!\s*(?:DOCTYPE|ENTITY)\b", xml_text, re.I):
+                raise ET.ParseError("DTD/ENTITY is not allowed")
+            return ET.fromstring(xml_text)
+
     try:
-        root = ET.fromstring(wrapped)
-    except ET.ParseError:
+        root = _safe_parse(wrapped)
+    except Exception:
         # tolerate a truncated capture: salvage complete <Event> blocks
         blocks = re.findall(r"<Event[\s>].*?</Event>", wrapped, flags=re.S)
         salvaged = []
         for b in blocks:
             try:
-                salvaged.append(ET.fromstring(b))
-            except ET.ParseError:
+                salvaged.append(_safe_parse(b))
+            except Exception:
                 continue
         root = {"__salvaged__": salvaged}
 

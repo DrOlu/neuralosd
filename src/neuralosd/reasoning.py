@@ -168,8 +168,10 @@ class OllamaMapper:
         # Default in here rather than at the call site: a CLI that passes
         # --model's None through would otherwise override the default with
         # nothing, which is a confusing way to fail.
+        from .urls import require_http_url
         self.model = model or MODEL_DEFAULT
-        self.url = (url or OLLAMA_DEFAULT).rstrip("/")
+        self.url = require_http_url(url or OLLAMA_DEFAULT,
+                                    "reasoning Ollama URL").rstrip("/")
         self.timeout = timeout
         self.last_latency = None
         # transport cache: at temperature 0 + fixed seed the mapping is a

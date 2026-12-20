@@ -34,6 +34,10 @@ class ProbeMeta:
     # The target system's own limits, so the agent cannot lock humans out.
     target_rate: Optional[float] = None
     target_burst: Optional[int] = None
+    # Outcome verification for writes: a callable invoked after apply/undo
+    # that inspects the real end state and returns truthy / {"ok": bool}.
+    # It never replaces code/source oracles; it checks the side effect itself.
+    verify: Optional[Callable] = None
 
     def _vocab_tokens(self):
         """Every token this probe can be said to know: triggers, name,
@@ -106,7 +110,8 @@ def probe(description: str, triggers: List[str],
           preflight: Optional[Callable] = None,
           require_ticket: bool = False,
           target_rate: Optional[float] = None,
-          target_burst: Optional[int] = None) -> Callable:
+          target_burst: Optional[int] = None,
+          verify: Optional[Callable] = None) -> Callable:
     """Declare a typed capability.
 
     The decorated function must be a PURE function of its args -> the data
@@ -134,6 +139,7 @@ def probe(description: str, triggers: List[str],
             require_ticket=require_ticket,
             target_rate=target_rate,
             target_burst=target_burst,
+            verify=verify,
         )
         return fn
     return deco

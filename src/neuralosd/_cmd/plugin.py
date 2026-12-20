@@ -237,8 +237,14 @@ def run(a):
         if cmd == "install":
             source = os.path.abspath(getattr(a, "target"))
             manifest = load_manifest(source)
-            dest_root = os.path.expanduser("~/.neuralosd/plugins")
-            dest = os.path.join(dest_root, manifest.name)
+            dest_root = os.path.abspath(
+                os.path.expanduser("~/.neuralosd/plugins"))
+            dest = os.path.abspath(os.path.join(dest_root, manifest.name))
+            if os.path.commonpath([dest_root, dest]) != dest_root or \
+                    os.path.basename(dest) != manifest.name:
+                raise PluginError(
+                    f"plugin name {manifest.name!r} escapes the plugin "
+                    "install directory")
             # Verify BEFORE touching the destination: a refused install must
             # not leave a half-replaced plugin behind.
             if manifest.integrity and tree_digest(source) != manifest.integrity:
