@@ -762,6 +762,31 @@ def build_parser():
     p_doc.add_argument("--instance-dir", default=".")
     p_doc.add_argument("--json", dest="as_json", action="store_true")
 
+    # nah — optional nahGuard hooks + action-boundary guard
+    p_nah = sub.add_parser(
+        "nah", help="Optional nahGuard hooks and subprocess-boundary guard")
+    nah_sub = p_nah.add_subparsers(dest="nah_cmd")
+    p_nst = nah_sub.add_parser(
+        "status", help="Show guard enablement, binary, fail policy and Pi hook")
+    p_nst.add_argument("--json", action="store_true",
+                       help="machine-readable report")
+    p_nset = nah_sub.add_parser(
+        "setup", help="Install nah's hook for a coding-agent runtime")
+    p_nset.add_argument("runtime", nargs="?", default="pi",
+                        help="runtime: pi, claude, codex, opencode, openclaw, "
+                             "hermes, grok, antigravity (default: pi)")
+    p_nset.add_argument("--fail-closed", action="store_true",
+                        help="block calls nah cannot finish evaluating")
+    p_nset.add_argument("--json", action="store_true",
+                        help="machine-readable result")
+    p_nt = nah_sub.add_parser(
+        "test", help="Dry-run one shell command through nah (never executes it)")
+    p_nt.add_argument("command", help="shell command to evaluate")
+    p_nt.add_argument("--runtime", default=None,
+                      help="nah runtime adapter (default: claude/Bash)")
+    p_nt.add_argument("--json", action="store_true",
+                      help="machine-readable decision")
+
     # temporal — durable execution (v2.5.0)
     p_tm = sub.add_parser(
         "temporal", help="Durable execution of the loop (Temporal)")
@@ -1212,7 +1237,7 @@ def build_parser():
     return ap
 
 
-def main():
+def _main():
     _harden_streams()
     try:
         from .instances import ensure_instances_home
@@ -1327,6 +1352,9 @@ def main():
     elif a.command == "doctor":
         from ._cmd import doctor
         raise SystemExit(doctor.run(a) or 0)
+    elif a.command == "nah":
+        from ._cmd import nah as nah_cmd
+        raise SystemExit(nah_cmd.run(a) or 0)
     elif a.command == "roles":
         from ._cmd import roles
         raise SystemExit(roles.run(a) or 0)
@@ -1455,6 +1483,19 @@ def main():
         if not any(av.values()):
             print("\nInstall one:  pip install 'neuralosd[boxlite]'  or  "
                   "pip install 'neuralosd[msb]'")
+
+
+def main():
+    """CLI entry point; turns a nah boundary block into a clean error."""
+    try:
+        return _main()
+    except Exception as exc:                     # noqa: BLE001
+        # Import lazily so CLI startup never depends on nah.
+        from .nah import NahBlocked
+        if isinstance(exc, NahBlocked):
+            print(f"error: {exc}", file=sys.stderr)
+            raise SystemExit(1)
+        raise
 
 
 if __name__ == "__main__":

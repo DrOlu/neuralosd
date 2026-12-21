@@ -819,6 +819,35 @@ non-zero when anything fails.""",
         exits="0 all checks pass; 1 any check fails",
         see=["audit", "backends"]),
 
+    "nah": _t(
+        "Optional nahGuard hooks and subprocess-boundary guard.",
+        """Integrates the optional local `nah` guard (https://nahguard.ai) at
+three places: Pi/autopilot builds, coding-agent runtimes that drive
+neuralosd, and shell/subprocess-heavy features (process plugins, deploy
+backends, browser/log connectors, sandbox adapters). `status` reports
+enablement, the nah binary/version, the fail policy and whether Pi's nah
+extension is installed. `setup RUNTIME` installs nah's hook for a runtime
+(default `pi`; also claude, codex, opencode, openclaw, hermes, grok,
+antigravity). `test COMMAND` dry-runs one shell command through
+`nah test --json` and never executes it.
+
+The guard is OFF by default: set `NEURALOSD_NAH=1` to evaluate neuralosd's
+own subprocess boundaries; `NEURALOSD_NAH_FAIL_CLOSED=1` blocks when nah is
+missing, times out or returns malformed output (default is fail-open).
+`NEURALOSD_NAH_BIN` overrides the binary. With the guard on and Pi's hook
+installed, Pi builds load that extension instead of `--no-extensions`.""",
+        "neuralosd nah {status|setup RUNTIME|test COMMAND} [options]",
+        ["neuralosd nah status",
+         "neuralosd nah status --json",
+         "neuralosd nah setup pi",
+         "neuralosd nah setup claude --fail-closed",
+         "neuralosd nah test \"git push --force\""],
+        exits="0 ok/status/delegated; 1 nah blocked or setup failed; "
+              "2 nah unavailable or malformed decision",
+        safety="`setup` writes the runtime's nah hook; `test` is a dry run; "
+               "boundary checks run only when NEURALOSD_NAH=1.",
+        see=["pi", "build", "deploy", "plugin", "doctor"], mutates=True),
+
     "embed": _t(
         "Put the brainbox inside another app — engine paths, ABI, local bundle.",
         """Two subcommands. `embed info` shows where the on-device engine
@@ -1581,7 +1610,7 @@ def render_index(stream=None):
         ("Plasma (EDR)", ["plasma"]),
         ("Plugins", ["plugin"]),
         ("Mesh (Synapse)", ["mesh"]),
-        ("Meta", ["docs", "version", "update", "help"]),
+        ("Meta", ["docs", "version", "update", "nah", "help"]),
     ]
     for title, names in groups:
         print(title, file=stream)

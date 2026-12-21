@@ -1,3 +1,44 @@
+## 3.11.36 — optional nahGuard integration
+
+- **Off-by-default boundary adapter (`neuralosd.nah`).** Thin adapter over
+  `nah test --json` (nah/test/v3) that normalizes `delegate`/`block`
+  decisions, rules, policy attributions, coverage and failures. Configure
+  with `NEURALOSD_NAH=1` (enable boundary checks), `NEURALOSD_NAH_BIN`
+  (binary override), `NEURALOSD_NAH_TIMEOUT` (default 5 s) and
+  `NEURALOSD_NAH_FAIL_CLOSED=1` (block on missing/timeout/malformed output;
+  default fail-open). Invalid runtime/source arguments are rejected before
+  invoking nah.
+- **Pi / autonomous builder path.** `neuralosd nah setup pi` runs
+  `nah hook pi install|status`. With the guard enabled and Pi's hook
+  installed, `pi_command` omits `--no-extensions` so the extension loads;
+  when enabled without the hook, fail-open warns once and fail-closed refuses
+  to launch. Pi, Pi auth-key resolution and Pi Durable launches are guarded
+  at their subprocess boundaries.
+- **Coding-agent runtimes.** `neuralosd nah setup RUNTIME` installs nah's
+  hook for pi, claude, codex, opencode, openclaw, hermes, grok or
+  antigravity, with optional `--fail-closed`.
+- **Subprocess-heavy features guarded.** Process plugin startup, browser
+  (`agent-browser`) and log CLI connectors, MSB/BoxLite deploy backends, and
+  BoxLite/MSB sandbox probe adapters call the guard before execution. A
+  blocked CLI action exits `1` cleanly without a traceback; plugins receive a
+  `PluginError`; blocked probe adapters raise `NahBlocked` (routers surface
+  an error envelope). `neuralosd.nah.run_guarded()` is a drop-in guarded
+  `subprocess.run` helper for probe/plugin/automation authors.
+- **Privacy and scope.** Only the command/code payload is sent to the local
+  nah binary — never environment variables — and no decision log is stored.
+  `NahBlocked.to_dict()` omits command text. nah remains optional and is not
+  a sandbox; it does not inspect arbitrary Python inside read probes.
+- **CLI, help and docs.** New `neuralosd nah {status|setup|test}` command
+  with `--json`; complete help topic, CLI reference, security section,
+  README and new [nahGuard integration](nah.md) page (also bundled for
+  `neuralosd docs nah`).
+- **Tests.** New `tests/test_nah_integration.py` (36 tests) uses a fake nah
+  executable to cover delegate/block/policy-only blocks, missing binary,
+  malformed/nonzero/empty/timeout output under both fail policies, secret-free
+  payload/metadata, Pi argv/preflight, Pi/Pi Durable/plugin/browser/log/MSB/
+  BoxLite/adapter boundaries, CLI exit codes and blocked-CLI reporting. Full
+  suite: 2336 passed, 3 skipped.
+
 ## 3.11.35 — fix golden error-field false positives
 
 - **Genuine error envelopes only.** A probe result field named `error` is no

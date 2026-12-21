@@ -154,6 +154,9 @@ class BoxLiteBackend:
         `sh -c <script>` correct instead of accidentally-working.)
         """
         self._require()
+        from .. import nah
+        nah.guard_command([cmd, *(args or [])], boundary="deploy:boxlite",
+                          cwd=cwd)
         box = await self._rt().get(name)
         out: List[str] = []
         err: List[str] = []

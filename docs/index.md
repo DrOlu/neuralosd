@@ -1,5 +1,5 @@
 <div class="raft-hero" markdown="0">
-<p class="raft-eyebrow">Verified agent runtime &middot; v3.11.35</p>
+<p class="raft-eyebrow">Verified agent runtime &middot; v3.11.36</p>
 <h1>The model picks.<br>The runtime verifies.<br>The code answers.</h1>
 <p class="raft-lede">neuralOSd is an offline, on-device data-answering runtime that refuses
 what it cannot verify, accounts for what it excludes, and ships with its own tests.
@@ -163,6 +163,27 @@ conversation before every question. Before this, all questions joined one
 thread: on a 24-question check the shipped path picked the right probe 7
 times; with a reset it picked 18. macOS binaries are Arm-only from this
 release.
+
+## What's new in 3.11.36 — optional nahGuard guard
+
+neuralosd can now use [nah](https://nahguard.ai) as an optional, off-by-default
+operational guard around coding-agent and subprocess actions:
+
+- **Pi / autonomous builds:** `neuralosd nah setup pi` installs nah's Pi
+  extension; with `NEURALOSD_NAH=1` and the hook installed, Pi builds load it
+  instead of `--no-extensions`, and a preflight warns or refuses (fail-closed)
+  when the hook is missing.
+- **Coding agents driving neuralosd:** `neuralosd nah setup claude` (or
+  `codex`, `opencode`, `openclaw`, `hermes`, `grok`, `antigravity`) installs
+  nah's runtime hook.
+- **Subprocess-heavy features:** `NEURALOSD_NAH=1` checks Pi/Pi Durable
+  launches, process plugins, browser/log CLI connectors, deploy backends and
+  sandbox adapters through `nah test --json`; `NEURALOSD_NAH_FAIL_CLOSED=1`
+  switches the default fail-open policy to fail-closed.
+- **CLI:** `neuralosd nah status|setup|test` (`--json` everywhere; `test` is a
+  dry run with exit 0 delegate / 1 block / 2 unavailable).
+
+See [nahGuard integration](nah.md).
 
 ## What's new in 3.11.35 — golden error-field fix
 

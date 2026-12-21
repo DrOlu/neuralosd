@@ -46,6 +46,7 @@ nav:
   - Cookbook: cookbook.md
   - Architecture: architecture.md
   - Security: security.md
+  - nahGuard: nah.md
   - Changelog: changelog.md
 
 markdown_extensions:

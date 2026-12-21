@@ -291,6 +291,13 @@ The declaration is enforced, not advisory. Since 3.11.0 the runtime:
   null, empty, zero or data values no longer fail golden/eval; only genuine
   non-empty error messages do, consistently across golden, router, eval,
   online trace analysis and writes. See [changelog](docs/changelog.md).
+- **optional nahGuard guard** (3.11.36): off-by-default integration with the
+  local deterministic [nah](https://nahguard.ai) guard. `neuralosd nah
+  status|setup|test` installs runtime hooks (Pi, Claude Code, Codex, ...),
+  reports the fail policy and dry-runs commands; `NEURALOSD_NAH=1` checks
+  Pi/Pi Durable launches, process plugins, browser/log connectors, deploy
+  backends and sandbox adapters through `nah test --json`, with fail-open or
+  fail-closed policy. See [nahGuard integration](docs/nah.md).
 
 ## Chains (multi-step answers)
 
@@ -329,6 +336,26 @@ pending = store.create(probe_fn, args, reason="low confidence")
 # ... human confirms ...
 result = store.confirm(pending["confirm_token"])
 ```
+
+## Optional nahGuard boundary guard
+
+neuralosd can optionally use [nah](https://nahguard.ai) as an outer
+deterministic handbrake around coding-agent and subprocess actions. It is
+off by default and never required.
+
+```bash
+neuralosd nah status             # binary, policy, Pi hook
+neuralosd nah setup pi           # install nah's Pi extension
+export NEURALOSD_NAH=1           # guard neuralosd subprocess boundaries
+neuralosd nah test "git push --force"   # dry run (exit 0 delegate, 1 block)
+```
+
+With `NEURALOSD_NAH=1`, guarded boundaries include Pi/Pi Durable launches,
+process plugins, `agent-browser`/log CLI connectors, MSB/BoxLite deploy
+backends and sandbox adapters. `NEURALOSD_NAH_FAIL_CLOSED=1` blocks when nah
+is missing, times out or returns malformed output; the default is fail-open.
+Probe/plugin authors can call `neuralosd.nah.run_guarded(...)`. See
+[nahGuard integration](docs/nah.md) and [security](docs/security.md).
 
 ## HTTP API (`neuralosd serve`)
 

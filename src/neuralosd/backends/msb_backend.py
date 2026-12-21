@@ -67,7 +67,10 @@ class MSBBackend:
         return self._msb
 
     def _run(self, args: List[str], timeout: int = 120):
-        return subprocess.run([self._bin(), *args],
+        from .. import nah
+        argv = [self._bin(), *args]
+        nah.guard_command(argv, boundary="deploy:msb")
+        return subprocess.run(argv,
                               capture_output=True, text=True, timeout=timeout)
 
     def create(self, name: str, image: str = "python:3.12-slim",

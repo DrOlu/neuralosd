@@ -27,6 +27,7 @@ unit-testable with no pi, no model, no network.
 import json
 import os
 import re
+import sys
 
 DEFAULT_MODEL = os.environ.get("NEURALOSD_PI_MODEL", "z-ai/glm-5.3-flash")
 DEFAULT_PROVIDER = os.environ.get("NEURALOSD_PI_PROVIDER", "openrouter")
@@ -63,16 +64,21 @@ When done, reply with a one-paragraph summary of what you added.
 def pi_command(text, model=DEFAULT_MODEL, provider=DEFAULT_PROVIDER,
                session=None, system_prompt=None):
     """Build the headless pi argv: non-TUI, one-shot, scoped."""
+    from . import nah
     argv = ["pi",
             "--provider", provider,
             "--model", model,
-            "--print",
-            "--no-extensions",
-            "--no-mcp",
-            "--no-skills",
-            "--no-prompt-templates",
-            "--no-themes",
-            "--no-context-files"]
+            "--print"]
+    # Pi's nah integration is an extension: when the optional guard is
+    # enabled AND nah's Pi hook is installed, let Pi load it. Otherwise keep
+    # the builder scoped with no extensions, exactly as before.
+    if not nah.pi_extensions_enabled():
+        argv.append("--no-extensions")
+    argv += ["--no-mcp",
+             "--no-skills",
+             "--no-prompt-templates",
+             "--no-themes",
+             "--no-context-files"]
     if session:
         argv += ["--resume", session]
     else:
@@ -83,9 +89,30 @@ def pi_command(text, model=DEFAULT_MODEL, provider=DEFAULT_PROVIDER,
     return argv
 
 
+def _nah_pi_preflight():
+    """When the optional nah guard is on, Pi must load nah's extension.
+
+    Fail-open (default) warns once per process and continues; fail-closed
+    refuses to launch an unguarded autonomous builder.
+    """
+    from . import nah
+    if not nah.enabled():
+        return
+    if nah.pi_hook_installed():
+        return
+    msg = ("nah guard is enabled (NEURALOSD_NAH=1) but the Pi hook is not "
+           "installed; run `neuralosd nah setup pi`")
+    if nah.fail_closed():
+        raise SystemExit("error: " + msg)
+    if not getattr(_nah_pi_preflight, "_warned", False):
+        print("warning: " + msg, file=sys.stderr)
+        _nah_pi_preflight._warned = True
+
+
 def pi_run(argv, cwd=None, timeout=900, execute=None):
     """Execute a pi command in `cwd` (default: here). Raises an honest
     error when pi is not installed."""
+    _nah_pi_preflight()
     execute = execute or _execute
     try:
         return execute(argv, cwd=cwd, timeout=timeout)
@@ -98,6 +125,11 @@ def pi_run(argv, cwd=None, timeout=900, execute=None):
 
 def _execute(argv, cwd=None, timeout=900):
     import subprocess
+    from . import nah
+    try:
+        nah.guard_command(argv, boundary="pi", cwd=cwd)
+    except nah.NahBlocked as exc:
+        raise SystemExit(f"error: {exc}") from None
     try:
         r = subprocess.run(argv, cwd=cwd, capture_output=True,
                            timeout=timeout)
@@ -471,6 +503,13 @@ def resolve_pi_api_key(provider, runner=None):
             return (out or "").strip() or None
         except Exception:                                      # noqa: BLE001
             return None
+    from . import nah
+    try:
+        nah.guard_command(["pi", "auth", "print-api-key",
+                           "--provider", provider],
+                          boundary="pi-auth")
+    except nah.NahBlocked:
+        return None
     try:
         r = subprocess.run(["pi", "auth", "print-api-key",
                             "--provider", provider],

@@ -1,6 +1,6 @@
 # CLI reference — every subcommand
 
-`neuralosd` ships **59 top-level subcommands**, a `mesh` group with **20 subcommands**, and a `door` group with **3 subcommands**. This page is the complete reference: one entry per command, its key flags, and a runnable example. For guided tutorials see [usage](usage.md); for the Python/HTTP API see [reference](reference.md); for end-to-end recipes see the [cookbook](cookbook.md).
+`neuralosd` ships **60 top-level subcommands**, a `mesh` group with **20 subcommands**, and a `door` group with **3 subcommands**. This page is the complete reference: one entry per command, its key flags, and a runnable example. For guided tutorials see [usage](usage.md); for the Python/HTTP API see [reference](reference.md); for end-to-end recipes see the [cookbook](cookbook.md).
 
 Conventions used everywhere below:
 
@@ -17,7 +17,7 @@ Conventions used everywhere below:
 | **Author capabilities** | `build` · `pi` · `temporal` · `gaps` · `extend` · `autopilot` · `synonyms` · `transfer` · `shadow` · `feedback` · `mothball` · `drift` · `snapshot` |
 | **Verify & observe** | `eval` · `golden` · `truth` · `invariants` · `shapes` · `calibrate` · `lint` · `spec` · `openapi` · `diff` · `slo` · `fleet` · `badge` · `doctor` · `audit` |
 | **Act & watch** | `actuate` · `writes` · `plan` · `confirm` · `watch` · `roles` · `scrub` |
-| **Operate** | `metrics` · `backup` · `restore` · `migrate` · `flow` · `cdc` |
+| **Operate** | `metrics` · `backup` · `restore` · `migrate` · `flow` · `cdc` · `nah` |
 | **Plasma (EDR)** | `plasma` (`catalog`/`init`/`probes`/`call`/`plan`/`apply`/`pending`/`health`) |
 | **Plugins** | `plugin` (`list`/`inspect`/`enable`/`disable`/`test`/`new`/`sources`/`providers`/`doctor`/`lock`/`install`) |
 | **Mesh (Synapse)** | `mesh serve` · `register` · `discover` · `agents` · `ask` · `delegate` · `send` · `task-create/status/cancel/retry` · `mailbox` · `trust` · `setup` · `gossip-push` · `gossip-pull` · `preflight` · `gaps` · `verify` · `health` |
@@ -581,6 +581,32 @@ neuralosd doctor --instance-dir ./global-sales --json
 ```
 
 Checks each integration and says what to install when something is missing: `pi` (resolves the binary + pings it live), `pi_durable` (node + required npm packages + the packaged bridge), `browser`, `temporal`, `synapse`, `banks`. `--json` for machines.
+
+### `nah` — optional nahGuard hooks and subprocess-boundary guard
+
+```sh
+neuralosd nah status
+neuralosd nah status --json
+neuralosd nah setup pi
+neuralosd nah setup claude --fail-closed
+neuralosd nah test "git push --force"
+```
+
+Integrates the optional local [nah](https://nahguard.ai) guard at three
+places: Pi/autopilot builds, coding-agent runtimes that drive neuralosd, and
+shell/subprocess-heavy features (process plugins, deploy backends,
+browser/log connectors, sandbox adapters). `status` reports enablement, the
+nah binary/version, the fail policy and whether Pi's nah extension is
+installed. `setup RUNTIME` installs nah's runtime hook (default `pi`) and
+prints its status. `test COMMAND` is a dry run through `nah test --json`
+(exit 0 delegated, 1 blocked, 2 unavailable/malformed).
+
+The guard is **off by default**. Set `NEURALOSD_NAH=1` to check neuralosd's
+own subprocess boundaries, `NEURALOSD_NAH_FAIL_CLOSED=1` to block when nah
+is missing/times out/malformed (default fail-open), and
+`NEURALOSD_NAH_BIN` to override the binary. With the guard on and Pi's hook
+installed, Pi builds load that extension instead of `--no-extensions`. See
+[nahGuard integration](nah.md).
 
 ### `audit` — classify instance imports
 

@@ -121,7 +121,12 @@ def browser_session_op(session, op, url=None, target=None, text=None,
 
 def _execute(args, cap=None, timeout=120):
     import subprocess
+    from . import nah
     cmd = ["agent-browser"] + [str(a) for a in args]
+    try:
+        nah.guard_command(cmd, boundary="browser")
+    except nah.NahBlocked as exc:
+        raise SystemExit(f"error: {exc}") from None
     try:
         r = subprocess.run(cmd, capture_output=True, timeout=timeout)
     except FileNotFoundError:
@@ -236,6 +241,11 @@ def setup_browser_tool(which_fn=None, installer=None, runner=None,
 
 def _npm_install(cmd, timeout=600):
     import subprocess
+    from . import nah
+    try:
+        nah.guard_command(cmd, boundary="browser-setup")
+    except nah.NahBlocked as exc:
+        raise RuntimeError(str(exc)) from None
     r = subprocess.run(cmd, capture_output=True, timeout=timeout)
     if r.returncode != 0:
         err = (r.stderr or b"").decode("utf-8", errors="replace").strip()

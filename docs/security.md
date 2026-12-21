@@ -177,6 +177,28 @@ capability, and the runtime enforces the boundary:
   in `truncated`. A per-request PII policy disables the shared probe-result
   cache, so a payload masked for one caller is never served to another.
 
+## Optional nahGuard boundary guard
+
+neuralosd can optionally call [nah](https://nahguard.ai) — a local,
+deterministic guard for command-shaped actions — before selected subprocess
+boundaries. It is **off by default**, is not a core dependency, and does not
+replace any neuralosd control.
+
+- Install nah's own runtime hook for the coding agent using it
+  (`neuralosd nah setup pi`, `setup claude`, `setup codex`, ...).
+- Set `NEURALOSD_NAH=1` to boundary-check Pi/Pi Durable launches, process
+  plugins, browser/log CLI connectors, deploy backends and sandbox adapters.
+- `NEURALOSD_NAH_FAIL_CLOSED=1` blocks when nah is missing, times out or
+  returns malformed output; the default is fail-open.
+- The adapter sends only the command/code payload to the local binary —
+  never environment variables — stores no decision log, and reports only
+  metadata (verdict, reason, rules, boundary). A blocked CLI call exits `1`
+  without a traceback.
+
+nah is not a sandbox and cannot inspect arbitrary Python inside a read probe.
+See [nahGuard integration](nah.md) for boundaries, the Python helper
+(`neuralosd.nah.run_guarded`) and limitations.
+
 ## Known limits
 
 - Budgets, idempotency, async runs and HITL tokens are **in-memory and per

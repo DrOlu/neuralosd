@@ -348,6 +348,11 @@ def _execute(cmd, cap, runner):
     if runner is not None:
         return runner(cmd, cap)
     import subprocess
+    from . import nah
+    try:
+        nah.guard_command(cmd, boundary="log-source")
+    except nah.NahBlocked as exc:
+        raise SystemExit(f"error: {exc}") from None
     try:
         r = subprocess.run(cmd, capture_output=True, timeout=120)
     except FileNotFoundError:

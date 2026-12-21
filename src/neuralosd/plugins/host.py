@@ -60,6 +60,13 @@ class ProcessPlugin:
                     "TEMP", "TMP", "PATHEXT"):
             if os.environ.get(key):
                 env[key] = os.environ[key]
+        from .. import nah
+        try:
+            nah.guard_command(manifest.command,
+                              boundary=f"plugin:{manifest.name}",
+                              cwd=manifest.path or None)
+        except nah.NahBlocked as exc:
+            raise PluginError(str(exc)) from None
         try:
             self.proc = subprocess.Popen(
                 manifest.command, cwd=manifest.path or None, env=env,

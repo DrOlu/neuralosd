@@ -682,7 +682,12 @@ def _capture_cmd(cmd, cap):
     if _capture is not None:
         return _capture(cmd, cap)
     import subprocess
+    from .. import nah
     from ..logsources import decode_tool_output
+    try:
+        nah.guard_command(cmd, boundary="log-source")
+    except nah.NahBlocked as exc:
+        raise SystemExit(f"error: {exc}") from None
     try:
         r = subprocess.run(cmd, capture_output=True, timeout=120)
     except FileNotFoundError:

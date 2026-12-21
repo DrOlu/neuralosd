@@ -22,6 +22,8 @@ class BoxLiteAdapter:
 
     def exec_probe(self, code: str) -> Dict:
         """Run a Python snippet inside the sandbox."""
+        from . import nah
+        nah.guard_code(code, source="python", boundary="adapter:boxlite")
         req = urllib.request.Request(
             f"{self.serve_url}/v1/boxes/{self.box_name}/exec",
             data=json.dumps({"command": code}).encode(),
@@ -40,8 +42,12 @@ class MSBAdapter:
 
     def exec_probe(self, code: str) -> Dict:
         import subprocess
+        from . import nah
+        argv = ["msb", "exec", self.sandbox_name, "--", "python3", "-c", code]
+        nah.guard_code(code, source="python", boundary="adapter:msb")
+        nah.guard_command(argv, boundary="adapter:msb")
         r = subprocess.run(
-            ["msb", "exec", self.sandbox_name, "--", "python3", "-c", code],
+            argv,
             capture_output=True, text=True, timeout=120)
         return {"stdout": r.stdout, "stderr": r.stderr,
                 "exit_code": r.returncode}

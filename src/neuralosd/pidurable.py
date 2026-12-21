@@ -140,8 +140,17 @@ class DurableBuilder:
 
     def _spawn_real(self, model, provider):
         import subprocess
+        from . import nah
         argv = pi_durable_command(self.storage_path, model=model,
                                   provider=provider, cwd=self.cwd)
+        # The Pi hook must be present for Pi sessions to be guarded; the
+        # launch command itself is boundary-checked below.
+        from .pisources import _nah_pi_preflight
+        _nah_pi_preflight()
+        try:
+            nah.guard_command(argv, boundary="pi-durable", cwd=self.cwd)
+        except nah.NahBlocked as exc:
+            raise SystemExit(f"error: {exc}") from None
         try:
             return subprocess.Popen(
                 argv, cwd=self.cwd, stdin=subprocess.PIPE,
