@@ -85,7 +85,7 @@ def main():
                   encoding="utf-8") as fh:
             fh.write(CSV)
         r = subprocess.run([binary, "init", "--source", "users.csv",
-                            "--name", "ci-diff"],
+                            "--name", "ci-diff", "--out", inst],
                            cwd=scratch, capture_output=True, text=True,
                            timeout=600)
         if r.returncode != 0:
