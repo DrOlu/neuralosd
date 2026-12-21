@@ -285,7 +285,11 @@ def fallback_from_provider(provider: ModelProvider):
         if not pick:
             return None
         meta = next((m for m in metas or [] if m.name == pick["probe"]), None)
-        if meta is None or getattr(meta, "function", None) is None:
+        if (meta is None or getattr(meta, "function", None) is None
+                or getattr(meta, "write", False)
+                or getattr(meta, "confirm", False)):
+            # Write/confirm probes must never execute through a provider;
+            # they are plan/confirmation-gated capabilities.
             return None
         args = _safe_args(meta, pick.get("args") or {})
         if args is None:

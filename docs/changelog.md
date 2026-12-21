@@ -1,3 +1,47 @@
+## 3.11.38 — reported-issue fixes + `nah test` CLI dispatch fix
+
+- **Read/write routing tie-break.** `Router._retrieve` now sorts equal-scoring
+  read probes ahead of write probes, and deterministic candidate selection in
+  `ask`/`dry_run` prefers the read probe when effective scores tie — registration
+  order can no longer make a write probe win a read question. Clearly read-only
+  triggers remain filtered from write probes; genuine action questions still
+  reach writes and mint plans.
+- **Gate-capable probes excluded from model fallback.** `write=True` and
+  `confirm=True` probes are no longer offered to model fallbacks
+  (`Router.ask`, `model_bridge.model_ask`, `plugins.providers`), closing a path
+  where a provider/model could call a probe function directly and bypass the
+  plan/confirmation gate. Post-selection validation now rejects a fallback
+  `_tool` that is not among the offered candidates or is a write/confirm probe,
+  returning `no_probe_matches` with no results.
+- **`confirm=True` always pauses.** A confirm-gated probe raises
+  `ConfirmRequired` even when no confirmation store is installed (library, CLI,
+  direct `Instance.ask`), instead of executing directly. Confirmation tokens
+  remain single-use and are still created only when a store exists. The
+  multi-instance server now has a per-server `ConfirmStore` and an
+  authenticated `POST /{name}/confirm/{token}` route, so multi-instance
+  confirmations are real HITL flows rather than dead tokens. `confirm="CONFIRM"`
+  kwargs/HTTP fields remain rejected/ignored, never an approval path; classic
+  `auto_execute` menus with `write: true` still mint plans and never execute on
+  `ask`.
+- **Hidden/undeclared probes.** Classic menus expose only declared callables,
+  and `probes.py` exposes only `PROBES` or decorated probes when no list is
+  given; a model fallback naming an unexposed probe is now refused with
+  `no_probe_matches`.
+- **`neuralosd nah test` CLI fix.** The `nah test` positional argument used the
+  argparse dest `command`, colliding with the top-level subcommand dispatch dest
+  and causing `neuralosd nah test ...` to exit silently without output. It is
+  now `test_command`; `_cmd/nah.py` reads it, help/examples/tests updated. The
+  host installs were patched identically.
+- **Tests.** New `tests/test_upstream_reported_issues.py` (25 tests) covers
+  read/write overlap and tie order, classic/probes.py hidden probes, model
+  fallback post-selection and gated-probe exclusion, multi-instance `/ask`
+  auth, `auto_execute`/`confirm` plan and injection paths, multi/single-service
+  confirmation flows, and the golden error-field contract. `tests/test_synapse.py`
+  restores monkeypatched `urllib.request.urlopen`; `tests/test_nah_integration.py`
+  updated for the `test_command` dest; `tests/test_pi_integration.py` clears
+  `NEURALOSD_NAH` to stay hermetic on hosts where the guard is enabled. Full
+  suite: 2362 passed, 3 skipped.
+
 ## 3.11.36 — optional nahGuard integration
 
 - **Off-by-default boundary adapter (`neuralosd.nah`).** Thin adapter over

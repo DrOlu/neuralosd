@@ -49,7 +49,10 @@ def _build(tmp_path, name="inst", csv=CSV):
 
 # ── the runner: command construction + execution ──────────────────────────
 
-def test_pi_command_construction_pins_model_and_scopes_the_agent():
+def test_pi_command_construction_pins_model_and_scopes_the_agent(monkeypatch):
+    # Hermetic: on a host where the optional nah guard is enabled and the Pi
+    # hook is installed, pi_command deliberately omits --no-extensions.
+    monkeypatch.delenv("NEURALOSD_NAH", raising=False)
     from neuralosd.pisources import pi_command
     argv = pi_command("check the gaps", model=DEFAULT_MODEL,
                       provider=DEFAULT_PROVIDER)

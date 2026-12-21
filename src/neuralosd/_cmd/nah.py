@@ -84,8 +84,11 @@ def _setup(a):
 
 def _test(a):
     from .. import nah
+    command = getattr(a, "test_command", None)
+    if command is None:
+        command = getattr(a, "command", None)
     result = nah.check_command(
-        a.command, runtime=getattr(a, "runtime", None),
+        command, runtime=getattr(a, "runtime", None),
         boundary="cli:test", force=True)
     if getattr(a, "json", False):
         print(json.dumps(result.to_dict(), indent=2))

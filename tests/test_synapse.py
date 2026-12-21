@@ -191,7 +191,7 @@ def test_delegation_with_no_agent_id_returns_none():
 
 # ── the HTTP transport ─────────────────────────────────────────────────────
 
-def test_http_transport_discovers_agents():
+def test_http_transport_discovers_agents(monkeypatch):
     import urllib.request
     calls = []
     class FakeResp:
@@ -208,8 +208,7 @@ def test_http_transport_discovers_agents():
                       "body": json.loads(req.data.decode())
                       if req.data else None})
         return FakeResp()
-    import urllib.request as _ur
-    _ur.urlopen = fake_urlopen
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
     t = SynapseHTTP(gateway="http://127.0.0.1:3000", token="tok")
     agents = t.discover(skill="test")
     assert len(agents) == 2
@@ -233,7 +232,7 @@ def test_http_transport_unreachable_gateway_raises_synapse_error():
     assert t.gateway == "http://127.0.0.1:1"
 
 
-def test_http_transport_raises_on_http_error():
+def test_http_transport_raises_on_http_error(monkeypatch):
     import urllib.request
     import urllib.error
     class FakeErrResp:
@@ -243,8 +242,7 @@ def test_http_transport_raises_on_http_error():
         code = 500
     def fake_urlopen(req, timeout=None):
         raise urllib.error.HTTPError(req.full_url, 500, "internal error", {}, None)
-    import urllib.request as _ur
-    _ur.urlopen = fake_urlopen
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
     t = SynapseHTTP(gateway="http://127.0.0.1:8090")
     with pytest.raises(SynapseError):
         t.discover(skill="anything")

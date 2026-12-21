@@ -781,7 +781,10 @@ def build_parser():
                         help="machine-readable result")
     p_nt = nah_sub.add_parser(
         "test", help="Dry-run one shell command through nah (never executes it)")
-    p_nt.add_argument("command", help="shell command to evaluate")
+    # dest must not be "command": that is the top-level subcommand dispatch
+    # dest, and overwriting it made `neuralosd nah test ...` silently no-op.
+    p_nt.add_argument("test_command", metavar="COMMAND",
+                      help="shell command to evaluate")
     p_nt.add_argument("--runtime", default=None,
                       help="nah runtime adapter (default: claude/Bash)")
     p_nt.add_argument("--json", action="store_true",

@@ -539,7 +539,7 @@ def test_nah_setup_cli_installs_hook(fake_nah, monkeypatch, tmp_path,
 
 def test_nah_test_cli_exit_codes_and_output(fake_nah, monkeypatch, capsys):
     from neuralosd._cmd import nah as nah_cmd
-    a = types.SimpleNamespace(nah_cmd="test", command="echo ok",
+    a = types.SimpleNamespace(nah_cmd="test", test_command="echo ok",
                               runtime=None, json=True)
     assert nah_cmd.run(a) == 0
     doc = _decode_json_output(capsys)
@@ -554,7 +554,7 @@ def test_nah_test_cli_exit_codes_and_output(fake_nah, monkeypatch, capsys):
     doc = _decode_json_output(capsys)
     assert doc["error"] == "nah-not-installed"
     a_json_false = types.SimpleNamespace(
-        nah_cmd="test", command="echo ok", runtime=None, json=False)
+        nah_cmd="test", test_command="echo ok", runtime=None, json=False)
     assert nah_cmd.run(a_json_false) == 2
     out = capsys.readouterr().out
     assert "verdict: unavailable" in out and "allowed: yes" in out
@@ -562,7 +562,7 @@ def test_nah_test_cli_exit_codes_and_output(fake_nah, monkeypatch, capsys):
 
 def test_nah_test_cli_rejects_invalid_runtime(fake_nah, capsys):
     from neuralosd._cmd import nah as nah_cmd
-    a = types.SimpleNamespace(nah_cmd="test", command="echo ok",
+    a = types.SimpleNamespace(nah_cmd="test", test_command="echo ok",
                               runtime="../bad", json=True)
     assert nah_cmd.run(a) == 2
     doc = _decode_json_output(capsys)
@@ -577,7 +577,8 @@ def test_cli_parser_accepts_nah_subcommands():
     assert a.command == "nah" and a.nah_cmd == "setup"
     assert a.runtime == "claude" and a.fail_closed is True
     b = ap.parse_args(["nah", "test", "git push --force", "--json"])
-    assert b.nah_cmd == "test" and b.command == "git push --force"
+    assert b.command == "nah" and b.nah_cmd == "test"
+    assert b.test_command == "git push --force"
     assert b.json is True
 
 

@@ -1,5 +1,5 @@
 <div class="raft-hero" markdown="0">
-<p class="raft-eyebrow">Verified agent runtime &middot; v3.11.36</p>
+<p class="raft-eyebrow">Verified agent runtime &middot; v3.11.38</p>
 <h1>The model picks.<br>The runtime verifies.<br>The code answers.</h1>
 <p class="raft-lede">neuralOSd is an offline, on-device data-answering runtime that refuses
 what it cannot verify, accounts for what it excludes, and ships with its own tests.
@@ -163,6 +163,21 @@ conversation before every question. Before this, all questions joined one
 thread: on a 24-question check the shipped path picked the right probe 7
 times; with a reset it picked 18. macOS binaries are Arm-only from this
 release.
+
+## What's new in 3.11.38 — reported-issue fixes + nah test CLI fix
+
+- **Router write/read safety:** equal-score ties break toward read probes in
+  either registration order; read questions remain separated from write `plan`
+  capabilities.
+- **Model fallback gate:** `write=True`/`confirm=True` probes are excluded from
+  model and provider fallbacks, and post-selection validation refuses a `_tool`
+  outside the candidates offered or hidden from the menu.
+- **Confirmation is always enforced:** `confirm=True` probes no longer execute
+  when no confirmation store is installed; multi-instance serving gains an
+  authenticated `POST /{name}/confirm/{token}` route and a server confirmation
+  store. Injection fields and kwargs cannot bypass the token gate.
+- **`neuralosd nah test` fixed:** the test subcommand no longer overwrites the
+  top-level CLI dispatch dest; dry-runs print their decision again.
 
 ## What's new in 3.11.36 — optional nahGuard guard
 

@@ -127,7 +127,9 @@ tool). `invalid`, `expired` and `already_used` are distinct.
 `--api-key`/`--auth-token` (or `$NEURALOSD_SERVE_API_KEY`); `--no-auth` is the
 explicit loopback-only escape hatch. Every route except liveness/readiness
 requires the token, and `X-NeuralOS-Role` resolves through the same role-scoped
-instance the single-instance service uses (unknown role → 403). A single shared
+instance the single-instance service uses (unknown role → 403). Pending
+confirmations are completed through the authenticated
+`POST /{name}/confirm/{token}` route (single-use, in-memory). A single shared
 token does not carry per-agent budgets; use per-instance `serve` when agents need
 their own ACL entries.
 

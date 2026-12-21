@@ -1659,8 +1659,12 @@ class Router:
         if any(getattr(m, "write", False) for m in pool) \
                 and not action_shaped(q):
             pool = [m for m in pool if not getattr(m, "write", False)]
+        # Equal lexical scores break toward a READ probe: a write probe is a
+        # mutation capability and must not win a coin flip against a read that
+        # answers the same question (registration order must not decide it).
         scored = sorted(((score_probe(m, qt), m) for m in pool),
-                        key=lambda x: -x[0])
+                        key=lambda x: (-x[0],
+                                       bool(getattr(x[1], "write", False))))
         out = [(m, s) for s, m in scored if s > 0][:k]
         if getattr(self, "embed_alpha", 0.0) and out:
             # The local trigram index is the second opinion on the long tail.
@@ -2212,7 +2216,10 @@ class Router:
                              - UNCONSUMED_PENALTY * len(ignored))
                 exec_cands.append({"probe": _meta.name,
                                    "score": round(_score, 3)})
-                if best is None or effective > best[0]:
+                if (best is None or effective > best[0]
+                        or (effective == best[0]
+                            and getattr(best[2], "write", False)
+                            and not getattr(_meta, "write", False))):
                     best = (effective, _score, _meta, kwargs)
 
         if (best is not None and top_missing
@@ -2358,7 +2365,10 @@ class Router:
                              + ARG_MATCH_BONUS * _args_seen(kwargs, normalized)
                              - UNCONSUMED_PENALTY * len(ignored))
                 exec_cands.append((effective, _score, _meta, kwargs))
-                if best is None or effective > best[0]:
+                if (best is None or effective > best[0]
+                        or (effective == best[0]
+                            and getattr(best[2], "write", False)
+                            and not getattr(_meta, "write", False))):
                     best = (effective, _score, _meta, kwargs)
 
             if (best is not None and top_missing
@@ -2464,21 +2474,24 @@ class Router:
                             probe_name=_meta.name)
                     raise exc
 
-                # HITL: a probe that declared confirm=True does not fire until
-                # a human/agent returns the token. The pending entry runs the
-                # same masking/audit path when confirmed.
-                if (self.confirm_store is not None
-                        and getattr(_meta, "confirm", False)):
+                # HITL: a probe that declared confirm=True NEVER fires without
+                # a returned token — whether or not this surface installed a
+                # confirm store. A CLI/library/multi caller with no store still
+                # gets ConfirmRequired (the pending entry is created only when
+                # a store exists to complete it); executing directly here was
+                # a silent bypass of the confirmation contract.
+                if getattr(_meta, "confirm", False):
                     from .hitl import ConfirmRequired
                     exc = ConfirmRequired(
                         _meta.name, dict(kwargs),
                         "probe requires confirmation")
-                    self.confirm_store.create(
-                        lambda m=_meta, k=dict(kwargs), q=question,
-                        n=normalized, a=ask_id:
-                        self._execute_confirmed(m, k, q, n, a),
-                        {}, exc.reason, token=exc.token,
-                        probe_name=_meta.name)
+                    if self.confirm_store is not None:
+                        self.confirm_store.create(
+                            lambda m=_meta, k=dict(kwargs), q=question,
+                            n=normalized, a=ask_id:
+                            self._execute_confirmed(m, k, q, n, a),
+                            {}, exc.reason, token=exc.token,
+                            probe_name=_meta.name)
                     raise exc
                 mode = "deterministic"
                 used_probe = _meta.name
@@ -2524,8 +2537,23 @@ class Router:
                 self._refuse(ask_id, time.time(), question, normalized,
                              refusal_reason, retrieved=retrieved)
             conf = None
-            candidates = ([m for m, _s in retrieved] if retrieved
-                          else list(self.metas))
+            # The model fallback may only choose a READ capability. Write and
+            # confirm probes are gated capabilities: their side effects must go
+            # through plan/confirm, never through a provider/model calling the
+            # probe function directly. Excluding them here protects every
+            # fallback implementation at once.
+            candidates = [
+                m for m in ([m for m, _s in retrieved] if retrieved
+                            else list(self.metas))
+                if not getattr(m, "write", False)
+                and not getattr(m, "confirm", False)]
+            if not candidates:
+                self._refuse(
+                    ask_id, time.time(), question, normalized,
+                    gate_reason_for_audit
+                    or ("args_not_extractable" if args_failed
+                        else "no_probe_matches"),
+                    retrieved)
             mode = "model"
             try:
                 results = self.model_fallback(normalized, candidates)
@@ -2533,10 +2561,6 @@ class Router:
                 self._refuse(ask_id, time.time(), question, normalized,
                              "invalid_arguments", retrieved,
                              extra={"invalid_arguments": exc.details})
-            # The model may pick a different probe than rank-1, so trust the
-            # tool tag the bridge attaches rather than the top-ranked name.
-            used_probe = (_tool_of(results)
-                          or (retrieved[0][0].name if retrieved else None))
             if _model_abstained(results):
                 # The fallback looked at the menu and declined - "none of
                 # these". That is an HONEST answer and must be surfaced as one:
@@ -2556,6 +2580,29 @@ class Router:
                                           for m, s2 in (retrieved or [])[:3]]}
                 self._audit(abstain_env)
                 raise NoResults(abstain_env)
+            # The model may pick a different probe than rank-1, but ONLY one
+            # of the candidates it was offered and that the menu exposes.
+            # Post-selection validation: a fabricated/foreign `_tool` name must
+            # never be attributed or returned as an answer from this instance.
+            picked = _tool_of(results)
+            if picked is not None:
+                offered = {m.name for m in candidates}
+                picked_meta = (self.by_name.get(picked)
+                               if isinstance(picked, str) else None)
+                if (not isinstance(picked, str) or picked not in offered
+                        or picked not in self.by_name
+                        or getattr(picked_meta, "write", False)
+                        or getattr(picked_meta, "confirm", False)):
+                    self._refuse(
+                        ask_id, time.time(), question, normalized,
+                        "no_probe_matches", retrieved,
+                        extra={"error": (
+                            "refused (no_probe_matches): model selected "
+                            f"probe {picked!r}, which is not exposed in this "
+                            "menu")})
+                used_probe = picked
+            else:
+                used_probe = (retrieved[0][0].name if retrieved else None)
 
         # A genuine error envelope (non-empty error message) is a failed
         # probe call, not a normal answer: mark it so verification/caching/MCP

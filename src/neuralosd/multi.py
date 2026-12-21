@@ -17,6 +17,7 @@ This module provides:
     GET  /{name}/ready           → instance readiness (runs a probe)
     GET  /{name}/openapi.json    → instance OpenAPI spec
     POST /{name}/ask             → route through that instance's router
+    POST /{name}/confirm/{token} → complete a pending confirmation
 
   Cross-instance POST /query is NOT implemented: this docstring used to
   advertise it while the handler 404'd every request. It stays out of the
@@ -32,6 +33,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from .hitl import ConfirmStore
 from .router import NoResults, refusal_body
 
 
@@ -61,6 +63,9 @@ class MultiInstanceServer:
         # role -> role-scoped instance, built once per server (RBAC parity
         # with the single-instance service; multi used to bypass it).
         self.role_cache: Dict[str, Any] = {}
+        # Pending confirmations for confirm=True/write probes across all
+        # instances served by this process (parity with service.serve).
+        self.confirm_store = ConfirmStore()
 
     def extender_for(self, name: str, inst: Any):
         """The AutoExtender for an instance when multi autopilot is on."""
@@ -77,6 +82,9 @@ class MultiInstanceServer:
 
     def register(self, name: str, instance: Any) -> None:
         """Explicitly register an instance (skips directory scanning)."""
+        router = getattr(instance, "router", None)
+        if router is not None:
+            router.confirm_store = self.confirm_store
         with self._lock:
             self._loaded[name] = instance
 
@@ -120,8 +128,10 @@ class MultiInstanceServer:
                         else:
                             from ._cmd._common import load_instance
                             inst = load_instance(d)
+                        router = getattr(inst, "router", None)
+                        if router is not None:
+                            router.confirm_store = self.confirm_store
                         if self.strict:
-                            router = getattr(inst, "router", None)
                             if router is not None:
                                 router.strict_discards = True
                         self._loaded[name] = inst
@@ -244,6 +254,30 @@ def make_handler(server: MultiInstanceServer, auth_token: str = None):
                 self._send(404, {"error": "not found"})
                 return
 
+            if action.startswith("/confirm/"):
+                token = action[len("/confirm/"):].strip("/")
+                if not token or "/" in token:
+                    self._send(400, {"error": "invalid confirm token"})
+                    return
+                inst = server.get(name)
+                if inst is None:
+                    self._send(404, {"error": f"instance {name!r} not found"})
+                    return
+                result = server.confirm_store.confirm(token)
+                from .oracles import error_message
+                if isinstance(result, dict) and result.get("mode") == "refused":
+                    self._send(409, result)
+                elif (isinstance(result, dict)
+                      and error_message(result.get("error"))):
+                    self._send(404, result)
+                else:
+                    out = (dict(result) if isinstance(result, dict)
+                           else {"result": result})
+                    out.setdefault("ok", True)
+                    out["content_trust"] = "untrusted"
+                    self._send(200, out)
+                return
+
             # F7: mirror the single-instance contract (service.serve) rather
             # than coercing. `{"question": 42}` used to become the string
             # "42" and `{"question": ""}` a real ask — malformed input
@@ -303,10 +337,12 @@ def make_handler(server: MultiInstanceServer, auth_token: str = None):
                 if err:
                     self._send(403, {"error": f"unknown role: {role}"})
                     return
-                if getattr(server, "strict", False) and target is not None:
+                if target is not None:
                     _r = getattr(target, "router", None)
                     if _r is not None:
-                        _r.strict_discards = True
+                        _r.confirm_store = server.confirm_store
+                        if getattr(server, "strict", False):
+                            _r.strict_discards = True
 
             if action == "/ask":
                 try:
@@ -326,7 +362,8 @@ def make_handler(server: MultiInstanceServer, auth_token: str = None):
                                      "confirm_token": exc.token,
                                      "probe": exc.probe_name,
                                      "reason": exc.reason,
-                                     "plan_id": getattr(exc, "plan_id", "")})
+                                     "plan_id": getattr(exc, "plan_id", ""),
+                                     "expires_in": server.confirm_store.ttl})
                 except Exception as exc:          # noqa: BLE001
                     self._send(500, {"error": str(exc)[:300]})
             else:

@@ -291,6 +291,11 @@ The declaration is enforced, not advisory. Since 3.11.0 the runtime:
   null, empty, zero or data values no longer fail golden/eval; only genuine
   non-empty error messages do, consistently across golden, router, eval,
   online trace analysis and writes. See [changelog](docs/changelog.md).
+- **reported-issue fixes** (3.11.38): read/write tie-breaking; model/provider
+  fallbacks can no longer execute or name write/confirm or unexposed probes;
+  `confirm=True` always pauses without a store and multi-instance serving gains
+  an authenticated confirmation route; `neuralosd nah test` dispatch fixed.
+  See [changelog](docs/changelog.md).
 - **optional nahGuard guard** (3.11.36): off-by-default integration with the
   local deterministic [nah](https://nahguard.ai) guard. `neuralosd nah
   status|setup|test` installs runtime hooks (Pi, Claude Code, Codex, ...),

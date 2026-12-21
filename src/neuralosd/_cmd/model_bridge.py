@@ -438,7 +438,13 @@ def model_ask(question: str, metas, max_steps: int = 8,
     when the model produced no tool result. Raises ``RuntimeError`` only when
     the engine itself reports an error.
     """
-    metas = [m for m in (metas or []) if getattr(m, "function", None) is not None]
+    # Never expose a write or confirm-gated probe as a model tool: the model
+    # wrapper calls the probe function directly, so offering one here would
+    # bypass the router's plan/confirmation gate.
+    metas = [m for m in (metas or [])
+             if getattr(m, "function", None) is not None
+             and not getattr(m, "write", False)
+             and not getattr(m, "confirm", False)]
     if not metas:
         return None
 
