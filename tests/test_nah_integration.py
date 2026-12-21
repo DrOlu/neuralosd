@@ -70,9 +70,20 @@ print(json.dumps(decision("delegate", "no matching guard")))
 @pytest.fixture
 def fake_nah(tmp_path, monkeypatch):
     """An executable fake nah; returns its path and resets NEURALOSD_NAH env."""
-    path = tmp_path / "fake-nah"
-    path.write_text(f"#!{sys.executable}\n" + FAKE_NAH, encoding="utf-8")
-    path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    script = tmp_path / "fake_nah.py"
+    script.write_text(FAKE_NAH, encoding="utf-8")
+    if os.name == "nt":
+        # Windows cannot execute a shebang script via CreateProcess: a .cmd
+        # shim invoking the current interpreter is the portable executable.
+        path = tmp_path / "fake-nah.cmd"
+        path.write_text(
+            f'@echo off\r\n"{sys.executable}" "%~dp0fake_nah.py" %*\r\n',
+            encoding="utf-8")
+    else:
+        path = tmp_path / "fake-nah"
+        path.write_text(f"#!{sys.executable}\n" + FAKE_NAH, encoding="utf-8")
+        path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP
+                   | stat.S_IXOTH)
     log = tmp_path / "nah.log"
     monkeypatch.setenv("NEURALOSD_NAH_BIN", str(path))
     monkeypatch.setenv("FAKE_NAH_LOG", str(log))
@@ -121,7 +132,7 @@ def test_delegate_returns_allowed_and_sends_command_payload(fake_nah, tmp_path,
     assert args[:2] == ["test", "--json"]
     assert "--tool" in args and args[args.index("--tool") + 1] == "Bash"
     payload = json.loads(args[args.index("--args-json") + 1])
-    assert payload == {"command": "echo 'hi there'"}
+    assert "echo" in payload["command"] and "hi there" in payload["command"]
     assert rows[0]["cwd"] == str(tmp_path)
 
 
@@ -282,12 +293,14 @@ def test_status_reports_binary_version_fail_policy_and_pi_hook(
         fake_nah, monkeypatch, tmp_path):
     from neuralosd import nah
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     monkeypatch.setenv("NEURALOSD_NAH", "1")
     monkeypatch.setenv("NEURALOSD_NAH_FAIL_CLOSED", "1")
     report = nah.status()
     assert report["enabled"] is True
     assert report["fail_closed"] is True
-    assert report["binary"] == fake_nah["bin"]
+    assert os.path.normcase(os.path.abspath(report["binary"])) == \
+        os.path.normcase(os.path.abspath(fake_nah["bin"]))
     assert report["version"] == "nah 9.9.9"
     assert report["pi_hook"]["installed"] is False
     assert report["pi_hook"]["loaded_by_pi"] is False
@@ -322,6 +335,7 @@ def test_pi_command_keeps_no_extensions_until_guard_and_hook_enabled(
         fake_nah, monkeypatch, tmp_path):
     from neuralosd import pisources
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     argv = pisources.pi_command("do work")
     assert "--no-extensions" in argv
     monkeypatch.setenv("NEURALOSD_NAH", "1")
@@ -339,6 +353,7 @@ def test_pi_preflight_warns_once_or_refuses_when_fail_closed(
         fake_nah, monkeypatch, tmp_path, capsys):
     from neuralosd import pisources
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     monkeypatch.setenv("NEURALOSD_NAH", "1")
     monkeypatch.setattr(pisources._nah_pi_preflight, "_warned", False,
                         raising=False)
@@ -420,14 +435,13 @@ def test_log_execute_is_blocked(fake_nah, monkeypatch):
 def test_msb_backend_blocks_and_delegates(fake_nah, monkeypatch):
     from neuralosd import nah
     from neuralosd.backends.msb_backend import MSBBackend
-    echo = shutil.which("echo") or "/bin/echo"
-    backend = MSBBackend(msb_path=echo)
+    backend = MSBBackend(msb_path=sys.executable)
     monkeypatch.setenv("NEURALOSD_NAH", "1")
     monkeypatch.setenv("FAKE_NAH_MODE", "smart")
-    ok = backend._run(["hello"])
+    ok = backend._run(["-c", "print('hello')"])
     assert ok.returncode == 0 and "hello" in ok.stdout
     with pytest.raises(nah.NahBlocked) as exc:
-        backend._run(["rm -rf /"])
+        backend._run(["-c", "print('rm -rf /')"])
     assert exc.value.boundary == "deploy:msb"
 
 
@@ -483,12 +497,14 @@ def test_nah_status_cli_human_and_json(fake_nah, monkeypatch, tmp_path,
                                        capsys):
     from neuralosd._cmd import nah as nah_cmd
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     monkeypatch.setenv("NEURALOSD_NAH", "1")
     rc = nah_cmd.run(types.SimpleNamespace(nah_cmd="status", json=True))
     assert rc == 0
     doc = _decode_json_output(capsys)
     assert doc["enabled"] is True
-    assert doc["binary"] == fake_nah["bin"]
+    assert os.path.normcase(os.path.abspath(doc["binary"])) == \
+        os.path.normcase(os.path.abspath(fake_nah["bin"]))
     assert doc["pi_hook"]["installed"] is False
     rc = nah_cmd.run(types.SimpleNamespace(nah_cmd="status", json=False))
     out = capsys.readouterr().out
@@ -503,6 +519,7 @@ def test_nah_setup_cli_installs_hook(fake_nah, monkeypatch, tmp_path,
                                      capsys):
     from neuralosd._cmd import nah as nah_cmd
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     rc = nah_cmd.run(types.SimpleNamespace(
         nah_cmd="setup", runtime="pi", fail_closed=True, json=True))
     assert rc == 0
