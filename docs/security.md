@@ -230,3 +230,34 @@ journaled outcome-verification failures. The `init` build gate runs it too.
 Production traces can be analyzed offline with `neuralosd online DIR`; exported
 traces (`--export`, JSONL/OTLP) are sanitised (hashed questions, no args or
 result payloads) and optional.
+
+
+## Agent loops and durable state (3.11.41)
+
+- **Read-only by default.** New runs receive a scoped capability token with
+  `read` scope; plans containing `write`/`undo` require explicit
+  `capabilities: ["read","write"]` and an approved plan. Write/confirm steps
+  still pause on a single-use, expiring approval token; approvals are
+  persisted and mask PII in API responses.
+- **Approval boundaries.** Over MCP, plan editing/approval and approval
+  decisions require admin policy; over HTTP, mutating agent routes are
+  refused in `--read-only` mode and mutations are audited.
+- **Run tokens.** `/cancel` and `/resume` require the per-run token
+  (`X-Run-Token` or `run_token`); tokens are stored hashed (SHA-256) in the
+  SQLite store and compared in constant time. Tokens are never included in
+  trace exports or run listings.
+- **Durable store.** `<instance_dir>/.agentic/agentloops.sqlite` is created
+  with mode `0600`, WAL mode and serialized writes; inputs/outputs are masked
+  (`_mask`) and capped before persistence.
+- **Trace sanitization.** `/agent/trace` recursively redacts token, password,
+  API-key, authorization and secret keys, masks PII fields, and is explicitly
+  marked `sanitized: true` for safe export.
+- **Guardrail exhaustion is fail-closed.** Budget, duplicate, stagnation and
+  circuit-breaker stops terminate the run with a structured `stop_reason` and
+  failure record; they never continue executing probes. Policy hooks,
+  argument validation, change freezes and daily write caps remain enforced on
+  the execution path.
+- **Multi-instance boundary.** `/capabilities`, `/ask` and `/validate` on the
+  multi-instance server keep the server auth token and resolve
+  `X-NeuralOS-Role` per instance; unknown roles are `403` and role-scoped
+  menus/row filters are preserved.

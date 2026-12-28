@@ -19,9 +19,15 @@ This module provides:
     POST /{name}/ask             → route through that instance's router
     POST /{name}/confirm/{token} → complete a pending confirmation
 
-  Cross-instance POST /query is NOT implemented: this docstring used to
-  advertise it while the handler 404'd every request. It stays out of the
-  route list until a real router-to-router fan-out exists.
+  Unified discovery / call surface (agent loops):
+    GET  /capabilities           → cross-instance capability catalog/search
+                                   (?q=&detail=compact|full&instance=&limit=)
+    POST /ask                    → fan-out or instance-routed ask with
+                                   provenance ({question, instance?})
+    POST /validate               → validate a question/probe across instances
+                                   without executing
+  Role headers (X-NeuralOS-Role) select the role-scoped instance per instance,
+  preserving per-instance RBAC; the global auth token still guards every route.
 
   Lazy loading: instances load on FIRST request, not at server startup.
   A bad instance doesn't kill the server; it just refuses for that instance.
@@ -208,19 +214,292 @@ def make_handler(server: MultiInstanceServer, auth_token: str = None):
             self.end_headers()
             self.wfile.write(body)
 
+        def _role_target(self, name, inst):
+            """Return (target, role, error_code). Preserves per-instance RBAC."""
+            role = self.headers.get("X-NeuralOS-Role") or None
+            if not role:
+                return inst, None, None
+            from .service import resolve_role_instance
+            target, err = resolve_role_instance(
+                role, inst, getattr(inst, "state_dir", ""),
+                server.role_cache)
+            if err:
+                return None, role, 403
+            if target is not None:
+                _r = getattr(target, "router", None)
+                if _r is not None:
+                    _r.confirm_store = server.confirm_store
+                    if getattr(server, "strict", False):
+                        _r.strict_discards = True
+            return target, role, None
+
+        def _shape(self, env, options):
+            from .agentloop import LoopError, apply_response_options
+            if not options:
+                return env
+            try:
+                return apply_response_options(env, env, options)
+            except LoopError as exc:
+                return {"error": str(exc), "code": exc.code, **exc.extra}
+
+        def _query_options(self, query, payload=None):
+            src = payload or {}
+            out = {}
+            for k in ("detail", "fields", "limit", "cursor", "explain_cost"):
+                if k in src and src.get(k) is not None:
+                    out[k] = src.get(k)
+                elif k in query and query.get(k) not in (None, [""]):
+                    v = query[k][0]
+                    if k == "explain_cost":
+                        v = str(v).lower() in ("1", "true", "yes", "on")
+                    out[k] = v
+            return out
+
+        def _handle_capabilities(self, query, single=None):
+            from urllib.parse import parse_qs
+            from .agentloop import compact_menu
+            detail = (query.get("detail") or ["compact"])[0]
+            if detail not in ("compact", "full"):
+                self._send(400, {"error": "detail must be compact or full"})
+                return
+            q = (query.get("q") or query.get("query") or [""])[0].strip()
+            terms = [t for t in q.lower().split() if t]
+            try:
+                limit = int((query.get("limit") or ["100"])[0])
+            except (TypeError, ValueError):
+                self._send(400, {"error": "limit must be an integer"})
+                return
+            limit = max(1, min(limit, 500))
+            names = [single] if single else server.names
+            caps, skipped = [], {}
+            for name in names:
+                inst = server.get(name)
+                if inst is None:
+                    skipped[name] = server._load_error(name) or "not found"
+                    continue
+                target, role, err = self._role_target(name, inst)
+                if err:
+                    self._send(403, {"error": f"unknown role: {role}"})
+                    return
+                if target is None:
+                    skipped[name] = "no target for role"
+                    continue
+                try:
+                    metas = getattr(getattr(target, "router", target),
+                                    "metas", []) or []
+                    entries = compact_menu(metas, detail=detail)
+                except Exception as exc:  # noqa: BLE001
+                    skipped[name] = str(exc)[:200]
+                    continue
+                for entry in entries:
+                    hay = " ".join([str(entry.get("name") or ""),
+                                    str(entry.get("description") or ""),
+                                    " ".join(map(str, entry.get("triggers") or []))]).lower()
+                    score = sum(1 for t in terms if t in hay)
+                    if terms and score == 0:
+                        continue
+                    row = dict(entry)
+                    row["instance"] = name
+                    row["role"] = role or "default"
+                    if terms:
+                        row["score"] = score
+                    caps.append(row)
+            if terms:
+                caps.sort(key=lambda r: (-r.get("score", 0),
+                                         r["instance"], r["name"]))
+            else:
+                caps.sort(key=lambda r: (r["instance"], r["name"]))
+            self._send(200, {
+                "ok": True, "query": q, "detail": detail,
+                "count": len(caps), "capabilities": caps[:limit],
+                "truncated": len(caps) > limit,
+                "instances": names, "skipped": skipped,
+            })
+
+        def _handle_unified_ask(self, query, payload, q):
+            from . import identity
+            from .hitl import ConfirmRequired, ConfirmStore
+            from .router import NoResults, refusal_body
+            opts = self._query_options(query, payload)
+            inst_name = payload.get("instance", payload.get("target"))
+            if inst_name is not None and (not isinstance(inst_name, str)
+                                          or not inst_name.strip()):
+                self._send(400, {"error": "instance must be a non-empty string"})
+                return
+            if inst_name:
+                names = [inst_name.strip()]
+                fanout = False
+            else:
+                names = server.names
+                fanout = True
+            answers = []
+            for name in names:
+                inst = server.get(name)
+                if inst is None:
+                    if not fanout:
+                        self._send(404, {"error": f"instance {name!r} not found"})
+                        return
+                    answers.append({"instance": name, "ok": False,
+                                    "mode": "error",
+                                    "error": server._load_error(name) or "not found"})
+                    continue
+                target, role, err = self._role_target(name, inst)
+                if err:
+                    if not fanout:
+                        self._send(403, {"error": f"unknown role: {role}"})
+                    else:
+                        answers.append({"instance": name, "ok": False,
+                                        "mode": "error",
+                                        "error": f"unknown role: {role}"})
+                    continue
+                try:
+                    ext = (server.extender_for(name, target)
+                           if not role else None)
+                    with identity.bound(role):
+                        env = ext.ask(q) if ext is not None else target.ask(q)
+                    env = self._shape(env, opts)
+                    is_refused = (isinstance(env, dict)
+                                  and str(env.get("mode") or "").endswith("-error"))
+                    prov = {"instance": name, "role": role or "default",
+                            "surface": "multi/ask",
+                            "menu_version": getattr(
+                                getattr(target, "router", None),
+                                "menu_version", None),
+                            "probe": (env.get("probe") if isinstance(env, dict)
+                                      else None)}
+                    if fanout:
+                        answers.append({"instance": name, "role": role or "default",
+                                        "ok": not is_refused,
+                                        "mode": env.get("mode"),
+                                        "env": env, "provenance": prov})
+                    else:
+                        out = dict(env) if isinstance(env, dict) else {"result": env}
+                        out.setdefault("ok", not is_refused)
+                        out["provenance"] = prov
+                        self._send(200 if not is_refused else 422, out)
+                        return
+                except NoResults as exc:
+                    body = refusal_body(exc)
+                    body["refusal"] = exc.refusal if hasattr(exc, "refusal") else (
+                        exc.to_envelope() if hasattr(exc, "to_envelope") else {})
+                    prov = {"instance": name, "role": role or "default",
+                            "surface": "multi/ask", "probe": None}
+                    if fanout:
+                        answers.append({"instance": name, "role": role or "default",
+                                        "ok": False, "mode": "refused",
+                                        "env": body, "provenance": prov})
+                    else:
+                        try:
+                            from .agentic import refusal_contract
+                            body["refusal"] = refusal_contract(
+                                body.__dict__ if hasattr(body, "__dict__")
+                                else {"refusal": body.get("refusal")})
+                        except Exception:  # noqa: BLE001
+                            pass
+                        body["provenance"] = prov
+                        self._send(422, body)
+                        return
+                except ConfirmRequired as exc:
+                    body = {"mode": "pending_confirmation",
+                            "confirm_token": exc.token,
+                            "probe": exc.probe_name,
+                            "reason": exc.reason,
+                            "plan_id": getattr(exc, "plan_id", ""),
+                            "expires_in": server.confirm_store.ttl}
+                    prov = {"instance": name, "role": role or "default",
+                            "surface": "multi/ask", "probe": exc.probe_name}
+                    if fanout:
+                        answers.append({"instance": name, "role": role or "default",
+                                        "ok": False, "mode": "pending_confirmation",
+                                        "env": body, "provenance": prov})
+                    else:
+                        body["provenance"] = prov
+                        self._send(409, body)
+                        return
+                except Exception as exc:  # noqa: BLE001
+                    if not fanout:
+                        self._send(500, {"error": str(exc)[:300],
+                                         "provenance": {"instance": name,
+                                                        "role": role or "default"}})
+                        return
+                    answers.append({"instance": name, "role": role or "default",
+                                    "ok": False, "mode": "error",
+                                    "error": str(exc)[:300]})
+            if not fanout:
+                return
+            answered = [a for a in answers if a.get("ok")]
+            # Deterministic winner: highest reported confidence, then name.
+            selected = None
+            if answered:
+                selected = sorted(
+                    answered,
+                    key=lambda a: (-float((a.get("env") or {}).get(
+                        "confidence") or 0), a["instance"]))[0]["instance"]
+            self._send(200, {
+                "ok": True, "question": q, "answers": answers,
+                "count": len(answers), "answered": len(answered),
+                "selected": selected,
+                "provenance": [a.get("provenance") or {
+                    "instance": a.get("instance"), "role": a.get("role"),
+                    "surface": "multi/ask"} for a in answers],
+            })
+
+        def _handle_unified_validate(self, query, payload):
+            from .agentloop import LoopError, validate_request
+            inst_name = payload.get("instance", payload.get("target"))
+            names = [inst_name.strip()] if isinstance(inst_name, str) and inst_name.strip() \
+                else ([] if inst_name else server.names)
+            if isinstance(inst_name, str) and inst_name.strip():
+                if server.get(names[0]) is None:
+                    self._send(404, {"error": f"instance {names[0]!r} not found"})
+                    return
+            results = []
+            for name in names:
+                inst = server.get(name)
+                if inst is None:
+                    results.append({"instance": name, "ok": False,
+                                    "error": server._load_error(name) or "not found"})
+                    continue
+                target, role, err = self._role_target(name, inst)
+                if err:
+                    self._send(403, {"error": f"unknown role: {role}"})
+                    return
+                try:
+                    body = {k: payload[k] for k in ("question", "probe", "args")
+                            if k in payload}
+                    res = validate_request(target, body)
+                    res["instance"] = name
+                    res["role"] = role or "default"
+                    results.append(res)
+                except LoopError as exc:
+                    results.append({"instance": name, "ok": False,
+                                    "code": exc.code, "error": str(exc),
+                                    **exc.extra})
+            if isinstance(inst_name, str) and inst_name.strip():
+                self._send(200, results[0])
+            else:
+                self._send(200, {"ok": True, "results": results,
+                                 "count": len(results)})
+
         def do_GET(self):
             if not self._authorized() and not self._open_path():
                 self._reject()
                 return
             # F7: /healthz?lb=1 and /instances/ are the same routes; the
             # open-path check already normalized, so the dispatch must too.
-            path = self.path.split("?", 1)[0].rstrip("/") or "/"
+            from urllib.parse import parse_qs
+            raw_path, _, raw_query = self.path.partition("?")
+            path = raw_path.rstrip("/") or "/"
+            query = parse_qs(raw_query)
             if path == "/healthz":
                 self._send(200, {"ok": True, "server": "neuralosd-multi"})
                 return
             if path == "/instances":
                 self._send(200, {"instances": server.names,
                                  "errors": server._errors})
+                return
+            if path == "/capabilities":
+                self._handle_capabilities(query)
                 return
 
             name, action = _PathRouter.parse(path)
@@ -240,6 +519,8 @@ def make_handler(server: MultiInstanceServer, auth_token: str = None):
                 self._send(200, inst.openapi(title=inst.name))
             elif action == "/menu":
                 self._send(200, inst.menu)
+            elif action == "/capabilities":
+                self._handle_capabilities(query, single=name)
             else:
                 self._send(404, {"error": f"unknown action {action!r} "
                                           f"for instance {name!r}"})
@@ -318,8 +599,17 @@ def make_handler(server: MultiInstanceServer, auth_token: str = None):
                                           f"string, got {type(q).__name__}"})
                 return
             q = q.strip()
-            if not q:
+            if not q and path not in ("/validate",):
                 self._send(400, {"error": "empty question"})
+                return
+            from urllib.parse import parse_qs
+            raw_path, _, raw_query = self.path.partition("?")
+            clean_path = raw_path.rstrip("/") or "/"
+            if clean_path == "/ask":
+                self._handle_unified_ask(parse_qs(raw_query), payload, q)
+                return
+            if clean_path == "/validate":
+                self._handle_unified_validate(parse_qs(raw_query), payload)
                 return
 
             inst = server.get(name)

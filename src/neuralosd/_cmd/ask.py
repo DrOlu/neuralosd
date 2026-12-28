@@ -106,6 +106,22 @@ def run(a):
         env = getattr(e, "envelope", None) or {"question": question,
                                                "probe": None, "results": None}
         env.setdefault("note", "no probe matched")
+    opts = {}
+    for key in ("detail", "fields", "limit", "cursor"):
+        val = getattr(a, key, None)
+        if val is not None:
+            opts[key] = val
+    if getattr(a, "explain_cost", False):
+        opts["explain_cost"] = True
+    if opts:
+        from ..agentloop import LoopError, apply_response_options
+        original = env
+        try:
+            env = apply_response_options(dict(env), env, opts)
+        except LoopError as exc:
+            raise SystemExit(f"error: {exc.code}: {exc}")
+        if env.get("mode") == "pending_confirmation" and not env.get("ok"):
+            env = original
     print(json.dumps(env, indent=2, ensure_ascii=False, default=str))
     # A pending confirmation is not a refusal: the plan was minted and the
     # caller must approve it over serve/MCP. Exit 2 stays for refusals, so a

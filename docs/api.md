@@ -297,3 +297,71 @@ plan workflow is approved, and rotate keys with `--api-key-file`.
 | plans apply/undo | `neuralosd actuate --apply/--undo` |
 | `POST /ask` | `neuralosd ask` |
 | `POST /probes/{p}/run` | typed probe call via the SDK |
+
+
+---
+
+## Agent loops, validation and response shaping (3.11.41)
+
+### Validation and compact discovery
+
+- `POST /v1/instances/{instance}/validate` — body `{"question": ...}` or
+  `{"probe": ..., "args": {...}}`; validates without executing/auditing.
+- `GET /v1/instances/{instance}/menu?detail=compact|full` — compact profiles
+  (short descriptions, required args only, first 3 triggers, write/confirm).
+- `GET /v1/instances/{instance}/capabilities` — machine-readable capability
+  summary.
+
+### Shaping on `POST /v1/instances/{instance}/ask`
+
+Accepted at top level, inside `options`, or (except `fields`) as query
+parameters: `detail=auto|compact|full`, `fields`, `limit`, `cursor`,
+`explain_cost`. Responses may include `truncated: {why, next_cursor, total}`
+and `cost` (`latency_ms`, `rows`, `result_bytes`, `cached`, `mode`, `probe`).
+Refusals (`422`) include the actionable `refusal` contract.
+
+### Agent-loop endpoints
+
+| Method & path | Purpose |
+|---|---|
+| `GET/POST .../agent/plan(s)` | list/create+validate plans |
+| `GET .../agent/plans/{plan_id}` | fetch a stored plan |
+| `POST .../agent/plans/{plan_id}/edit` | create a new edited plan version |
+| `POST .../agent/plans/{plan_id}/approve` | approve/reject a plan (`approve` boolean, `by`, `note`) |
+| `POST .../agent/plans/{plan_id}/run` | start a run from an approved plan |
+| `GET/POST .../agent/runs` | list/start durable runs (`wait`, `idempotency_key`) |
+| `GET .../agent/runs/{run_id}` | run timeline/steps/usage/approvals |
+| `GET .../agent/runs/{run_id}/events` | lifecycle events (`format=json|ndjson|sse`, `after`) |
+| `GET .../agent/runs/{run_id}/wait` | long-poll (`timeout_ms` ≤ 60000) |
+| `POST .../agent/runs/{run_id}/cancel` | cancel; requires `X-Run-Token` or body `run_token` |
+| `POST .../agent/runs/{run_id}/resume` | resume from checkpoint (`wait`); requires run token |
+| `GET .../agent/approvals` | list approvals (`status=pending|approved|rejected|expired`) |
+| `GET .../agent/approvals/{token}` | inspect one approval (masked payload) |
+| `POST .../agent/approvals/{token}/decide` | approve/reject (`approve` boolean required) |
+| `GET .../agent/tools` | task-scoped tool bundle (`names`, `detail=compact|full`, token estimate) |
+| `GET .../agent/trace` | sanitized trace export (`run_id`, `limit`); tokens/secrets/PII redacted |
+| `GET .../agent/explain/{ident}` | explain run/plan/approval/audit id with refusal contract |
+
+Plan specs accept `tools` (task-scoped probe allow-list), `callback_url`
+(async approval webhook), and `approval_ttl` (1–86400 s, default 300).
+`Idempotency-Key` on run creation and `/ask` is durable in the SQLite loop
+store. Plans needing approval return `409 plan_not_approved` until approved;
+write capability is required (`403 write_capability_required`) and read-only
+API mode refuses mutating agent routes.
+
+### Multi-instance server (`neuralosd serve --instances-dir DIR`)
+
+- `GET /capabilities?q=&detail=compact|full&limit=&instance=` — cross-instance
+  catalog/search with `instance` + `role` provenance.
+- `GET /{instance}/capabilities` — per-instance catalog.
+- `POST /ask` — `{"question": ..., "instance": "name"}` routes with
+  `provenance`; without `instance` fans out and returns `answers`,
+  `provenance`, `answered`, `selected`.
+- `POST /validate` — validate across instances or for one `instance`.
+
+All routes require the server auth token (`Authorization: Bearer` or
+`X-API-Token`); `X-NeuralOS-Role` preserves per-instance RBAC and unknown
+roles return `403`.
+
+See [Agent Loops](agent-loops.md) for step schema, guardrails, budgets and
+examples.

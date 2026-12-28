@@ -210,6 +210,18 @@ def build_parser():
     p_ask.add_argument("--plugin-dir", action="append", default=None,
                        help="load a plugin directory for this call "
                             "(repeatable)")
+    p_ask.add_argument("--detail", choices=["auto", "compact", "full"],
+                       default=None,
+                       help="response envelope detail level (compact = "
+                            "token-efficient subset)")
+    p_ask.add_argument("--fields", default=None, metavar="A,B",
+                       help="project result rows/objects to these fields")
+    p_ask.add_argument("--limit", type=int, default=None, metavar="N",
+                       help="maximum result rows (with truncation metadata)")
+    p_ask.add_argument("--cursor", default=None, metavar="CURSOR",
+                       help="pagination cursor from a previous truncated reply")
+    p_ask.add_argument("--explain-cost", action="store_true",
+                       help="include response cost/byte/row metadata")
     _add_auto_args(p_ask)
     p_ask.add_argument("question", nargs="*")
 
@@ -1228,6 +1240,117 @@ def build_parser():
     p_pgin = plugin_sub.add_parser("install", help="Install a plugin locally")
     p_pgin.add_argument("target")
 
+    # validate — check a question/probe call without executing
+    p_val = sub.add_parser(
+        "validate", help="Validate a question or probe call without executing")
+    p_val.add_argument("--instance-dir", required=True)
+    p_val.add_argument("--probe", default=None, help="probe name to validate")
+    p_val.add_argument("--args", default=None, metavar="JSON",
+                       help="probe arguments as JSON")
+    p_val.add_argument("--role", default=None,
+                       help="validate against an ACL role's view")
+    p_val.add_argument("question", nargs="*")
+
+    # missions — agent-loop mission evals
+    p_mis = sub.add_parser(
+        "missions", help="Run agent-loop mission evals and get metrics")
+    p_mis.add_argument("--instance-dir", required=True)
+    p_mis.add_argument("--scenario", default=None, metavar="FILE",
+                       help="JSON scenario file (list of scenario objects)")
+    p_mis.add_argument("--include-write", action="store_true",
+                       help="include the write plan->approve->undo mission "
+                            "(mutates via the instance's write journal)")
+    p_mis.add_argument("--role", default=None,
+                       help="run missions against an ACL role's view")
+
+    # agent — durable plan/run/observe/approve agent loops
+    p_agent = sub.add_parser(
+        "agent", help="Durable plan/run/observe/approve agent loops")
+    agent_sub = p_agent.add_subparsers(dest="agent_command")
+
+    def _agent_common(sp):
+        sp.add_argument("--instance-dir", required=True)
+        sp.add_argument("--role", default=None,
+                        help="run against an ACL role's view")
+
+    p_ap = agent_sub.add_parser("plan", help="Create or approve a plan")
+    _agent_common(p_ap)
+    p_ap.add_argument("--spec", default=None, metavar="JSON|@FILE",
+                      help="full plan spec JSON or @FILE")
+    p_ap.add_argument("--goal", default=None)
+    p_ap.add_argument("--steps", default=None, metavar="JSON|@FILE")
+    p_ap.add_argument("--budget", default=None, metavar="JSON|@FILE")
+    p_ap.add_argument("--on-failure", choices=["stop", "continue"],
+                      default=None)
+    p_ap.add_argument("--approve", action="store_true",
+                      help="approve the plan after creating it")
+    p_ap.add_argument("--by", default=None)
+    p_ap.add_argument("--plan-id", default=None,
+                      help="show this stored plan instead of creating")
+    p_apic = agent_sub.add_parser("plans", help="List stored plans")
+    _agent_common(p_apic)
+
+    p_ar = agent_sub.add_parser("run", help="Start a durable loop run")
+    _agent_common(p_ar)
+    p_ar.add_argument("--plan-id", default=None)
+    p_ar.add_argument("--spec", default=None, metavar="JSON|@FILE")
+    p_ar.add_argument("--goal", default=None)
+    p_ar.add_argument("--steps", default=None, metavar="JSON|@FILE")
+    p_ar.add_argument("--budget", default=None, metavar="JSON|@FILE")
+    p_ar.add_argument("--on-failure", choices=["stop", "continue"],
+                      default=None)
+    p_ar.add_argument("--capabilities", default=None, metavar="read,write",
+                      help="run capability token scope (write is opt-in)")
+    p_ar.add_argument("--agent-id", default=None)
+    p_ar.add_argument("--idempotency-key", default=None)
+    p_ar.add_argument("--wait", action="store_true",
+                      help="wait for the run to finish/stop before printing")
+
+    for _op, _op_help in (("status", "Inspect a run timeline"),
+                          ("events", "List a run's events")):
+        sp = agent_sub.add_parser(_op, help=_op_help)
+        _agent_common(sp)
+        sp.add_argument("--run-id", required=True)
+        if _op == "events":
+            sp.add_argument("--after", type=int, default=0)
+    p_aw = agent_sub.add_parser("wait", help="Long-poll a run until terminal")
+    _agent_common(p_aw)
+    p_aw.add_argument("--run-id", required=True)
+    p_aw.add_argument("--timeout-ms", type=int, default=5000)
+    p_ac = agent_sub.add_parser("cancel", help="Cancel a run")
+    _agent_common(p_ac)
+    p_ac.add_argument("--run-id", required=True)
+    p_ac.add_argument("--run-token", default=None)
+    p_ars = agent_sub.add_parser("resume", help="Resume a stopped/failed run")
+    _agent_common(p_ars)
+    p_ars.add_argument("--run-id", required=True)
+    p_ars.add_argument("--run-token", default=None)
+    p_ars.add_argument("--wait", action="store_true")
+    p_aap = agent_sub.add_parser("approvals", help="List approval requests")
+    _agent_common(p_aap)
+    p_aap.add_argument("--status", default=None)
+    p_ad = agent_sub.add_parser("decide", help="Approve or reject an approval")
+    _agent_common(p_ad)
+    p_ad.add_argument("--token", required=True)
+    g = p_ad.add_mutually_exclusive_group(required=True)
+    g.add_argument("--approve", action="store_true")
+    g.add_argument("--reject", action="store_true")
+    p_ad.add_argument("--by", default=None)
+    p_ad.add_argument("--note", default=None)
+    p_ad.add_argument("--wait", action="store_true")
+    p_ad.add_argument("--timeout-ms", type=int, default=5000)
+    p_at = agent_sub.add_parser(
+        "tools", help="Build a task-scoped compact/full tool bundle")
+    _agent_common(p_at)
+    p_at.add_argument("--names", default=None, metavar="A,B",
+                      help="comma-separated probe names (default: all)")
+    p_at.add_argument("--detail", choices=["compact", "full"],
+                      default="compact")
+    p_ax = agent_sub.add_parser("explain",
+                                help="Explain a run/plan/approval/refusal id")
+    _agent_common(p_ax)
+    p_ax.add_argument("--id", dest="ident", required=True)
+
     # help — detailed catalogue, per command or machine-readable
     p_help = sub.add_parser(
         "help", help="Detailed help for every command, with examples")
@@ -1265,6 +1388,21 @@ def _main():
     elif a.command == "ask":
         from ._cmd import ask
         _rc = ask.run(a)
+        if _rc:
+            raise SystemExit(_rc)
+    elif a.command == "validate":
+        from ._cmd import validate as validate_cmd
+        _rc = validate_cmd.run(a)
+        if _rc:
+            raise SystemExit(_rc)
+    elif a.command == "missions":
+        from ._cmd import missions as missions_cmd
+        _rc = missions_cmd.run(a)
+        if _rc:
+            raise SystemExit(_rc)
+    elif a.command == "agent":
+        from ._cmd import agent as agent_cmd
+        _rc = agent_cmd.run(a)
         if _rc:
             raise SystemExit(_rc)
     elif a.command == "serve":

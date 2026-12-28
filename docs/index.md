@@ -1,5 +1,5 @@
 <div class="raft-hero" markdown="0">
-<p class="raft-eyebrow">Verified agent runtime &middot; v3.11.38</p>
+<p class="raft-eyebrow">Verified agent runtime &middot; v3.11.41</p>
 <h1>The model picks.<br>The runtime verifies.<br>The code answers.</h1>
 <p class="raft-lede">neuralOSd is an offline, on-device data-answering runtime that refuses
 what it cannot verify, accounts for what it excludes, and ships with its own tests.
@@ -163,6 +163,31 @@ conversation before every question. Before this, all questions joined one
 thread: on a 24-question check the shipped path picked the right probe 7
 times; with a reset it picked 18. macOS binaries are Arm-only from this
 release.
+
+## What's new in 3.11.41 — agent loops, durable runs and mission evals
+
+- **Loop-native tool contract:** refusals now carry `retryable`, `hint`,
+  `next_actions`, `missing_args`/`partial_args` and `probe_hint`; `validate`
+  and `dry_run` check questions or probe calls without executing; compact
+  menu profiles and response shaping (`detail`, `fields`, `limit`, `cursor`,
+  `explain_cost`) keep envelopes token-efficient.
+- **Durable run state:** SQLite-backed plans, runs, steps, events,
+  checkpoints, approvals and idempotency (survives restarts); cancellation,
+  resume, run tokens, long-poll wait and JSON/NDJSON/SSE events.
+- **Goal → plan → act:** validated plans with risks/missing inputs/estimates,
+  edit/approve flow, read-only parallel fan-out, write plan→approve→apply and
+  undo templates; budget, duplicate, stagnation and circuit-breaker guards.
+- **Observability & evals:** `explain`, sanitized `/agent/trace`, and
+  `neuralosd missions` scenarios with loop-length/tool-choice/refusal-recovery
+  metrics (plus opt-in write/undo and custom cancel/resume scenarios).
+- **Unified multi-instance discovery:** cross-instance `/capabilities`,
+  provenance-stamped `/ask` and `/validate` preserving per-instance RBAC and
+  the server auth token.
+- **CLI/MCP/docs:** new `validate`, `agent`, `missions` commands, four new MCP
+  tools (`validate`, `dry_run`, `agent_plan`, `agent_run`), bundled
+  `neuralosd docs agent-loops`, and updated `--help` pages.
+
+See [Agent Loops](agent-loops.md) and the [changelog](changelog.md).
 
 ## What's new in 3.11.38 — reported-issue fixes + nah test CLI fix
 

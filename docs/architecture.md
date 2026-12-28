@@ -788,3 +788,38 @@ Design notes worth keeping:
   little.
 * **The model never invents an answer.** It can only select from the real
   probes; the probe does the reading.
+
+
+---
+
+## 15. Agent-loop layer (3.11.41)
+
+Agent-facing orchestration sits above the deterministic router and reuses its
+closed menu, refusal gate, policy hooks, audit ledger, PII masking and write
+journal. `agentloop.py` provides:
+
+- **Plan normalization** (`normalize_plan`) — turns a goal/steps spec into a
+  validated deterministic plan (`lp_<sha16>`) with risks, missing inputs,
+  capabilities and heuristic estimates. Step kinds are `ask`, `probe`,
+  `write`, `undo` and read-only `parallel` fan-out; `{{step_N.field}}`
+  templates wire outputs into later steps.
+- **Durable execution** (`AgentLoop`) — SQLite-backed plans/runs/steps/events/
+  checkpoints/approvals/tokens, executing on a worker thread (or inline for
+  `wait`). Writes and confirm probes pause in `waiting_approval`; approvals
+  resume the same run from its checkpoint. Completed steps are skipped on
+  resume; failed steps retry; duplicate calls, stagnation, failure circuits,
+  step/call/wall/cost budgets stop with structured reasons.
+- **Capability and approval boundaries** — read-only run tokens by default,
+  explicit `write` capability for mutating plans, single-use expiring
+  approvals with optional webhooks.
+- **Observability** — ordered events (JSON/NDJSON/SSE), `explain`, and a
+  sanitized trace export merging loop timelines with MCP ask traces.
+- **Mission evals** (`missions.py`) — multi-step scenarios and aggregate
+  loop-length/tool-choice/refusal-recovery/metrics, exposed through
+  `neuralosd missions`.
+- **Multi-instance surface** (`multi.py`) — `/capabilities`, `/ask` and
+  `/validate` across instances with provenance and preserved per-instance
+  RBAC.
+
+The HTTP `/v1` API, MCP tools and CLI all call the same `AgentLoop` and
+`AgentLoopStore`, so behavior and persistence are identical on every surface.

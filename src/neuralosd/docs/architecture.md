@@ -737,3 +737,20 @@ Design notes worth keeping:
   little.
 * **The model never invents an answer.** It can only select from the real
   probes; the probe does the reading.
+
+
+---
+
+## 15. Agent-loop layer (3.11.41)
+
+Agent-facing orchestration sits above the deterministic router and reuses its
+closed menu, refusal gate, policy hooks, audit ledger, PII masking and write
+journal. `agentloop.py` provides plan normalization (goal/steps plans with
+`ask`/`probe`/`write`/`undo`/read-only `parallel` steps, `tools` bundles,
+risks, missing inputs and estimates), durable SQLite-backed execution with
+checkpoints/approvals/run tokens/idempotency, budgets and guardrails
+(duplicate/stagnation/circuit breaker), JSON/NDJSON/SSE events, `explain` and
+sanitized trace export. `missions.py` runs multi-step mission evals with loop
+metrics. `multi.py` adds `/capabilities`, `/ask` and `/validate` across
+instances with provenance and preserved per-instance RBAC. HTTP `/v1`, MCP
+and CLI all call the same `AgentLoop` and `AgentLoopStore`.

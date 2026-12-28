@@ -71,6 +71,7 @@ def test_tools_list_is_the_agent_surface_not_a_dump(inst_dir):
     names = [t["name"] for t in tools]
     assert names == ["ask", "search", "describe", "catalog", "explain",
                      "health", "memory", "trace", "delegate", "discover",
+                     "validate", "dry_run", "agent_plan", "agent_run",
                      "build", "shadow", "mothball", "confirm"]
     # every probe is NOT dumped into the context; discovery goes through
     # search/describe, which is what keeps a 200-probe menu usable

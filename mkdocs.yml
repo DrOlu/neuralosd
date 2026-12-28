@@ -27,6 +27,7 @@ nav:
   - Quick Start: usage.md
   - Instances: instances.md
   - Build Evals: evals.md
+  - Agent Loops: agent-loops.md
   - CLI Reference: cli.md
   - SDK: sdk.md
   - Embedding: embedding.md

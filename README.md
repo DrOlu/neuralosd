@@ -296,6 +296,17 @@ The declaration is enforced, not advisory. Since 3.11.0 the runtime:
   `confirm=True` always pauses without a store and multi-instance serving gains
   an authenticated confirmation route; `neuralosd nah test` dispatch fixed.
   See [changelog](docs/changelog.md).
+- **agent-loop-native surface** (3.11.41): actionable refusals
+  (`retryable`, `hint`, `next_actions`, `missing_args`), `validate` and
+  `dry_run` tools, compact menu profiles and response shaping (`detail`,
+  `fields`, `limit`, `cursor`, `explain_cost`); durable SQLite-backed plans,
+  runs, checkpoints, idempotency, cancellation/resume and approvals; goal →
+  plan → act workflows with read fan-out, write approval gates and undo;
+  per-run budgets, duplicate/stagnation/circuit-breaker guardrails and scoped
+  run tokens; timeline events (JSON/NDJSON/SSE), `explain` and sanitized
+  trace export; `neuralosd missions` agent mission evals with loop metrics;
+  and multi-instance `/capabilities`, `/ask`, `/validate` with provenance and
+  preserved per-instance RBAC. See [agent loops](docs/agent-loops.md).
 - **optional nahGuard guard** (3.11.36): off-by-default integration with the
   local deterministic [nah](https://nahguard.ai) guard. `neuralosd nah
   status|setup|test` installs runtime hooks (Pi, Claude Code, Codex, ...),
@@ -303,6 +314,28 @@ The declaration is enforced, not advisory. Since 3.11.0 the runtime:
   Pi/Pi Durable launches, process plugins, browser/log connectors, deploy
   backends and sandbox adapters through `nah test --json`, with fail-open or
   fail-closed policy. See [nahGuard integration](docs/nah.md).
+
+## Agent loops (durable plans, guardrails, approvals)
+
+```bash
+# validate without executing, then run a durable loop
+neuralosd validate --instance-dir ./sales "total revenue by region"
+neuralosd agent plan --instance-dir ./sales --goal "total revenue by region"
+neuralosd agent run --instance-dir ./sales --plan-id lp_… --wait
+neuralosd agent explain --instance-dir ./sales --id run_…
+
+# loop-shaping flags keep envelopes small
+neuralosd ask --instance-dir ./sales --detail compact --fields total \
+  --limit 5 --explain-cost "total revenue"
+
+# mission evals with loop-length / tool-choice / refusal-recovery metrics
+neuralosd missions --instance-dir ./sales
+```
+
+HTTP adds `/validate`, `/agent/plan(s)`, `/agent/runs`, `/agent/approvals`,
+`/agent/explain/{id}` and a sanitized `/agent/trace`; multi-instance serving
+adds `/capabilities`, unified `/ask` and `/validate`. See
+[agent loops](docs/agent-loops.md) for the full contract.
 
 ## Chains (multi-step answers)
 
@@ -384,9 +417,10 @@ python3 -m neuralosd.mcp --dir /path/to/instance
 # or add to Claude Desktop / Cursor MCP config
 ```
 
-The server exposes fourteen tools — `ask`, `search`, `describe`, `catalog`,
-`explain`, `health`, `memory`, `trace`, `delegate`, `discover`, `build`,
-`shadow`, `mothball`, `confirm` — and every call goes through the same router
+The server exposes eighteen tools — `ask`, `search`, `describe`, `catalog`,
+`explain`, `health`, `memory`, `trace`, `delegate`, `discover`, `validate`,
+`dry_run`, `agent_plan`, `agent_run`, `build`, `shadow`, `mothball`,
+`confirm` — and every call goes through the same router
 as `neuralosd ask`: the calibrated gate, argument caging, PII masking, the
 results gate, the cache and the audit ledger. A refusal is a result with a
 machine-readable `refusal.code`, not an error and never a guess. Tools are

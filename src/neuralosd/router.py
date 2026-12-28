@@ -1644,6 +1644,18 @@ class Router:
                "error": f"refused ({reason}): {prose}",
                "results": None, "refusal_reason": reason,
                "scores": scores}
+        if reason == "args_not_extractable" and retrieved:
+            top_meta = retrieved[0][0]
+            missing = []
+            for name, spec in (getattr(top_meta, "args", None) or {}).items():
+                if spec.get("required", True) and spec.get("default") is None:
+                    missing.append({"name": name,
+                                    "type": spec.get("type", "string"),
+                                    "description": spec.get("description")
+                                    or ""})
+            if missing:
+                env["missing_args"] = missing
+                env["probe_hint"] = top_meta.name
         if extra:
             env.update(extra)
         self._audit(env)

@@ -1082,7 +1082,7 @@ no response.
 |---|---|
 | `initialize` | Handshake (protocol version, tools capability, server version). |
 | `ping` | Liveness. |
-| `tools/list` | The fixed agent surface: `ask`, `search`, `describe`, `catalog`, `explain`, `health`, `memory`, `trace`, `delegate`, `discover`, `build`, `shadow`, `mothball`, `confirm`. Probes are not dumped into the context; use `search`/`describe`. |
+| `tools/list` | The fixed agent surface: `ask`, `search`, `describe`, `catalog`, `explain`, `health`, `memory`, `trace`, `delegate`, `discover`, `validate`, `dry_run`, `agent_plan`, `agent_run`, `build`, `shadow`, `mothball`, `confirm`. Probes are not dumped into the context; use `search`/`describe`. |
 | `tools/call` | Call one of those tools. |
 
 Tool results carry `content` (JSON text), `structuredContent` (the same
@@ -1685,3 +1685,35 @@ Every subcommand accepts standard flags. See `neuralosd <command> --help`.
 - `ProbeMeta.verify` / `@probe(verify=...)` — outcome verification callable
   for writes; also accepted by classic menu entries and nsp/1 descriptors as
   a named callable and journaled as `verify` rows.
+
+
+---
+
+## neuralosd.agentloop (3.11.41)
+
+- `AgentLoopStore(instance_dir)` — durable SQLite store (`plans`, `runs`,
+  `steps`, `events`, `checkpoints`, `approvals`, `idem`, `run_tokens`),
+  `0600` mode, TTL cleanup, hashed run tokens.
+- `AgentLoop(inst, instance_dir, store=None, confirm_store=None)` — `plan`,
+  `get_plan`, `edit_plan`, `validate_plan`, `approve_plan`, `start_run`,
+  `get_run`, `events`, `wait`, `cancel`, `resume`, `decide_approval`,
+  `approvals`, `require_token`, `public_approval`.
+- `compact_menu(metas, detail="compact")`, `validate_request(inst, body)`,
+  `shape_results(results, fields=None, limit=None, cursor=None)`,
+  `response_cost(...)`, `apply_response_options(out, env, options)`.
+- `explain(loop, ident)`, `export_trace(loop, run_id=None, limit=200)`,
+  `normalize_plan(inst, spec)`, `public_approval(row)`, `LoopError`.
+
+## neuralosd.missions (3.11.41)
+
+- `run_missions(inst, instance_dir, scenarios=None, include_write=False)` —
+  aggregate mission results and loop metrics.
+- `run_mission(inst, instance_dir, scenario, loop=None)` — run one scenario.
+- `build_default_scenarios(inst, instance_dir, include_write=False)`,
+  `load_scenarios(path)`, `default_read_question(inst, instance_dir)`.
+
+## neuralosd.multi additions (3.11.41)
+
+- `GET /capabilities`, `GET /{name}/capabilities`, `POST /ask`, `POST /validate`
+  — cross-instance discovery and unified call surface with provenance and
+  per-instance role resolution.

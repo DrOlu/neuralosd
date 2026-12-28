@@ -1,6 +1,6 @@
 # CLI reference — every subcommand
 
-`neuralosd` ships **62 top-level subcommands**, a `mesh` group with **20 subcommands**, and a `door` group with **3 subcommands**. This page is the complete reference: one entry per command, its key flags, and a runnable example. For guided tutorials see [usage](usage.md); for the Python/HTTP API see [reference](reference.md); for end-to-end recipes see the [cookbook](cookbook.md).
+`neuralosd` ships **65 top-level subcommands**, an `agent` group with **12 subcommands**, a `mesh` group with **20 subcommands**, and a `door` group with **3 subcommands**. This page is the complete reference: one entry per command, its key flags, and a runnable example. For guided tutorials see [usage](usage.md); for the Python/HTTP API see [reference](reference.md); for end-to-end recipes see the [cookbook](cookbook.md).
 
 Conventions used everywhere below:
 
@@ -13,7 +13,8 @@ Conventions used everywhere below:
 | Lifecycle | Commands |
 |---|---|
 | **Create & deploy** | `init` · `instances` · `deploy` · `door` (`list`/`stop`/`proxy`) · `backends` · `sidecar` |
-| **Ask & serve** | `ask` · `serve` · `reason` · `browser` |
+| **Ask & serve** | `ask` · `validate` · `serve` · `reason` · `browser` |
+| **Agent loops** | `agent` (`plan`/`plans`/`run`/`tools`/`status`/`events`/`wait`/`cancel`/`resume`/`approvals`/`decide`/`explain`) · `missions` · `flow` |
 | **Author capabilities** | `build` · `pi` · `temporal` · `gaps` · `extend` · `autopilot` · `synonyms` · `transfer` · `shadow` · `feedback` · `mothball` · `drift` · `snapshot` |
 | **Verify & observe** | `eval` · `golden` · `truth` · `invariants` · `shapes` · `calibrate` · `lint` · `spec` · `openapi` · `diff` · `slo` · `fleet` · `badge` · `doctor` · `audit` |
 | **Act & watch** | `actuate` · `writes` · `plan` · `confirm` · `watch` · `roles` · `scrub` |
@@ -880,3 +881,62 @@ neuralosd golden --dir ./global-sales && neuralosd slo --instance-dir ./global-s
 ```
 
 **The loop.** `ask` refusals → `gaps` clusters → `build` authors → `golden`/`truth` verify → the instance gets better without anyone guessing. That loop is the product.
+
+
+---
+
+## Agent loops & validation (3.11.41)
+
+### `validate` — validate a question or probe call without executing
+
+```sh
+neuralosd validate --instance-dir ./sales "total revenue by region"
+neuralosd validate --instance-dir ./sales --probe rows_by_region --args '{"region":"west"}'
+```
+
+Returns `valid`, `errors`, `missing_args`, `requires_approval`, refusal hints
+(`retryable`, `hint`, `next_actions`), and `would_run`. Exit `0` valid, `2`
+invalid/refused, no probe executes and nothing is audited or cached.
+
+### `ask` response shaping
+
+`--detail auto|compact|full`, `--fields a,b`, `--limit N`, `--cursor C`,
+`--explain-cost` project/paginate result payloads and add explicit
+`truncated: {why, next_cursor, total}` and cost metadata. `--detail compact`
+keeps core envelope keys only.
+
+### `agent` — durable plan → run → approve → observe
+
+| Subcommand | Purpose |
+|---|---|
+| `agent plan` | create/validate/approve a plan (`--spec`, `--goal`, `--steps`, `--budget`, `--approve`, `--by`, or `--plan-id` to show) |
+| `agent plans` | list stored plans |
+| `agent run` | start a run from `--plan-id` or an inline spec; `--capabilities read,write`, `--idempotency-key`, `--wait` |
+| `agent status` | inspect timeline, steps, usage, approvals |
+| `agent events` | list lifecycle events (`--after N`) |
+| `agent wait` | long-poll until terminal or `--timeout-ms` |
+| `agent cancel` | cancel a run with `--run-token` |
+| `agent resume` | resume a cancelled/failed run with `--run-token` (`--wait`) |
+| `agent approvals` | list persisted approvals (`--status pending`) |
+| `agent decide` | approve (`--approve`) or reject (`--reject`) a token (`--wait`) |
+| `agent tools` | task-scoped tool bundle (`--names A,B`, `--detail compact|full`) |
+| `agent explain` | explain a run/plan/approval/audit id (`--id`) |
+
+Write/confirm plans must be approved before running and require explicit
+`write` capability; write steps pause for a separate approval token. Budgets,
+duplicate/stagnation guards, parallel read fan-out, undo templates, run
+tokens, SSE/NDJSON events and sanitized trace export are covered in
+[Agent Loops](agent-loops.md).
+
+### `missions` — agent-loop mission evals
+
+```sh
+neuralosd missions --instance-dir ./sales
+neuralosd missions --instance-dir ./sales --include-write
+neuralosd missions --instance-dir ./sales --scenario ./missions.json
+```
+
+Runs read/tool-choice, refusal-recovery, duplicate-guard and optional
+write-plan→approve→apply→undo / custom cancellation-resume missions, printing
+loop-length, tool-choice accuracy, refusal recovery and mutation metrics.
+Exit `0` when every executed mission passes.

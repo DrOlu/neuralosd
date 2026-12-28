@@ -1,3 +1,58 @@
+## 3.11.41 — agent-loop-native runtime: plans, durable runs, guardrails, missions
+
+- **Actionable refusals (`neuralosd.agentic.refusal_contract`, router).**
+  Refusals add `retryable`, `hint`, `next_actions`, `suggested_action`,
+  `missing_args`, `partial_args`, `probe_hint` and `retry_after_ms`. Router
+  `_refuse` includes required argument metadata for `args_not_extractable`.
+  HTTP `/ask` 422 responses include the full `refusal` object.
+- **Validate and dry-run.** `POST /v1/instances/{instance}/validate`,
+  `neuralosd validate`, and MCP `validate`/`dry_run` check a question
+  (routing dry-run) or explicit probe arguments strictly without executing,
+  auditing or caching.
+- **Compact profiles and response shaping.** `menu?detail=compact`, MCP
+  `describe detail=compact`; `detail=auto|compact|full`, `fields`, `limit`,
+  `cursor` and `explain_cost` on API/MCP/CLI ask return explicit
+  `truncated {why,next_cursor,total}` and cost metadata.
+- **Durable agent loops (`neuralosd.agentloop`).** `AgentLoopStore` uses
+  SQLite (`<instance>/.agentic/agentloops.sqlite`, mode 0600, WAL) for
+  plans/runs/steps/events/checkpoints/approvals/idempotency/hashed run
+  tokens. `AgentLoop` plans (`ask`/`probe`/`write`/`undo`/read-only
+  `parallel` fan-out, `depends_on`, `{{step_N.field}}` templates), validates
+  risks/missing inputs/estimates, edits/approves plans, executes on a worker
+  or inline (`wait`), pauses on approval (persisted approvals with configurable
+  TTL and optional async `callback_url` webhook), resumes from checkpoints,
+  cancels cooperatively and enforces run tokens. Plans support a task-scoped
+  `tools` bundle and `tool_not_in_bundle` refusals; policy denials record the
+  hook's `rule_id`.
+- **Guardrails and budgets.** Per-run `max_steps`, `max_tool_calls`,
+  `max_wall_ms`, `max_cost`, `max_duplicates`, `max_failures` and
+  `stagnation_repeats` stop with structured `stop_reason` values; duplicate
+  calls are recorded as failed steps. Read-only capability tokens are the
+  default; write/undo plans require approval and explicit `write` capability.
+- **HTTP agent surface.** `/agent/plan(s)`, edit/approve/run, `/agent/runs`
+  (list/create/get), `/events?format=json|ndjson|sse`, `/wait`, `/cancel`,
+  `/resume`, `/approvals` + `/decide`, `/explain/{ident}`, and sanitized
+  `/agent/trace`. Durable `Idempotency-Key` shared with `/ask`; read-only
+  serve refuses mutating routes. OpenAPI route table updated.
+- **MCP tools.** Adds `validate`, `dry_run`, `agent_plan`, `agent_run`;
+  `explain` accepts an id; `describe detail:"compact"`; `ask` accepts shaping
+  options; loop errors return structured results. (18 tools total.)
+- **Multi-instance discovery/call surface.** `GET /capabilities`,
+  `GET /{name}/capabilities`, `POST /ask` (instance-routed with provenance or
+  fan-out with `answers`/`selected`/`provenance`), `POST /validate`, all
+  guarded by the server auth token and per-instance `X-NeuralOS-Role` RBAC.
+- **Mission evals (`neuralosd.missions`, `neuralosd missions`).** Default
+  read/tool-choice, refusal-recovery and duplicate-guard scenarios plus
+  opt-in write plan→approve→apply→undo and custom cancellation/resume
+  scenarios; aggregate loop-length, tool-choice accuracy, refusal-recovery,
+  approval and mutation metrics.
+- **CLI & docs.** New top-level `validate`, `agent` (11 subcommands) and
+  `missions`; `ask` shaping flags; updated help catalogue, README, docs,
+  bundled `agent-loops` topic and docs site nav. Tests:
+  `tests/test_agent_loops.py` (35 tests covering contract, plans, runs,
+  guardrails, approvals/undo, missions, MCP, HTTP, multi and CLI).
+  Full suite: 2411 passed, 3 skipped.
+
 ## 3.11.38 — reported-issue fixes + `nah test` CLI dispatch fix
 
 - **Read/write routing tie-break.** `Router._retrieve` now sorts equal-scoring

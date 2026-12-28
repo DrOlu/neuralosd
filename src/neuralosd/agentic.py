@@ -63,19 +63,103 @@ SUGGESTIONS = {
         "Comparisons are not routable; ask for each value separately.",
     "model_abstained":
         "No available probe answers this; catalog() lists what is covered.",
+    "write_unplanned":
+        "Write steps go plan -> approve -> apply. Create a plan first via "
+        "the write/run approval flow.",
+    "write_frozen":
+        "A change freeze is active; wait for the freeze to lift before "
+        "planning or applying.",
+    "write_capped":
+        "The daily apply cap is reached; retry after the cap window or raise "
+        "the configured cap with an operator.",
+    "write_duplicate":
+        "This plan is already applied; use undo or a new plan instead of "
+        "re-applying.",
+    "write_illegal":
+        "The write state moved or the arguments changed; re-plan and request "
+        "a fresh approval.",
+    "write_ticket_required":
+        "Include a change/incident ticket id (for example CHG-1234) in the "
+        "question or a ticket argument, then retry.",
+    "write_refused":
+        "A policy hook refused this write; adjust the request or contact an "
+        "operator.",
+    "write_amount":
+        "The amount exceeds a configured ceiling; reduce the amount or ask "
+        "an operator to raise the ceiling.",
+    "preflight_failed":
+        "A read-only preflight refused the write; fix the reported condition "
+        "and re-plan.",
+    "write_not_reversible":
+        "This write has no declared undo; refuse it or apply only with "
+        "explicit operator approval.",
+    "write_no_target":
+        "The applied write recorded no target; undo manually or re-run with "
+        "an explicit target.",
+    "write_failed":
+        "The write failed before applying; inspect the error and retry or "
+        "re-plan.",
+    "write_expired":
+        "The plan expired; create and approve a fresh plan.",
+}
+
+# Prose-free action vocabulary an agent loop can branch on without parsing
+# the suggestion text.
+NEXT_ACTIONS = {
+    "no_probe_matches": ["search", "catalog", "rephrase"],
+    "low_coverage": ["search", "catalog", "rephrase"],
+    "ambiguous": ["describe", "narrow_question"],
+    "args_not_extractable": ["describe", "retry_with_argument"],
+    "out_of_range": ["describe", "retry_with_argument"],
+    "dropped_filter": ["retry_with_argument", "ask_unfiltered"],
+    "no_results": ["loosen_filter", "check_data_source"],
+    "action_intent": ["request_human_approval", "use_actuation_surface"],
+    "comparative": ["ask_separately"],
+    "model_abstained": ["search", "catalog"],
+    "below_floor": ["search", "rephrase"],
+    "invalid_arguments": ["describe", "retry_with_argument"],
+    "write_unplanned": ["request_approval", "plan_write"],
+    "write_frozen": ["wait_for_freeze_lift"],
+    "write_capped": ["wait_for_cap_window"],
+    "write_duplicate": ["undo_plan", "create_new_plan"],
+    "write_illegal": ["replan"],
+    "write_ticket_required": ["supply_ticket", "retry"],
+    "write_refused": ["request_operator_review"],
+    "write_amount": ["reduce_amount", "request_operator_review"],
+    "preflight_failed": ["fix_condition", "replan"],
+    "write_not_reversible": ["request_operator_review"],
+    "write_no_target": ["request_operator_review"],
+    "write_failed": ["inspect_error", "retry"],
+    "write_expired": ["replan"],
+    "write_rate_limited": ["wait_and_retry"],
+    "write_journal_corrupt": ["contact_operator"],
 }
 
 
 def refusal_contract(env):
-    """The machine-readable half of a refusal envelope."""
+    """The machine-readable, loop-actionable half of a refusal envelope.
+
+    Every field is optional additive metadata: older clients that only read
+    ``code/retryable/suggested_action/candidates/missing`` keep working.
+    """
     code = env.get("refusal_reason") or "no_probe_matches"
+    hint = SUGGESTIONS.get(
+        code, "Call catalog() to see what this instance covers.")
+    actions = list(NEXT_ACTIONS.get(code, ["search", "catalog"]))
+    if code == "args_not_extractable":
+        actions = ["describe", "retry_with_argument"]
     return {
         "code": code,
         "retryable": code not in HARD_REFUSALS,
-        "suggested_action": SUGGESTIONS.get(
-            code, "Call catalog() to see what this instance covers."),
+        "suggested_action": hint,
+        "hint": hint,
+        "next_actions": actions,
         "candidates": env.get("scores") or [],
         "missing": env.get("discarded") or None,
+        "missing_args": env.get("missing_args") or [],
+        "partial_args": env.get("partial_args") or {},
+        "probe_hint": env.get("probe_hint"),
+        "retry_after_ms": env.get("retry_after_ms"),
     }
 
 

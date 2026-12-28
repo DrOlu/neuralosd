@@ -240,9 +240,11 @@ refusal autonomous: the runtime mines the question into a proposal, builds
 the missing read capability through pi, reloads the menu in place, re-asks
 the original question and returns its answer with an `auto_extend` receipt.
 `--auto-write` permits write-probe builds (still confirmation-gated);
-`--auto-max-per-hour` bounds the build budget.""",
+`--auto-max-per-hour` bounds the build budget. Response shaping flags
+`--detail compact|full|auto`, `--fields a,b`, `--limit N`, `--cursor C` and
+`--explain-cost` keep loop-facing envelopes token-efficient and paginatable.""",
         "neuralosd ask --instance-dir DIR [--role R] [--as-of DATE] "
-        "[--strict] [--auto-extend] QUESTION",
+        "[--strict] [--detail LEVEL] [--fields A,B] [--limit N] QUESTION",
         ["neuralosd ask --instance-dir ./global-sales "
          "'total revenue by region'",
          "neuralosd ask --instance-dir ./global-sales --auto-extend "
@@ -1112,6 +1114,70 @@ nothing runs unless this command does.""",
                "or package manager transaction.",
         see=["version"]),
 
+    "validate": _t(
+        "Validate a question or explicit probe call without executing anything.",
+        """Runs the deterministic decision half of `ask` (or strict probe
+argument validation) and returns whether the call is valid, which arguments
+are missing, whether approval would be required, and actionable refusal hints
+(`retryable`, `next_actions`, `missing_args`). Nothing executes, nothing is
+audited or cached. Exit 0 means valid; exit 2 means invalid/refused with a
+machine-readable explanation.""",
+        "neuralosd validate --instance-dir DIR [--probe NAME --args JSON] "
+        "[--role R] [QUESTION]",
+        ["neuralosd validate --instance-dir ./sales "
+         "'total revenue by region'",
+         "neuralosd validate --instance-dir ./sales --probe sales_by_region "
+         "--args '{\"region\": \"west\"}'"],
+        exits="0 valid; 2 invalid or refused (JSON explanation); 1 operational",
+        see=["ask", "agent", "missions"], mutates=False),
+
+    "agent": _t(
+        "Plan, run, observe, approve and resume durable agent loops.",
+        """Drives the durable SQLite-backed agent-loop engine: create and
+validate goal -> steps plans, inspect risks/missing inputs/estimates,
+approve plans that require approval (write/confirm steps), start capability-
+scoped runs, stream timeline events, long-poll until terminal, cancel or
+resume runs, list and decide approval tokens, and explain any run/plan/
+approval/refusal id. Read-only is the default; write plans need approval and
+an explicit `write` capability token. Subcommands: `plan`, `plans`, `run`,
+`status`, `events`, `wait`, `cancel`, `resume`, `approvals`, `decide`,
+`tools`, `explain`; each accepts `--instance-dir` and `--role`.""",
+        "neuralosd agent SUBCOMMAND --instance-dir DIR [options]",
+        ["neuralosd agent plan --instance-dir ./sales --goal "
+         "'total revenue by region'",
+         "neuralosd agent run --instance-dir ./sales --plan-id lp_abc --wait",
+         "neuralosd agent status --instance-dir ./sales --run-id run_abc",
+         "neuralosd agent approvals --instance-dir ./sales --status pending",
+         "neuralosd agent decide --instance-dir ./sales --token ap_abc "
+         "--approve --wait"],
+        exits="0 success (or plan valid); 1 loop/operational error; "
+              "2 invalid plan",
+        safety="Runs with explicit capabilities; write/confirm steps still "
+               "pause for approval. `decide --approve` applies the action.",
+        see=["validate", "missions", "ask", "serve"], mutates=True),
+
+    "missions": _t(
+        "Run agent-loop mission evals and report loop metrics.",
+        """Executes multi-step mission scenarios against the durable agent
+loop and prints pass/fail checks plus metrics: loop length, tool-call count,
+tool-choice accuracy (from golden expected probes), refusal recovery,
+duplicate-call prevention, approvals, write apply/undo outcomes, cancellation
+and resume. Scenarios cover read/tool-choice, refusal recovery, duplicate
+guard, and optional write plan -> approve -> apply -> undo; supply a JSON
+scenario file with `--scenario` for custom missions (including deterministic
+cancellation/resume with slow probes). `--include-write` opts into mutation
+missions; it is off by default. Exit 0 means every executed mission passed.""",
+        "neuralosd missions --instance-dir DIR [--scenario FILE] "
+        "[--include-write] [--role R]",
+        ["neuralosd missions --instance-dir ./sales",
+         "neuralosd missions --instance-dir ./sales --include-write",
+         "neuralosd missions --instance-dir ./sales "
+         "--scenario ./missions.json"],
+        exits="0 all executed missions passed; 1 a mission failed",
+        safety="`--include-write` exercises the instance's write journal and "
+               "undo path on synthetic or test data only.",
+        see=["agent", "validate", "eval"], mutates=False),
+
     "help": _t(
         "Show this catalogue, one command's help, or machine-readable JSON.",
         """`neuralosd help` lists every command with a one-line purpose.
@@ -1519,6 +1585,139 @@ DOORS = {
 }
 
 
+AGENT = {
+    "plan": _t(
+        "Create, inspect or approve a durable goal -> steps plan.",
+        """Normalizes and validates a goal/steps spec into a stored plan with
+step dependencies, missing required inputs, risks, approval requirements,
+estimated steps/calls and write capabilities. `--approve` approves a plan
+that needs approval; `--plan-id` shows an existing stored plan instead.""",
+        "neuralosd agent plan --instance-dir DIR [--goal G | --spec FILE] "
+        "[--steps JSON] [--approve]",
+        ["neuralosd agent plan --instance-dir ./sales --goal "
+         "'total revenue by region'",
+         "neuralosd agent plan --instance-dir ./sales --plan-id lp_abc"],
+        exits="0 valid/created; 2 invalid plan; 1 loop error",
+        see=["agent.run", "agent.plans"], mutates=True),
+    "plans": _t(
+        "List stored agent plans for an instance.",
+        "Prints the durable plan store, newest first, including approved and "
+        "rejected proposals and their normalized step specs.",
+        "neuralosd agent plans --instance-dir DIR",
+        ["neuralosd agent plans --instance-dir ./sales"],
+        exits="0 listed; 1 operational error",
+        see=["agent.plan"]),
+    "run": _t(
+        "Start a durable, capability-scoped agent-loop run.",
+        """Starts a run from an approved plan id or an inline read-only spec.
+Write/confirm plans must be approved first and require the explicit `write`
+capability (`--capabilities read,write`). `--wait` executes synchronously;
+otherwise a run id and scoped run token are returned immediately.
+`--idempotency-key` replays an earlier start response instead of creating a
+second run.""",
+        "neuralosd agent run --instance-dir DIR [--plan-id ID | --goal G] "
+        "[--capabilities read,write] [--wait]",
+        ["neuralosd agent run --instance-dir ./sales --goal "
+         "'total revenue by region' --wait",
+         "neuralosd agent run --instance-dir ./sales --plan-id lp_abc "
+         "--capabilities read,write"],
+        exits="0 started; 1 loop error (plan not approved, capability)",
+        see=["agent.status", "agent.wait"], mutates=True),
+    "status": _t(
+        "Inspect a run timeline, steps, approvals and usage.",
+        "Returns the stored run record plus ordered step timeline with "
+        "statuses, inputs/outputs (masked), errors, digests, usage counters, "
+        "stop reason and associated approval requests.",
+        "neuralosd agent status --instance-dir DIR --run-id RUN",
+        ["neuralosd agent status --instance-dir ./sales --run-id run_abc"],
+        exits="0 found; 1 unknown run",
+        see=["agent.events", "agent.explain"], mutates=False),
+    "events": _t(
+        "List a run's lifecycle events in order.",
+        "Returns run_created, run_started, approval_requested, step_finished, "
+        "run_resumed, run_done/failed/cancelled events with sequence numbers; "
+        "`--after N` returns only newer events for incremental polling.",
+        "neuralosd agent events --instance-dir DIR --run-id RUN [--after N]",
+        ["neuralosd agent events --instance-dir ./sales --run-id run_abc"],
+        exits="0 listed; 1 unknown run",
+        see=["agent.status", "agent.wait"], mutates=False),
+    "wait": _t(
+        "Long-poll a run until it reaches a terminal state or timeout.",
+        "Blocks up to `--timeout-ms` (max 60000) and returns the latest run "
+        "timeline as soon as it is done, failed or cancelled, or at timeout.",
+        "neuralosd agent wait --instance-dir DIR --run-id RUN "
+        "[--timeout-ms MS]",
+        ["neuralosd agent wait --instance-dir ./sales --run-id run_abc "
+         "--timeout-ms 5000"],
+        exits="0 returned run state; 1 unknown run",
+        see=["agent.status", "agent.events"], mutates=False),
+    "cancel": _t(
+        "Request cooperative cancellation of a run.",
+        "Sets the durable cancellation flag; queued or waiting-approval runs "
+        "cancel immediately, running runs stop at the next step boundary. "
+        "Requires the run token (`--run-token`).",
+        "neuralosd agent cancel --instance-dir DIR --run-id RUN "
+        "--run-token TOKEN",
+        ["neuralosd agent cancel --instance-dir ./sales --run-id run_abc "
+         "--run-token rt_abc"],
+        exits="0 cancelled/returned state; 1 unknown run/bad token",
+        see=["agent.resume"], mutates=True),
+    "resume": _t(
+        "Resume a cancelled or failed run from its checkpoint.",
+        "Re-queues the run using the durable checkpoint; completed steps are "
+        "skipped and failed steps can be retried. Requires the run token; "
+        "pending approvals must be decided first. `--wait` executes inline.",
+        "neuralosd agent resume --instance-dir DIR --run-id RUN "
+        "[--run-token TOKEN] [--wait]",
+        ["neuralosd agent resume --instance-dir ./sales --run-id run_abc "
+         "--run-token rt_abc --wait"],
+        exits="0 resumed; 1 conflict/unknown run/bad token",
+        see=["agent.cancel", "agent.status"], mutates=True),
+    "approvals": _t(
+        "List persisted approval requests and their statuses.",
+        "Returns approval tokens and masked payloads (probe, args, diff, "
+        "risk) with pending/approved/rejected/expired state and expiry "
+        "timestamps; filter with `--status pending`.",
+        "neuralosd agent approvals --instance-dir DIR [--status STATE]",
+        ["neuralosd agent approvals --instance-dir ./sales --status pending"],
+        exits="0 listed; 1 operational error",
+        see=["agent.decide"], mutates=False),
+    "decide": _t(
+        "Approve or reject a pending approval token.",
+        "Approve executes the paused write/confirm step and resumes the run; "
+        "reject marks it rejected and fails the run with approval_rejected. "
+        "Use `--wait` to block for the resumed run's terminal state.",
+        "neuralosd agent decide --instance-dir DIR --token TOKEN "
+        "(--approve | --reject) [--wait]",
+        ["neuralosd agent decide --instance-dir ./sales --token ap_abc "
+         "--approve --wait"],
+        safety="`--approve` applies the approved write/probe action.",
+        exits="0 decided; 1 unknown/conflicting token",
+        see=["agent.approvals", "agent.resume"], mutates=True),
+    "tools": _t(
+        "Build a task-scoped compact/full tool bundle for an agent.",
+        "Returns a filtered subset of the instance menu (or the whole menu) in "
+        "compact or full profile with byte and token estimates, so an agent "
+        "can load only the tools relevant to one task.",
+        "neuralosd agent tools --instance-dir DIR [--names A,B] "
+        "[--detail compact|full]",
+        ["neuralosd agent tools --instance-dir ./sales --names "
+         "count_rows,rows_by_region",
+         "neuralosd agent tools --instance-dir ./sales --detail full"],
+        exits="0 bundle returned; 1 unknown probe/operational error",
+        see=["agent.plan", "validate"], mutates=False),
+    "explain": _t(
+        "Explain a run, plan, approval or audit id in plain terms.",
+        "Searches the durable loop store and audit ledgers and returns the "
+        "matching explanation with current status, refusal contract and "
+        "suggested next actions.",
+        "neuralosd agent explain --instance-dir DIR --id IDENT",
+        ["neuralosd agent explain --instance-dir ./sales --id run_abc"],
+        exits="0 explained; 1 not found",
+        see=["agent.status", "validate"], mutates=False),
+}
+
+
 # ── rendering ────────────────────────────────────────────────────────────
 
 def lookup(topic):
@@ -1528,7 +1727,7 @@ def lookup(topic):
     if "." in topic:
         group, name = topic.split(".", 1)
         table = {"mesh": MESH, "door": DOORS, "plasma": PLASMA,
-                 "plugin": PLUGIN}.get(group)
+                 "plugin": PLUGIN, "agent": AGENT}.get(group)
         if table and name in table:
             return table[name]
     return None
@@ -1599,7 +1798,8 @@ def render_index(stream=None):
     groups = [
         ("Create & deploy", ["init", "instances", "deploy", "door",
                              "backends", "sidecar"]),
-        ("Ask & serve", ["ask", "serve", "reason", "browser"]),
+        ("Ask & serve", ["ask", "validate", "serve", "reason", "browser"]),
+        ("Agent loops", ["agent", "missions", "flow"]),
         ("Author capabilities", ["build", "pi", "temporal", "gaps", "extend",
                                  "autopilot", "synonyms", "transfer", "shadow",
                                  "feedback", "mothball", "drift", "snapshot"]),
@@ -1718,7 +1918,8 @@ def catalogue(parser=None):
             item["flags"] = _flags(p)
         doc["commands"][name] = item
     for group, table in (("mesh", MESH), ("door", DOORS),
-                        ("plasma", PLASMA), ("plugin", PLUGIN)):
+                        ("plasma", PLASMA), ("plugin", PLUGIN),
+                        ("agent", AGENT)):
         group_doc = {"summary": TOPICS[group]["summary"], "commands": {}}
         gp = choices.get(group)
         subchoices = {}

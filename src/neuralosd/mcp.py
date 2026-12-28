@@ -45,6 +45,8 @@ from . import __version__
 from .agentic import (BudgetExceeded, BudgetStore, IdempotencyStore,
                       PolicyDenied, SessionStore, TraceStore,
                       refusal_contract, resolve_agent)
+from .agentloop import (AgentLoop, LoopError, apply_response_options,
+                        compact_menu, explain as explain_id, validate_request)
 from .hitl import ConfirmRequired, ConfirmStore
 from .router import (GATE_VERSION, NoResults, audit_fields, audit_source,
                      pii_policy)
@@ -103,6 +105,7 @@ _SESSIONS = _Lru(32)
 _AUTOPILOT = _Lru(8)     # id(instance) -> AutoExtender (env opt-in)
 _TRACES = _Lru(32)
 _CONFIRM = _Lru(32)
+_AGENT_LOOPS = _Lru(32)
 _IDEM = IdempotencyStore()
 _BUDGETS = BudgetStore()
 
@@ -157,6 +160,16 @@ def _traces(inst):
         store = TraceStore(key)
         _TRACES[key] = store
     return store
+
+
+def _agent_loop(inst):
+    key = os.path.abspath(getattr(inst, "state_dir", "."))
+    loop = _AGENT_LOOPS.get(key)
+    if loop is None or getattr(loop, "inst", None) is not inst:
+        loop = AgentLoop(inst, key,
+                         confirm_store=_confirm_store(key))
+        _AGENT_LOOPS[key] = loop
+    return loop
 
 
 def _role_instance(inst, role):
@@ -263,6 +276,14 @@ def _tools():
                         "type": "string",
                         "description": "A replay with the same key returns "
                                        "the first result without executing."},
+                    "detail": {"type": "string",
+                               "enum": ["auto", "compact", "full"]},
+                    "fields": {"type": "array",
+                               "items": {"type": "string"}},
+                    "limit": {"type": "integer", "minimum": 1,
+                              "maximum": 1000},
+                    "cursor": {"type": "string"},
+                    "explain_cost": {"type": "boolean"},
                 },
                 "required": ["question"],
                 "additionalProperties": False,
@@ -300,6 +321,8 @@ def _tools():
             "inputSchema": {
                 "type": "object",
                 "properties": {"name": {"type": "string"},
+                               "detail": {"type": "string",
+                                          "enum": ["full", "compact"]},
                                "agent_id": {"type": "string"}},
                 "required": ["name"],
                 "additionalProperties": False,
@@ -329,14 +352,16 @@ def _tools():
                 "type": "object",
                 "properties": {
                     "question": {"type": "string"},
+                    "id": {"type": "string",
+                           "description": "A run/plan/approval/refusal id to "
+                                          "explain instead of a question."},
                     "top_k": {"type": "integer", "minimum": 1, "maximum": 50,
                               "default": 8},
                     "agent_id": {"type": "string"},
                 },
-                "required": ["question"],
                 "additionalProperties": False,
             },
-            "annotations": {"title": "Dry-run a question", **_READ_ONLY},
+            "annotations": {"title": "Dry-run or explain", **_READ_ONLY},
         },
         {
             "name": "health",
@@ -433,6 +458,121 @@ def _tools():
                             "destructiveHint": False,
                             "idempotentHint": True,
                             "openWorldHint": True},
+        },
+        {
+            "name": "validate",
+            "title": "Validate a question or probe call",
+            "description": (
+                "Validate a question (routing dry-run) or explicit probe "
+                "arguments WITHOUT executing a probe. Returns missing args, "
+                "errors, approval requirement and actionable refusal hints."),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "question": {"type": "string"},
+                    "probe": {"type": "string"},
+                    "args": {"type": "object"},
+                    "agent_id": {"type": "string"},
+                },
+                "additionalProperties": False,
+            },
+            "annotations": {"title": "Validate inputs", **_READ_ONLY},
+        },
+        {
+            "name": "dry_run",
+            "title": "Dry-run a question",
+            "description": "Alias of explain: decision half of ask without "
+                           "execution or audit.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "question": {"type": "string"},
+                    "top_k": {"type": "integer", "minimum": 1, "maximum": 50,
+                              "default": 8},
+                    "agent_id": {"type": "string"},
+                },
+                "required": ["question"],
+                "additionalProperties": False,
+            },
+            "annotations": {"title": "Dry-run a question", **_READ_ONLY},
+        },
+        {
+            "name": "agent_plan",
+            "title": "Agent loop plan",
+            "description": (
+                "Create, validate, inspect, edit or approve a durable "
+                "goal -> steps plan. Plans with write/confirm steps require "
+                "admin approval before running."),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "op": {"type": "string",
+                           "enum": ["create", "validate", "get", "edit",
+                                    "approve", "list"]},
+                    "plan_id": {"type": "string"},
+                    "goal": {"type": "string"},
+                    "steps": {"type": "array", "items": {"type": "object"}},
+                    "budget": {"type": "object"},
+                    "on_failure": {"type": "string",
+                                   "enum": ["stop", "continue"]},
+                    "spec": {"type": "object"},
+                    "approve": {"type": "boolean"},
+                    "by": {"type": "string"},
+                    "agent_id": {"type": "string"},
+                },
+                "required": ["op"],
+                "additionalProperties": False,
+            },
+            "annotations": {"title": "Agent loop plan",
+                            "readOnlyHint": False,
+                            "destructiveHint": False,
+                            "idempotentHint": False,
+                            "openWorldHint": False},
+        },
+        {
+            "name": "agent_run",
+            "title": "Durable agent loop run",
+            "description": (
+                "Start, inspect, wait for, stream events from, cancel, resume "
+                "or explain a durable agent-loop run; list or decide its "
+                "approvals."),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "op": {"type": "string",
+                           "enum": ["start", "status", "events", "wait",
+                                    "cancel", "resume", "approvals",
+                                    "decide", "explain", "list"]},
+                    "run_id": {"type": "string"},
+                    "plan_id": {"type": "string"},
+                    "goal": {"type": "string"},
+                    "steps": {"type": "array", "items": {"type": "object"}},
+                    "spec": {"type": "object"},
+                    "budget": {"type": "object"},
+                    "capabilities": {"type": "array",
+                                     "items": {"type": "string"}},
+                    "idempotency_key": {"type": "string"},
+                    "wait": {"type": "boolean"},
+                    "run_token": {"type": "string"},
+                    "token": {"type": "string"},
+                    "approve": {"type": "boolean"},
+                    "by": {"type": "string"},
+                    "note": {"type": "string"},
+                    "after": {"type": "integer", "minimum": 0},
+                    "timeout_ms": {"type": "integer", "minimum": 0,
+                                   "maximum": 60000},
+                    "status": {"type": "string"},
+                    "id": {"type": "string"},
+                    "agent_id": {"type": "string"},
+                },
+                "required": ["op"],
+                "additionalProperties": False,
+            },
+            "annotations": {"title": "Durable agent loop run",
+                            "readOnlyHint": False,
+                            "destructiveHint": True,
+                            "idempotentHint": False,
+                            "openWorldHint": False},
         },
         {
             "name": "build",
@@ -668,6 +808,11 @@ def _call(inst, name, arguments):
             env["_meta"]["session"] = {
                 "turn": sessions.turns(session_id),
                 "previous": (previous or {}).get("text")}
+        shape_opts = {k: arguments.get(k) for k in
+                      ("detail", "fields", "limit", "cursor", "explain_cost")
+                      if k in arguments and arguments.get(k) is not None}
+        if shape_opts and env.get("mode") != "pending_confirmation":
+            env = apply_response_options(env, env, shape_opts)
         if ck is not None:
             _IDEM.put(ck, dict(env))
         _trace_event(inst, run_id or env.get("ask_id"), "ask", agent_id,
@@ -710,6 +855,8 @@ def _call(inst, name, arguments):
         # into a JSON-Schema valid tool description.
         from .probe_format import describe_probe
         spec = describe_probe(meta)
+        if str(arguments.get("detail") or "full").lower() == "compact":
+            return compact_menu([meta], detail="compact")[0], False, None
         return {"name": meta.name,
                 "description": meta.description,
                 "triggers": list(meta.triggers),
@@ -717,6 +864,7 @@ def _call(inst, name, arguments):
                 "pii": list(meta.pii or []),
                 "tier": getattr(meta, "tier", None),
                 "confirm": bool(getattr(meta, "confirm", False)),
+                "write": bool(getattr(meta, "write", False)),
                 "tool_version": _tool_version(spec),
                 "menu_version": target.router.menu_version}, False, None
 
@@ -728,15 +876,149 @@ def _call(inst, name, arguments):
         return ({"catalog": text, "menu_version": target.router.menu_version},
                 False, text)
 
-    if name == "explain":
+    if name == "explain" or name == "dry_run":
+        if name == "explain" and arguments.get("id") and not arguments.get("question"):
+            ident = _text(arguments.get("id"))
+            if not ident:
+                raise ValueError("explain: 'id' must be non-empty")
+            return explain_id(_agent_loop(inst), ident), False, None
         question = arguments.get("question")
         if not isinstance(question, str) or not question.strip():
-            raise ValueError("explain: 'question' must be a non-empty string")
+            raise ValueError(f"{name}: 'question' must be a non-empty string")
         agent_id = _text(arguments.get("agent_id"))
         policy = _policy(inst, agent_id)
         target = _role_instance(inst, policy["role"])
         k = _int(arguments.get("top_k"), 8, 1, 50)
         return target.router.dry_run(question, k), False, None
+
+    if name == "validate":
+        agent_id = _text(arguments.get("agent_id"))
+        policy = _policy(inst, agent_id)
+        target = _role_instance(inst, policy["role"])
+        payload = {k: arguments.get(k) for k in
+                   ("question", "probe", "args") if k in arguments}
+        try:
+            return validate_request(target, payload), False, None
+        except LoopError as exc:
+            return {"error": str(exc), "code": exc.code,
+                    **exc.extra}, True, None
+
+    if name == "agent_plan":
+        agent_id = _text(arguments.get("agent_id"))
+        policy = _policy(inst, agent_id)
+        target = _role_instance(inst, policy["role"])
+        loop = _agent_loop(target)
+        op = str(arguments.get("op") or "").lower()
+        try:
+            if op == "list":
+                return {"plans": [loop.get_plan(r["plan_id"])
+                                  for r in loop.store.list_plans()],
+                        "menu_version": target.router.menu_version}, False, None
+            if op == "get":
+                plan = loop.get_plan(_text(arguments.get("plan_id")) or "")
+                if plan is None:
+                    return {"error": "unknown plan", "code": "not_found"}, True, None
+                return plan, False, None
+            if op == "validate":
+                spec = arguments.get("spec") if isinstance(
+                    arguments.get("spec"), dict) else {
+                    k: arguments[k] for k in ("goal", "steps", "budget",
+                                              "on_failure") if k in arguments}
+                return loop.validate_plan(spec), False, None
+            if op in ("create", "edit"):
+                spec = arguments.get("spec") if isinstance(
+                    arguments.get("spec"), dict) else {
+                    k: arguments[k] for k in ("goal", "steps", "budget",
+                                              "on_failure") if k in arguments}
+                if op == "edit":
+                    if not policy.get("admin"):
+                        _admin(target, agent_id, "edit_plan")
+                    return loop.edit_plan(
+                        _text(arguments.get("plan_id")) or "", spec), False, None
+                return loop.plan(spec, meta={"agent_id": agent_id}), False, None
+            if op == "approve":
+                _admin(target, agent_id, "approve_plan")
+                approved = _bool_arg(arguments.get("approve", True), True)
+                return loop.approve_plan(
+                    _text(arguments.get("plan_id")) or "",
+                    approved=approved,
+                    by=_text(arguments.get("by")) or str(agent_id or "mcp")), \
+                    False, None
+            return {"error": "agent_plan: unknown op",
+                    "code": "invalid_request"}, True, None
+        except LoopError as exc:
+            return {"error": str(exc), "code": exc.code, **exc.extra}, True, None
+
+    if name == "agent_run":
+        agent_id = _text(arguments.get("agent_id"))
+        policy = _policy(inst, agent_id)
+        target = _role_instance(inst, policy["role"])
+        loop = _agent_loop(target)
+        op = str(arguments.get("op") or "").lower()
+        try:
+            if op == "start":
+                spec = arguments.get("spec") if isinstance(
+                    arguments.get("spec"), dict) else {
+                    k: arguments[k] for k in ("goal", "steps", "budget")
+                    if k in arguments}
+                out = loop.start_run(
+                    plan_id=_text(arguments.get("plan_id")),
+                    spec=spec or None,
+                    agent_id=agent_id,
+                    budget=arguments.get("budget"),
+                    capabilities=arguments.get("capabilities"),
+                    idempotency_key=_text(arguments.get("idempotency_key")),
+                    wait=_bool_arg(arguments.get("wait", False), False),
+                    meta={"agent_id": agent_id})
+                if _bool_arg(arguments.get("wait", False), False):
+                    out["run"] = loop.get_run(out["run_id"])
+                return out, False, None
+            if op == "list":
+                rows = []
+                for run in loop.store.list_runs():
+                    run.pop("token_hash", None)
+                    rows.append(run)
+                return {"runs": rows}, False, None
+            run_id = _text(arguments.get("run_id")) or ""
+            if op == "status":
+                return loop.get_run(run_id), False, None
+            if op == "events":
+                return {"run_id": run_id,
+                        "events": loop.events(
+                            run_id, after=_int(arguments.get("after"),
+                                               0, 0, 2 ** 31))}, False, None
+            if op == "wait":
+                return loop.wait(run_id, timeout_ms=_int(
+                    arguments.get("timeout_ms"), 5000, 0, 60000)), False, None
+            if op == "cancel":
+                return loop.cancel(run_id, token=_text(
+                    arguments.get("run_token"), 500)), False, None
+            if op == "resume":
+                return loop.resume(run_id, token=_text(
+                    arguments.get("run_token"), 500),
+                    wait=_bool_arg(arguments.get("wait", False), False)), \
+                    False, None
+            if op == "approvals":
+                return {"approvals": loop.approvals(
+                    status=_text(arguments.get("status")))}, False, None
+            if op == "decide":
+                _admin(target, agent_id, "decide_approval")
+                approve = arguments.get("approve")
+                if not isinstance(approve, bool):
+                    raise LoopError("invalid_request",
+                                    "approve must be a boolean")
+                return loop.decide_approval(
+                    _text(arguments.get("token"), 500) or "", approve,
+                    by=_text(arguments.get("by")) or str(agent_id or "mcp"),
+                    note=_text(arguments.get("note")) or ""), False, None
+            if op == "explain":
+                return explain_id(loop, _text(arguments.get("id")) or
+                                  run_id), False, None
+            return {"error": "agent_run: unknown op",
+                    "code": "invalid_request"}, True, None
+        except LoopError as exc:
+            return {"error": str(exc), "code": exc.code, **exc.extra}, \
+                exc.status >= 400, None
 
     if name == "health":
         return {"ok": True, "instance": inst.name,

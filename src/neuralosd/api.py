@@ -28,6 +28,10 @@ from urllib.parse import parse_qs
 
 from . import __version__
 from .actuate import _plan_state, _read_journal, actuate
+from .agentic import refusal_contract
+from .agentloop import (AgentLoop, AgentLoopStore, LoopError,
+                        apply_response_options, compact_menu, explain,
+                        export_trace, tool_bundle, validate_request)
 from .hitl import ConfirmRequired, ConfirmStore
 from .openapi_api import ROUTES, build_spec
 from .probe import normalize_args, validate_args
@@ -55,6 +59,7 @@ class ApiState:
         self.idem = collections.OrderedDict()
         self.audit_path = os.path.join(self.path, "audit.jsonl")
         self.confirm = ConfirmStore()
+        self.loop_store = AgentLoopStore(self.path)
         _router = getattr(inst, "router", inst)
         _router.confirm_store = self.confirm
 
@@ -408,6 +413,13 @@ class Handler(BaseHTTPRequestHandler):
                 "ok": False, "code": exc.code, "error": exc.message,
                 "request_id": request_id, **exc.extra}
             meta = {}
+        except LoopError as exc:
+            if method == "POST" and not body_read:
+                self.close_connection = True
+            status, payload = exc.status, {
+                "ok": False, "code": exc.code, "error": str(exc),
+                "request_id": request_id, **exc.extra}
+            meta = {}
         except SystemExit as exc:
             # load_instance signals a missing/broken instance with SystemExit
             # (a BaseException): it used to escape and drop the connection
@@ -512,6 +524,26 @@ class Handler(BaseHTTPRequestHandler):
             ("POST", "/v1/instances/{instance}/confirm/{token}"): self._h_confirm,
             ("POST", "/v1/confirm/{token}"): self._h_confirm_primary,
             ("POST", "/v1/instances/{instance}/probes/{probe}/run"): self._h_probe_run,
+            ("POST", "/v1/instances/{instance}/validate"): self._h_validate,
+            ("GET", "/v1/instances/{instance}/agent/plans"): self._h_agent_plans,
+            ("POST", "/v1/instances/{instance}/agent/plan"): self._h_agent_plan,
+            ("GET", "/v1/instances/{instance}/agent/plans/{plan_id}"): self._h_agent_plan_get,
+            ("POST", "/v1/instances/{instance}/agent/plans/{plan_id}/edit"): self._h_agent_plan_edit,
+            ("POST", "/v1/instances/{instance}/agent/plans/{plan_id}/approve"): self._h_agent_plan_approve,
+            ("POST", "/v1/instances/{instance}/agent/plans/{plan_id}/run"): self._h_agent_plan_run,
+            ("GET", "/v1/instances/{instance}/agent/runs"): self._h_agent_runs,
+            ("POST", "/v1/instances/{instance}/agent/runs"): self._h_agent_run_create,
+            ("GET", "/v1/instances/{instance}/agent/runs/{run_id}"): self._h_agent_run_get,
+            ("GET", "/v1/instances/{instance}/agent/runs/{run_id}/events"): self._h_agent_run_events,
+            ("GET", "/v1/instances/{instance}/agent/runs/{run_id}/wait"): self._h_agent_run_wait,
+            ("POST", "/v1/instances/{instance}/agent/runs/{run_id}/cancel"): self._h_agent_run_cancel,
+            ("POST", "/v1/instances/{instance}/agent/runs/{run_id}/resume"): self._h_agent_run_resume,
+            ("GET", "/v1/instances/{instance}/agent/approvals"): self._h_agent_approvals,
+            ("GET", "/v1/instances/{instance}/agent/approvals/{token}"): self._h_agent_approval_get,
+            ("POST", "/v1/instances/{instance}/agent/approvals/{token}/decide"): self._h_agent_approval_decide,
+            ("GET", "/v1/instances/{instance}/agent/tools"): self._h_agent_tools,
+            ("GET", "/v1/instances/{instance}/agent/trace"): self._h_agent_trace,
+            ("GET", "/v1/instances/{instance}/agent/explain/{ident}"): self._h_agent_explain,
             ("GET", "/v1/instances/{instance}/requests/{request_id}"): self._h_request,
             ("GET", "/v1/instances/{instance}/requests/{request_id}/envelope"): self._h_request_env,
             ("GET", "/v1/instances/{instance}/plans"): self._h_plans,
@@ -646,7 +678,13 @@ class Handler(BaseHTTPRequestHandler):
 
     def _h_menu(self, params, body, query, rid):
         s = self.api.state(params["instance"])
-        return 200, {"ok": True, "menu": s.inst.menu,
+        detail = (query.get("detail") or ["full"])[0]
+        if detail not in ("compact", "full"):
+            raise _HttpError(400, "invalid_request",
+                             "detail must be compact or full")
+        menu = compact_menu(s.inst.router.metas, detail=detail) \
+            if detail == "compact" else s.inst.menu
+        return 200, {"ok": True, "menu": menu, "detail": detail,
                      "menu_version": s.inst.router.menu_version}, {}
 
     def _h_menu_probe(self, params, body, query, rid):
@@ -753,6 +791,7 @@ class Handler(BaseHTTPRequestHandler):
             except NoResults as exc:
                 env = dict(exc.envelope)
                 env["mode"] = "refused"
+                env.setdefault("refusal", refusal_contract(env))
                 return 422, env, {"instance": s.name,
                                   "refusal_reason": env.get("refusal_reason"),
                                   "question_sha256": qsha}
@@ -816,14 +855,27 @@ class Handler(BaseHTTPRequestHandler):
         menu_version = env.get("menu_version") or s.inst.router.menu_version
         meta = {"instance": s.name, "probe": env.get("probe"),
                 "refusal_reason": refusal, "question_sha256": question_sha}
+        shape_opts = {}
+        for _k in ("detail", "fields", "limit", "cursor", "explain_cost"):
+            if _k in options and options.get(_k) is not None:
+                shape_opts[_k] = options[_k]
+            elif _k in body and body.get(_k) is not None:
+                shape_opts[_k] = body[_k]
+            elif _k in query and query.get(_k) not in (None, [""]):
+                _v = query[_k][0]
+                if _k == "explain_cost":
+                    _v = str(_v).lower() in ("1", "true", "yes", "on")
+                shape_opts[_k] = _v
         if refused:
             out = {"ok": False, "code": "refused", "request_id": rid,
                    "instance": s.name, "refusal_reason": refusal,
                    "message": env.get("error") or "refused",
                    "gate_version": gate_version,
-                   "menu_version": menu_version}
+                   "menu_version": menu_version,
+                   "refusal": refusal_contract(env)}
             if include:
                 out["envelope"] = env
+            out = apply_response_options(out, env, shape_opts)
             self._store(s, out, env)
             return 422, out, meta
         out = {"ok": True, "request_id": rid, "instance": s.name,
@@ -833,6 +885,7 @@ class Handler(BaseHTTPRequestHandler):
                "duration_ms": round(duration, 1)}
         if include:
             out["envelope"] = env
+        out = apply_response_options(out, env, shape_opts)
         self._store(s, out, env)
         return 200, out, meta
 
@@ -937,6 +990,274 @@ class Handler(BaseHTTPRequestHandler):
             out["envelope"] = env
         self._store(s, out, env)
         return 200, out, {"instance": s.name, "probe": name}
+
+    # -- agent loop surface --------------------------------------------
+    def _agent_loop(self, s):
+        loop = getattr(s, "_agent_loop_obj", None)
+        if loop is None or getattr(loop, "inst", None) is not s.inst:
+            loop = AgentLoop(s.inst, s.path, store=s.loop_store,
+                             confirm_store=s.confirm)
+            s._agent_loop_obj = loop
+        return loop
+
+    def _h_validate(self, params, body, query, rid):
+        s = self.api.state(params["instance"])
+        result = validate_request(s.inst, body)
+        return 200, {"request_id": rid, "instance": s.name, **result}, {
+            "instance": s.name}
+
+    def _h_agent_plans(self, params, body, query, rid):
+        s = self.api.state(params["instance"])
+        loop = self._agent_loop(s)
+        limit = _int((query.get("limit") or [100])[0], 100, 1, 1000)
+        rows = []
+        for row in loop.store.list_plans(limit=limit):
+            cur = loop.get_plan(row["plan_id"])
+            if cur is not None:
+                rows.append(cur)
+        return 200, {"request_id": rid, "ok": True, "instance": s.name,
+                     "plans": rows}, {"instance": s.name}
+
+    def _h_agent_plan(self, params, body, query, rid):
+        s = self.api.state(params["instance"])
+        loop = self._agent_loop(s)
+        spec = body.get("spec") if isinstance(body.get("spec"), dict) else {
+            k: body[k] for k in ("goal", "steps", "budget", "on_failure",
+                                 "capabilities") if k in body}
+        if not spec and body.get("question"):
+            spec = {"goal": body["question"]}
+        plan = loop.plan(spec, meta={
+            "agent_id": body.get("agent_id"),
+            "key_id": getattr(self, "key_id", None)})
+        return 200, {"request_id": rid, "ok": True, "instance": s.name,
+                     **plan}, {"instance": s.name,
+                               "plan_id": plan.get("plan_id")}
+
+    def _h_agent_plan_get(self, params, body, query, rid):
+        s = self.api.state(params["instance"])
+        plan = self._agent_loop(s).get_plan(params["plan_id"])
+        if plan is None:
+            raise _HttpError(404, "not_found", "unknown plan")
+        return 200, {"request_id": rid, "ok": True, "instance": s.name,
+                     "plan": plan}, {"instance": s.name,
+                                     "plan_id": params["plan_id"]}
+
+    def _h_agent_plan_edit(self, params, body, query, rid):
+        s = self.api.state(params["instance"])
+        spec = body.get("spec") if isinstance(body.get("spec"), dict) else {
+            k: body[k] for k in ("goal", "steps", "budget", "on_failure",
+                                 "capabilities") if k in body}
+        if not spec:
+            raise _HttpError(400, "invalid_request",
+                             "edit needs spec or goal/steps fields")
+        plan = self._agent_loop(s).edit_plan(params["plan_id"], spec)
+        return 200, {"request_id": rid, "ok": True, "instance": s.name,
+                     **plan}, {"instance": s.name,
+                               "plan_id": plan.get("plan_id")}
+
+    def _h_agent_plan_approve(self, params, body, query, rid):
+        self._require_mutable()
+        s = self.api.state(params["instance"])
+        approved = _body_bool(body.get("approve",
+                                       body.get("approved", True)), True)
+        by = str(body.get("by") or f"api:{getattr(self, 'key_id', None)}")
+        plan = self._agent_loop(s).approve_plan(
+            params["plan_id"], approved=approved, by=by)
+        return 200, {"request_id": rid, "ok": True, "instance": s.name,
+                     "plan": plan}, {"instance": s.name,
+                                     "plan_id": params["plan_id"]}
+
+    def _start_agent_run(self, s, rid, body, plan_id=None):
+        self._require_mutable()
+        loop = self._agent_loop(s)
+        key = self._idem_key() or body.get("idempotency_key")
+        spec = None
+        if not plan_id:
+            if body.get("plan_id"):
+                plan_id = str(body["plan_id"])
+            else:
+                spec = body.get("spec") if isinstance(
+                    body.get("spec"), dict) else {
+                    k: body[k] for k in ("goal", "steps", "budget",
+                                         "on_failure", "capabilities")
+                    if k in body}
+                if not spec and body.get("question"):
+                    spec = {"goal": body["question"]}
+        out = loop.start_run(
+            plan_id=plan_id, spec=spec,
+            agent_id=body.get("agent_id") or
+            f"api:{getattr(self, 'key_id', None)}",
+            session_id=body.get("session_id"),
+            budget=body.get("budget"),
+            capabilities=body.get("capabilities"),
+            idempotency_key=key,
+            wait=_body_bool(body.get("wait", False), False),
+            meta={"key_id": getattr(self, "key_id", None),
+                  "role": self.headers.get("X-NeuralOS-Role") or None})
+        code = 200 if out.get("status") != "queued" or out.get("replayed") \
+            else 202
+        if _body_bool(body.get("wait", False), False):
+            out = {"ok": True, "run_id": out["run_id"],
+                   "plan_id": out.get("plan_id"),
+                   "run_token": out.get("run_token"),
+                   "capabilities": out.get("capabilities"),
+                   "run": loop.get_run(out["run_id"])}
+        return code, {"request_id": rid, "instance": s.name, **out}, {
+            "instance": s.name, "plan_id": plan_id,
+            "run_id": out.get("run_id")}
+
+    def _h_agent_plan_run(self, params, body, query, rid):
+        s = self.api.state(params["instance"])
+        return self._start_agent_run(s, rid, body,
+                                     plan_id=params["plan_id"])
+
+    def _h_agent_run_create(self, params, body, query, rid):
+        s = self.api.state(params["instance"])
+        return self._start_agent_run(s, rid, body)
+
+    def _h_agent_runs(self, params, body, query, rid):
+        s = self.api.state(params["instance"])
+        limit = _int((query.get("limit") or [100])[0], 100, 1, 1000)
+        rows = []
+        for run in self._agent_loop(s).store.list_runs(limit=limit):
+            run.pop("token_hash", None)
+            rows.append(run)
+        return 200, {"request_id": rid, "ok": True, "instance": s.name,
+                     "runs": rows}, {"instance": s.name}
+
+    def _h_agent_run_get(self, params, body, query, rid):
+        s = self.api.state(params["instance"])
+        run = self._agent_loop(s).get_run(params["run_id"])
+        return 200, {"request_id": rid, "ok": True, "instance": s.name,
+                     "run": run}, {"instance": s.name,
+                                   "run_id": params["run_id"]}
+
+    def _h_agent_run_events(self, params, body, query, rid):
+        s = self.api.state(params["instance"])
+        loop = self._agent_loop(s)
+        after = _int((query.get("after") or [0])[0], 0, 0, 2 ** 31)
+        fmt = str((query.get("format") or ["json"])[0]).lower()
+        events = loop.events(params["run_id"], after=after)
+        if fmt == "ndjson":
+            body_text = "".join(json.dumps(e, ensure_ascii=False,
+                                           default=str) + "\n"
+                                for e in events)
+            return 200, body_text, {
+                "instance": s.name, "run_id": params["run_id"],
+                "content_type": "application/x-ndjson"}
+        if fmt == "sse":
+            body_text = "".join(
+                f"id: {e['id']}\nevent: {e['type']}\ndata: "
+                f"{json.dumps(e, ensure_ascii=False, default=str)}\n\n"
+                for e in events)
+            return 200, body_text, {
+                "instance": s.name, "run_id": params["run_id"],
+                "content_type": "text/event-stream"}
+        if fmt != "json":
+            raise _HttpError(400, "invalid_request",
+                             "format must be json, ndjson or sse")
+        return 200, {"request_id": rid, "ok": True, "instance": s.name,
+                     "run_id": params["run_id"],
+                     "events": events}, {"instance": s.name,
+                                         "run_id": params["run_id"]}
+
+    def _h_agent_run_wait(self, params, body, query, rid):
+        s = self.api.state(params["instance"])
+        timeout = _int((query.get("timeout_ms") or [5000])[0],
+                       5000, 0, 60000)
+        run = self._agent_loop(s).wait(params["run_id"], timeout_ms=timeout)
+        return 200, {"request_id": rid, "ok": True, "instance": s.name,
+                     "run": run}, {"instance": s.name,
+                                   "run_id": params["run_id"]}
+
+    def _run_token(self, body):
+        return (self.headers.get("X-Run-Token")
+                or (body.get("run_token") if isinstance(body, dict) else None))
+
+    def _h_agent_run_cancel(self, params, body, query, rid):
+        self._require_mutable()
+        s = self.api.state(params["instance"])
+        run = self._agent_loop(s).cancel(params["run_id"],
+                                         token=self._run_token(body))
+        return 200, {"request_id": rid, "ok": True, "instance": s.name,
+                     "run": run}, {"instance": s.name,
+                                   "run_id": params["run_id"]}
+
+    def _h_agent_run_resume(self, params, body, query, rid):
+        self._require_mutable()
+        s = self.api.state(params["instance"])
+        run = self._agent_loop(s).resume(
+            params["run_id"], token=self._run_token(body),
+            wait=_body_bool(body.get("wait", False), False))
+        return 200, {"request_id": rid, "ok": True, "instance": s.name,
+                     "run": run}, {"instance": s.name,
+                                   "run_id": params["run_id"]}
+
+    def _h_agent_approvals(self, params, body, query, rid):
+        s = self.api.state(params["instance"])
+        status = (query.get("status") or [None])[0]
+        rows = self._agent_loop(s).approvals(status=status)
+        return 200, {"request_id": rid, "ok": True, "instance": s.name,
+                     "approvals": rows}, {"instance": s.name}
+
+    def _h_agent_approval_get(self, params, body, query, rid):
+        s = self.api.state(params["instance"])
+        row = self._agent_loop(s).public_approval(params["token"])
+        return 200, {"request_id": rid, "ok": True, "instance": s.name,
+                     "approval": row}, {"instance": s.name}
+
+    def _h_agent_approval_decide(self, params, body, query, rid):
+        self._require_mutable()
+        s = self.api.state(params["instance"])
+        if "approve" in body:
+            approved = _body_bool(body.get("approve"), None)
+        elif "approved" in body:
+            approved = _body_bool(body.get("approved"), None)
+        else:
+            approved = None
+        if approved is None:
+            raise _HttpError(400, "invalid_request",
+                             "body needs boolean 'approve'")
+        out = self._agent_loop(s).decide_approval(
+            params["token"], approved,
+            by=str(body.get("by") or f"api:{getattr(self, 'key_id', None)}"),
+            note=str(body.get("note") or ""))
+        return 200, {"request_id": rid, "ok": True, "instance": s.name,
+                     **out}, {"instance": s.name}
+
+    def _h_agent_tools(self, params, body, query, rid):
+        s = self.api.state(params["instance"])
+        detail = (query.get("detail") or ["compact"])[0]
+        if detail not in ("compact", "full"):
+            raise _HttpError(400, "invalid_request",
+                             "detail must be compact or full")
+        raw = query.get("names") or query.get("tools")
+        names = None
+        if raw:
+            names = []
+            for item in raw:
+                names.extend([x.strip() for x in str(item).split(",")
+                              if x.strip()])
+        out = tool_bundle(s.inst.router.metas, names=names, detail=detail)
+        return 200, {"request_id": rid, "instance": s.name, **out}, {
+            "instance": s.name}
+
+    def _h_agent_trace(self, params, body, query, rid):
+        s = self.api.state(params["instance"])
+        run_id = (query.get("run_id") or [None])[0]
+        try:
+            limit = int((query.get("limit") or ["200"])[0])
+        except (TypeError, ValueError):
+            raise _HttpError(400, "invalid_request", "limit must be an integer")
+        out = export_trace(self._agent_loop(s), run_id=run_id, limit=limit)
+        return 200, {"request_id": rid, "instance": s.name, **out}, {
+            "instance": s.name}
+
+    def _h_agent_explain(self, params, body, query, rid):
+        s = self.api.state(params["instance"])
+        out = explain(self._agent_loop(s), params["ident"])
+        return 200, {"request_id": rid, "instance": s.name, **out}, {
+            "instance": s.name}
 
     def _h_request(self, params, body, query, rid):
         s = self.api.state(params["instance"])
@@ -1092,15 +1413,26 @@ class Handler(BaseHTTPRequestHandler):
         return None
 
     def _idem_replay(self, state, key):
-        if not key or key not in state.idem:
+        if not key:
             return None
-        status, body = state.idem[key]
-        return status, {**body, "replayed": True}
+        if key in state.idem:
+            status, body = state.idem[key]
+            return status, {**body, "replayed": True}
+        hit = state.loop_store.idem_get(f"api:{state.name}:{key}")
+        if hit:
+            status, body = hit.get("status"), hit.get("body") or {}
+            return status, {**body, "replayed": True}
+        return None
 
     def _idem_store(self, state, key, status, body):
         if not key:
             return
         state.idem[key] = (status, body)
+        try:
+            state.loop_store.idem_put(f"api:{state.name}:{key}",
+                                      {"status": status, "body": body})
+        except Exception:                                  # noqa: BLE001
+            pass
         while len(state.idem) > 500:
             state.idem.popitem(last=False)
 
