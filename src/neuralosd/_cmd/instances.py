@@ -30,7 +30,8 @@ def run(a):
                 except ValueError:
                     pass
 
-    report = std.survey(home, names or None)
+    report = std.survey(home, names or None,
+                        health=bool(getattr(a, "health", False)))
     if getattr(a, "json", False):
         print(json.dumps(report, indent=2, ensure_ascii=False))
     else:
@@ -44,8 +45,13 @@ def run(a):
             for r in rows:
                 status = "ok" if r["ok"] else "NONSTANDARD"
                 detail = "" if r["ok"] else " — " + "; ".join(r["issues"])
+                health_txt = ""
+                if getattr(a, "health", False):
+                    health_txt = (f"  [{r.get('health', 'unknown')}"
+                                  f", probes={r.get('probes', 0)}"
+                                  f", data_as_of={r.get('data_as_of') or '-'}]")
                 print(f"  {r['name']:<{width}}  {status:<11} {r['path']}"
-                      f"{detail}")
+                      f"{health_txt}{detail}")
             bad = sum(1 for r in rows if not r["ok"])
             print(f"\n{len(rows)} instance(s), {len(rows) - bad} standard"
                   + (f", {bad} nonstandard" if bad else ""))

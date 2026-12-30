@@ -1550,7 +1550,8 @@ def _log_bridge_extra(info):
 def _write_probes(out, name, info, extras=None, join_on=None):
     cols = info.get("columns", [])
     lines = [f'"""@{name} instance — generated probes."""',
-             "from neuralosd import probe",
+             "from neuralosd import (probe, iso8601, freshness_from_days,",
+             "                      require_fresh_day, assert_day_is_today)",
              "import bridge",
              ""]
     tables = info.get("tables") or {}
@@ -1651,6 +1652,14 @@ def _write_probes(out, name, info, extras=None, join_on=None):
                 triggers.append(f"{d} over {d}")
         if date_col:
             triggers += ["year over year", "over the years", "by date"]
+        if date_col:
+            lines += [
+                "# For a rolling 'today' probe built on this date column, use",
+                "# require_fresh_day(days, tz=..., max_age_s=86400) and return",
+                "# '_freshness' with the result; see examples/probes/",
+                "# availability_today.py. Emit timestamps with iso8601(dt).",
+                "",
+            ]
         lines += [
             '@probe(description="Break a measure down by a dimension '
             '(group by, e.g. sales by year or revenue by region)",',

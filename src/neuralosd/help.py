@@ -89,7 +89,7 @@ gate (and does not save a baseline); run `neuralosd eval DIR --execute
         see=["instances", "eval", "ask", "lint", "golden"], mutates=True),
 
     "instances": _t(
-        "List and check instances in the standard home directory.",
+        "List and check instances, including fleet health and freshness.",
         """Every neuralosd-created instance is a subfolder of one home:
 `~/neuralos-instances` (or `$NEURALOSD_INSTANCES_HOME`). The home is
 created at install/first run and by the npm installer. This command lists
@@ -100,11 +100,17 @@ record in `instance.json` (`evals.status` verified/unverified/failed,
 oracle counts, source digest, baseline path). `--check` exits 1 for any
 nonstandard instance; `--fix` adds missing standard files without
 overwriting anything that already exists (legacy instance adoption).
-`--json` prints the full machine-readable report.""",
-        "neuralosd instances [NAME ...] [--home DIR] [--check] [--fix] [--json]",
+Every report row carries name, path, menu_version, probe count, health
+(fresh/stale/unknown), data_as_of, freshness and last_checked_at from the
+latest cache/audit evidence; `--health` also loads each instance to report
+its live menu_version/probe count. `--json` prints the full machine-readable
+report.""",
+        "neuralosd instances [NAME ...] [--home DIR] [--check] [--fix] "
+        "[--health] [--json]",
         ["neuralosd instances",
          "neuralosd instances --check",
          "neuralosd instances --fix",
+         "neuralosd instances --health --json",
          "neuralosd instances --home ./my-instances --json"],
         exits="0 ok (or listed); 1 --check found a nonstandard instance",
         see=["init", "doctor", "fleet"], mutates=True),
@@ -242,7 +248,12 @@ the original question and returns its answer with an `auto_extend` receipt.
 `--auto-write` permits write-probe builds (still confirmation-gated);
 `--auto-max-per-hour` bounds the build budget. Response shaping flags
 `--detail compact|full|auto`, `--fields a,b`, `--limit N`, `--cursor C` and
-`--explain-cost` keep loop-facing envelopes token-efficient and paginatable.""",
+`--explain-cost` keep loop-facing envelopes token-efficient and paginatable.
+Answered envelopes also carry freshness (data_as_of, freshness.state,
+verification.freshness_gate), optional summary/headline, UTC ISO-8601 Z
+timestamps (ts_utc, checked_utc, checked_at), and an audit {seq, hash}
+reference when the ledger row is written; refusals carry near-miss
+suggestions and ask_id is the audit idempotency key.""",
         "neuralosd ask --instance-dir DIR [--role R] [--as-of DATE] "
         "[--strict] [--detail LEVEL] [--fields A,B] [--limit N] QUESTION",
         ["neuralosd ask --instance-dir ./global-sales "

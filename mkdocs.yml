@@ -28,6 +28,7 @@ nav:
   - Instances: instances.md
   - Build Evals: evals.md
   - Agent Loops: agent-loops.md
+  - Freshness & Envelope: freshness.md
   - CLI Reference: cli.md
   - SDK: sdk.md
   - Embedding: embedding.md

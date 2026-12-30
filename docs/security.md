@@ -261,3 +261,26 @@ result payloads) and optional.
   multi-instance server keep the server auth token and resolve
   `X-NeuralOS-Role` per instance; unknown roles are `403` and role-scoped
   menus/row filters are preserved.
+
+
+## Freshness, timestamps and audit linkage (3.11.42)
+
+- **Honest freshness, never fabricated:** missing freshness metadata yields
+  `state: "unknown"` and `freshness_gate: "unknown"` — never a false pass.
+  A stale day/timestamp returns evidence marked `state: "stale"` and
+  `freshness_gate: "stale"` while `results_gate` keeps its existing meaning.
+- **UTC timestamps:** core timestamps are UTC ISO-8601 with `Z` (`ts_utc`,
+  `checked_utc`, `checked_at`, `cached_at`, audit `ts_utc`, freshness
+  `checked_at`); naive datetimes are refused by `iso8601()` and naive
+  timestamp strings in probe results are flagged in envelope `warnings`.
+- **Summary/headline PII:** summary/headline pass through the same PII masking
+  as results in responses and at storage/audit time; reserved `_summary` and
+  `_freshness` keys never leak into public `results`.
+- **Bounded execution:** per-probe execution timeout (`timeout_s`, config
+  default 60 s) prevents a hung live probe from blocking a worker; the
+  timeout path returns a deterministic error envelope and does not cache the
+  failed call.
+- **Audit linkage:** each ask-ledger append includes monotonic `seq` and a
+  hash of the canonical row; the envelope `audit` reference lets consumers
+  correlate an answer with its exact ledger row. Duplicate `_audit` calls for
+  the same `ask_id` are idempotent (one row per ask).

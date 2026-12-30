@@ -156,6 +156,9 @@ def build_parser():
                              "README) to existing instances")
     p_inst.add_argument("--json", action="store_true",
                         help="machine-readable report")
+    p_inst.add_argument("--health", action="store_true",
+                        help="include fleet health/freshness and load each "
+                             "instance for its live menu_version/probe count")
 
     # deploy
     p_deploy = sub.add_parser("deploy", help="Deploy into a sandbox")

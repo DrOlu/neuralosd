@@ -940,3 +940,27 @@ Runs read/tool-choice, refusal-recovery, duplicate-guard and optional
 write-plan→approve→apply→undo / custom cancellation-resume missions, printing
 loop-length, tool-choice accuracy, refusal recovery and mutation metrics.
 Exit `0` when every executed mission passes.
+
+
+---
+
+## Freshness and fleet health commands (3.11.42)
+
+- `neuralosd instances [--health] [--json]` — every row now includes
+  `name`, `path`, `menu_version`, `probes`/`probe_count`, `health`
+  (`fresh`/`stale`/`unknown`), `data_as_of`, `freshness` and
+  `last_checked_at` derived from cache/audit evidence; `--health` loads each
+  instance for live menu_version/probe count.
+- `neuralosd ask --explain` — refusal output includes near-miss
+  `suggestions` (never args/values).
+- `neuralosd ask` / `serve` — envelopes add `data_as_of`, `freshness`,
+  `verification.freshness_gate`, `summary`/`headline`, UTC `Z` timestamps
+  (`ts_utc`, `checked_utc`, `checked_at`, `cached_at`), `warnings` for naive
+  timestamps, `timeout` and `audit: {seq, hash}`.
+- `neuralosd shapes` — reports `warnings` for naive timestamp strings in
+  probe results (e.g. `YYYY-MM-DD HH:MM:SS` with no offset/Z); reserved
+  `_freshness`/`_summary` keys are stripped before fingerprinting.
+- `@probe(..., freshness=..., cache_ttl_s=..., timeout_s=...)` — new probe
+  SDK declarations documented in `docs/freshness.md`; helpers `iso8601`,
+  `freshness_from_days`, `freshness_from_timestamp`, `require_fresh_day`,
+  `assert_day_is_today` are exported from `neuralosd`.

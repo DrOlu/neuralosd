@@ -1717,3 +1717,41 @@ Every subcommand accepts standard flags. See `neuralosd <command> --help`.
 - `GET /capabilities`, `GET /{name}/capabilities`, `POST /ask`, `POST /validate`
   — cross-instance discovery and unified call surface with provenance and
   per-instance role resolution.
+
+
+---
+
+## neuralosd.probe freshness/time helpers (3.11.42)
+
+- `ProbeMeta.freshness` — optional `{"max_age_s": int, "kind": "timestamp" |
+  "day" | "interval", "timezone": "UTC"}`; `ProbeMeta.cache_ttl_s` (ask/result
+  cache TTL seconds, 0 disables) and `ProbeMeta.timeout_s` (per-probe
+  execution timeout override). All accepted by `@probe(...)`.
+- `iso8601(dt)` — UTC ISO-8601 ending `Z`; refuses naive datetimes.
+- `iso8601_timestamp(ts)`, `utc_now_iso()`, `parse_iso8601(value)`.
+- `freshness_from_days(days, key="date", tz="UTC", max_age_s=None)`,
+  `freshness_from_timestamp(value, max_age_s=None, tz=None)`,
+  `require_fresh_day(days, tz="UTC", key="date", max_age_s=86400,
+  on_stale="mark")`, `assert_day_is_today(days, tz="UTC", key="date",
+  now=None)`, `newest_day(days, key="date")`, `StaleDataError`.
+- `extract_reserved_metadata(results)` — strips `_freshness`/`_summary` and
+  returns normalized metadata.
+- `shapes.find_naive_timestamps(value, path="results")` — naive timestamp
+  lint/shape check.
+
+## neuralosd.instances fleet helpers (3.11.42)
+
+- `instance_health(instance_dir, router=None)` — `name`, `path`,
+  `menu_version`, `probes`, `probe_count`, `health`, `data_as_of`,
+  `freshness`, `last_checked_at`.
+- `survey(home=None, names=None, health=False)`.
+
+## Router envelope additions (3.11.42)
+
+- `Router.ask()` envelopes add `data_as_of`, `freshness`,
+  `verification.freshness_gate`, `summary`, `headline`, `ts_utc`,
+  `checked_utc`, `checked_at`, `cached_at`/`age_s` on cache hits, `timeout`
+  on probe timeout, `warnings` (naive timestamps / malformed metadata) and
+  `audit: {seq, hash}` linked to the `ask_audit.jsonl` row; `ask_id` is the
+  audit idempotency key. Refusals add `suggestions` for
+  `no_probe_matches`/`below_floor`/`low_coverage`.

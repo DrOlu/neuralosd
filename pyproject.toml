@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "neuralosd"
-version = "3.11.41"
+version = "3.11.42"
 description = "Deterministic-first agentic runtime — @probe framework, chain runner, meta-selector, HITL guardrails, MCP/OpenAPI exposure, and microVM sandbox backends (BoxLite / Microsandbox)"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -51,6 +51,7 @@ neuralosd = [
     "templates/itsm/*.py",
     "templates/itsm/*.json",
     "templates/itsm/data/*.csv",
+    "templates/probes/*.py",
     "include/*.h",
     "*.mjs",
 ]

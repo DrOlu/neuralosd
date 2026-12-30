@@ -711,8 +711,10 @@ def validate_request(inst, body: Dict[str, Any]) -> Dict[str, Any]:
     from .agentic import refusal_contract
     refusal = None
     if not dry.get("would_answer"):
-        refusal = refusal_contract({"refusal_reason": dry.get("refusal_reason"),
-                                    "scores": dry.get("scores") or []})
+        refusal = refusal_contract({
+            "refusal_reason": dry.get("refusal_reason"),
+            "scores": dry.get("scores") or [],
+            "suggestions": dry.get("suggestions") or []})
     pmeta = next((m for m in router.metas
                   if m.name == dry.get("probe")), None)
     requires = bool(pmeta is not None and (

@@ -23,7 +23,10 @@ from typing import Any, Callable, Dict, List, Optional
 
 from .oracles import (check_answer, error_message, extract_answer,
                       results_error_message)
-from .probe import InvalidArgumentsError, ProbeMeta
+from .probe import (InvalidArgumentsError, ProbeMeta, extract_reserved_metadata,
+                    iso8601, iso8601_timestamp, parse_iso8601, utc_now,
+                    utc_now_iso, freshness_from_days, _resolve_tz,
+                    _iso_with_offset)
 
 # The ask cache is an OPTIMISATION: exceeding this only costs a
 # re-computation, never correctness. Long-lived instances must not grow it
@@ -81,6 +84,35 @@ def _max_result_cache(config=None):
         return max(0, int(raw))       # 0 disables the probe-result cache
     except (TypeError, ValueError):
         return DEFAULT_RESULT_CACHE_MAX
+
+
+DEFAULT_PROBE_TIMEOUT_S = 60.0
+
+
+def _probe_timeout(config=None):
+    """Per-probe execution timeout in seconds (0 disables)."""
+    raw = os.environ.get("NEURALOSD_PROBE_TIMEOUT_S")
+    if raw is None or str(raw).strip() == "":
+        raw = (config or {}).get(
+            "probe_timeout_s",
+            (config or {}).get(
+                "probe_timeout",
+                (config or {}).get("timeout_s", DEFAULT_PROBE_TIMEOUT_S)))
+    try:
+        value = float(raw)
+        return max(0.0, value)
+    except (TypeError, ValueError):
+        return DEFAULT_PROBE_TIMEOUT_S
+
+
+class ProbeTimeoutError(Exception):
+    """A probe function exceeded its per-probe execution timeout."""
+
+    def __init__(self, probe_name, timeout_s):
+        self.probe_name = probe_name
+        self.timeout_s = float(timeout_s)
+        super().__init__(f"probe {probe_name} timed out after "
+                         f"{self.timeout_s:g}s")
 
 
 def _cap_result_bytes(results, limit, truncations=None):
@@ -1076,7 +1108,8 @@ class Router:
                  min_question_coverage: Optional[float] = None,
                  refuse_disjunction: Optional[bool] = None,
                  audit_source: str = "user",
-                 config_dir: Optional[str] = None):
+                 config_dir: Optional[str] = None,
+                 probe_timeout_s: Optional[float] = None):
         self.probes = list(probes)
         self.metas = [getattr(p, "_probe") for p in self.probes]
         # Duplicate probe names used to be accepted silently: the menu listed
@@ -1161,6 +1194,15 @@ class Router:
         self._inflight: Dict[str, threading.Event] = {}
         self._inflight_lock = threading.Lock()
         self._result_cache_lock = threading.Lock()
+        self.probe_timeout_s = (
+            max(0.0, float(probe_timeout_s)) if probe_timeout_s is not None
+            else _probe_timeout(cfg))
+        # Ask-audit idempotency + chain/bookkeeping per ledger path.
+        self._audit_lock = threading.Lock()
+        self._audit_state: Dict[str, Dict[str, Any]] = {}
+        self._audited_ask_ids: "collections.OrderedDict[str, Dict[str, Any]]" \
+            = collections.OrderedDict()
+        self._last_freshness: Optional[Dict[str, Any]] = None
         # Frozen result-shape fingerprints (shapes.py), when the instance
         # recorded them — consumed by the self-test diff and the OpenAPI
         # `results` schema, never by the routing decision.
@@ -1389,6 +1431,12 @@ class Router:
                 # A generated manifest must not present a write as a plain
                 # POST a client may fire: the per-probe HTTP path refuses it.
                 entry["write"] = True
+            if getattr(m, "freshness", None):
+                entry["freshness"] = m.freshness
+            if getattr(m, "cache_ttl_s", None) is not None:
+                entry["cache_ttl_s"] = m.cache_ttl_s
+            if getattr(m, "timeout_s", None) is not None:
+                entry["timeout_s"] = m.timeout_s
             out.append(entry)
         return out
 
@@ -1415,19 +1463,21 @@ class Router:
                 if allowed.get("type") == "enum":
                     allowed["type"] = "string"
                 props[k] = allowed
-            response = {"description": "envelope"}
+            from .openapi_api import envelope_properties
+            env_props = envelope_properties()
             if m.name in self.shapes:
                 # A frozen fingerprint becomes the `results` schema, so a
                 # codegen client gets types from what the probe OBSERVED —
                 # loose by design (an observed key is never marked required).
                 from .shapes import to_json_schema
-                response = {
-                    "description": "envelope",
-                    "content": {"application/json": {"schema": {
-                        "type": "object",
-                        "properties": {
-                            "results": to_json_schema(
-                                self.shapes[m.name])}}}}}
+                env_props = {**env_props,
+                             "results": to_json_schema(self.shapes[m.name])}
+            response = {
+                "description": "envelope",
+                "content": {"application/json": {"schema": {
+                    "type": "object",
+                    "additionalProperties": True,
+                    "properties": env_props}}}}
             op = {"operationId": m.name, "summary": m.description,
                   "requestBody": {"content": {"application/json": {
                       "schema": {"type": "object", "properties": props}}}},
@@ -1436,8 +1486,29 @@ class Router:
                 op["summary"] = (m.description + " — write probe: `ask` mints "
                                  "a plan; confirm through /ask")
                 op["x-neuralos-write"] = True
+            if getattr(m, "freshness", None):
+                op["x-neuralos-freshness"] = m.freshness
+            if getattr(m, "cache_ttl_s", None) is not None:
+                op["x-neuralos-cache-ttl-s"] = m.cache_ttl_s
+            if getattr(m, "timeout_s", None) is not None:
+                op["x-neuralos-timeout-s"] = m.timeout_s
             paths[f"/probes/{m.name}"] = {"post": op}
         return {"openapi": "3.1.0", "info": {"title": title, "version": "1.0.0"},
+                "components": {"schemas": {
+                    "Freshness": {"type": "object", "properties": {
+                        "state": {"type": "string",
+                                  "enum": ["fresh", "stale", "unknown"]},
+                        "age_seconds": {"type": ["integer", "null"]},
+                        "max_age_s": {"type": ["integer", "null"]},
+                        "checked_at": {"type": "string"}}},
+                    "AuditRef": {"type": "object", "properties": {
+                        "seq": {"type": "integer"},
+                        "hash": {"type": "string"}}},
+                    "Suggestion": {"type": "object", "properties": {
+                        "probe": {"type": "string"},
+                        "description": {"type": "string"},
+                        "score": {"type": "number"},
+                        "trigger_hint": {"type": "string"}}}}},
                 "paths": paths}
 
     # -- internal helpers --------------------------------------------------
@@ -1656,6 +1727,10 @@ class Router:
             if missing:
                 env["missing_args"] = missing
                 env["probe_hint"] = top_meta.name
+        if reason in ("no_probe_matches", "below_floor", "low_coverage"):
+            sugg = _suggestions_for(normalized, retrieved, reason, self.metas)
+            if sugg:
+                env["suggestions"] = sugg
         if extra:
             env.update(extra)
         self._audit(env)
@@ -1721,22 +1796,27 @@ class Router:
         one = f"{meta.name}|{blob}|{self.menu_version}|{bool(self.pii_mask)}"
         return hashlib.sha1(one.encode()).hexdigest()
 
-    def _result_cache_get(self, key):
+    def _result_cache_get(self, key, ttl=None):
         if not key or not self._result_cache_max:
+            return None
+        ttl = self.ttl if ttl is None else float(ttl)
+        if ttl <= 0:
             return None
         with self._result_cache_lock:
             entry = self._result_cache.get(key)
             if entry is None:
                 return None
             ts, payload, trunc = entry
-            if time.time() - ts >= self.ttl:
+            if time.time() - ts >= ttl:
                 self._result_cache.pop(key, None)
                 return None
             self._result_cache.move_to_end(key)
         return copy.deepcopy(payload), dict(trunc)
 
-    def _result_cache_put(self, key, payload, trunc):
+    def _result_cache_put(self, key, payload, trunc, ttl=None):
         if not key or not self._result_cache_max:
+            return
+        if ttl is not None and float(ttl) <= 0:
             return
         with self._result_cache_lock:
             self._result_cache[key] = (time.time(), payload, dict(trunc))
@@ -1744,15 +1824,19 @@ class Router:
             while len(self._result_cache) > self._result_cache_max:
                 self._result_cache.popitem(last=False)
 
-    def _run_probe_cached(self, key, fn, kwargs):
+    def _run_probe_cached(self, key, fn, kwargs, ttl=None):
         """(payload, from_cache, truncations) for one probe execution.
 
         Coalesces concurrent identical calls (single-flight): the first
         thread runs the probe, the rest wait for its event and take the
         cached payload. Without it, N identical asks to a 60s report probe
         became N report jobs — the deterministic path is concurrent.
+        `ttl` is the probe's cache_ttl_s when declared (0 disables caching).
         """
-        hit = self._result_cache_get(key)
+        if ttl is not None and float(ttl) <= 0:
+            return fn(**kwargs), False, {}
+        effective_ttl = self.ttl if ttl is None else float(ttl)
+        hit = self._result_cache_get(key, effective_ttl)
         if hit is not None:
             payload, trunc = hit
             return payload, True, trunc
@@ -1769,8 +1853,8 @@ class Router:
             # A follower: wait for the leader, then read the cache. If the
             # leader failed (nothing cached), run the probe rather than
             # propagate its failure to an unrelated request.
-            event.wait(timeout=min(max(self.ttl, 1), 300))
-            hit = self._result_cache_get(key)
+            event.wait(timeout=min(max(effective_ttl, 1), 300))
+            hit = self._result_cache_get(key, effective_ttl)
             if hit is not None:
                 payload, trunc = hit
                 return payload, True, trunc
@@ -1781,8 +1865,8 @@ class Router:
             if self.pii_mask:
                 stored = mask_pii(stored)
             stored = jsonable(stored)
-            self._result_cache_put(key, stored, trunc)
-            return stored, False, trunc
+            self._result_cache_put(key, stored, trunc, effective_ttl)
+            return copy.deepcopy(stored), False, trunc
         finally:
             with self._inflight_lock:
                 self._inflight.pop(key, None)
@@ -1808,13 +1892,24 @@ class Router:
                 return None
             if not isinstance(e.get("payload"), dict):
                 return None
-            if time.time() - float(e.get("ts") or 0) >= self.ttl:
+            payload = e.get("payload") or {}
+            probe = payload.get("probe") if isinstance(payload, dict) else None
+            meta = next((m for m in self.metas if m.name == probe), None)
+            if meta is not None and getattr(meta, "cache_ttl_s", None) is not None:
+                ttl = float(meta.cache_ttl_s)
+            else:
+                ttl = float(e.get("ttl") if e.get("ttl") is not None
+                            else self.ttl)
+            if ttl <= 0:
                 return None
+            if time.time() - float(e.get("ts") or 0) >= ttl:
+                return None
+            e["_effective_ttl"] = ttl
             return e
         except Exception:
             return None
 
-    def _cache_store(self, key, env):
+    def _cache_store(self, key, env, freshness_contract=None):
         """Write atomically (tmp + os.replace).
 
         A plain open("w") truncates first, so a crash or a concurrent writer
@@ -1823,7 +1918,16 @@ class Router:
         """
         tmp = None
         try:
+            probe = env.get("probe") if isinstance(env, dict) else None
+            meta = next((m for m in self.metas if m.name == probe), None)
+            ttl = (float(meta.cache_ttl_s)
+                   if meta is not None and
+                   getattr(meta, "cache_ttl_s", None) is not None
+                   else float(self.ttl))
+            if ttl <= 0:
+                return
             stored = self._for_storage(env)
+            stored.pop("audit", None)
             # The cache replays its payload as the answer. If storage masking
             # changed the results, the cached answer would differ from the
             # live one (an email answered in clear, then masked on the second
@@ -1854,7 +1958,16 @@ class Router:
                 if v.get("menu_version") != self.menu_version:
                     continue
                 try:
-                    if now - float(v.get("ts") or 0) >= self.ttl:
+                    v_probe = ((v.get("payload") or {}).get("probe")
+                               if isinstance(v.get("payload"), dict) else None)
+                    v_meta = next((m for m in self.metas
+                                   if m.name == v_probe), None)
+                    v_ttl = (float(v_meta.cache_ttl_s)
+                             if v_meta is not None and
+                             getattr(v_meta, "cache_ttl_s", None) is not None
+                             else float(v.get("ttl") if v.get("ttl")
+                                        is not None else self.ttl))
+                    if v_ttl <= 0 or now - float(v.get("ts") or 0) >= v_ttl:
                         continue
                 except (TypeError, ValueError):
                     continue
@@ -1866,6 +1979,8 @@ class Router:
                 live = dict(newest)
             c = live
             c[key] = {"ts": now, "menu_version": self.menu_version,
+                      "ttl": ttl, "cached_at": iso8601_timestamp(now),
+                      "freshness_contract": dict(freshness_contract or {}),
                       "payload": env}
             tmp = f"{self.cache_file}.{os.getpid()}.{threading.get_ident()}.tmp"
             with open(tmp, "w", encoding="utf-8") as fh:
@@ -1896,6 +2011,10 @@ class Router:
                 out[k] = _mask_storage_value(out[k])
         if isinstance(out.get("error"), str):
             out["error"] = _mask_storage_value(out["error"])
+        if isinstance(out.get("summary"), str):
+            out["summary"] = _mask_storage_value(out["summary"])
+        if isinstance(out.get("headline"), dict):
+            out["headline"] = _storage_mask(out["headline"])
         out["results"] = _storage_mask(out.get("results"))
         return out
 
@@ -1919,9 +2038,15 @@ class Router:
         gate = ("error" if mode.endswith("-error")
                 else "passed" if results not in (None, [], {})
                 else "refused")
+        fresh = env.get("freshness") if isinstance(
+            env.get("freshness"), dict) else {}
+        fstate = str(fresh.get("state") or "unknown")
+        freshness_gate = ("passed" if fstate == "fresh"
+                          else "stale" if fstate == "stale" else "unknown")
         out = {"level": level,
                "executed": bool(env.get("probe")) and not refused,
-               "results_gate": gate}
+               "results_gate": gate,
+               "freshness_gate": freshness_gate}
         item = self.golden_index.get(normalized) if normalized else None
         if item and level in ("execution", "golden"):
             expected = item.get("expect_probe")
@@ -1960,43 +2085,128 @@ class Router:
         out["level"] = level
         return out
 
+    def _audit_init_ledger(self, ledger):
+        """Initialise (seq, prev_hash) from the ledger's existing tail."""
+        seq, prev = 0, "00"
+        try:
+            if os.path.isfile(ledger):
+                size = os.path.getsize(ledger)
+                with open(ledger, "rb") as fh:
+                    start = max(0, size - 65536)
+                    fh.seek(start)
+                    tail = fh.read().decode("utf-8", "replace")
+                lines = [ln for ln in tail.splitlines() if ln.strip()]
+                if lines:
+                    try:
+                        obj = json.loads(lines[-1])
+                        if isinstance(obj, dict):
+                            seq = int(obj.get("seq") or 0)
+                            prev = str(obj.get("hash") or "00")
+                    except (ValueError, TypeError):
+                        pass
+                    seen_ids = {}
+                    for ln in lines[-200:]:
+                        try:
+                            obj = json.loads(ln)
+                        except ValueError:
+                            continue
+                        if isinstance(obj, dict) and obj.get("ask_id") and \
+                                obj.get("hash"):
+                            seen_ids[str(obj["ask_id"])] = {
+                                "seq": int(obj.get("seq") or 0),
+                                "hash": str(obj.get("hash"))}
+                if seq == 0:
+                    with open(ledger, encoding="utf-8",
+                              errors="replace") as fh:
+                        seq = sum(1 for ln in fh if ln.strip())
+        except OSError:
+            seen_ids = {}
+        if "seen_ids" not in locals():
+            seen_ids = {}
+        state = {"seq": seq, "prev": prev, "ask_ids": seen_ids}
+        self._audit_state[ledger] = state
+        return state
+
     def _audit(self, rec):
-        # The verification band travels WITH the envelope the caller sees,
-        # not only in the ledger row. Recomputed on every audit (a cached
-        # payload may predate a golden-bank edit); it is deterministic over
-        # the envelope and the banks, so it cannot leak user/session state.
+        """Write one audited row, stamp verification/time and return linkage.
+
+        The envelope's `audit` reference (`seq`, `hash`) is attached only when
+        the ledger append succeeded. A repeated `_audit` for the same `ask_id`
+        in this process is idempotent: it reuses the existing reference rather
+        than appending a second row. `ask_id` is the idempotency key.
+        """
         rec["verification"] = self._verification(rec)
-        # THE choke point: every row passes through here (refusals, answers,
-        # cache hits), so the provenance stamp is applied exactly once. The
-        # per-request context wins; the constructor default covers everyone
-        # else. Legacy producers keep their rows untouched — this is a
-        # "missing key fills in", not an overwrite.
-        #
-        # The stamp goes on a COPY: env dicts are cached and re-audited on a
-        # cache hit, and a mutated dict would carry the golden run's stamp
-        # into the next USER's audit row for the same question.
+        now_iso = utc_now_iso()
+        if rec.get("ts") is None:
+            rec["ts"] = time.time()
+        rec.setdefault("ts_utc", iso8601_timestamp(rec.get("ts")))
+        rec.setdefault("checked_utc", now_iso)
+        rec.setdefault("checked_at", rec["checked_utc"])
+        fresh = rec.get("freshness")
+        if not isinstance(fresh, dict):
+            rec["freshness"] = {"state": "unknown", "age_seconds": None,
+                                "max_age_s": None,
+                                "checked_at": rec["checked_at"]}
+        elif not fresh.get("checked_at"):
+            fresh["checked_at"] = rec["checked_at"]
         src = _AUDIT_SOURCE.get() or self.audit_source
-        # Agent attribution is additive: the row's own keys win, so a caller
-        # can never overwrite question/probe/refusal by supplying a field.
         fields = _AUDIT_FIELDS.get() or {}
         provenance = (self.plugin_provenance.get(rec.get("probe"))
                       or _PLUGIN_CONTEXT.get() or {})
-        rec = {**provenance, **fields, **rec,
-               "source": rec.get("source") or src}
+        stored_input = {**provenance, **fields, **rec,
+                        "source": rec.get("source") or src}
         try:
             from . import metrics as _metrics
             _metrics.record(rec)
         except Exception:      # metrics cannot break an answer
             pass
         try:
-            rec = self._for_storage(rec)
+            stored = self._for_storage(stored_input)
+            stored.pop("audit", None)
             ledger = _AUDIT_FILE.get() or self.audit_file
-            with open(ledger, "a", encoding="utf-8") as fh:
-                fh.write(json.dumps(rec, ensure_ascii=False, default=str) + "\n")
+            ask_id = rec.get("ask_id")
+            ref = None
+            with self._audit_lock:
+                if ask_id:
+                    existing = self._audited_ask_ids.get(ask_id)
+                    if existing is not None:
+                        rec["audit"] = dict(existing)
+                        return
+                state = self._audit_state.get(ledger)
+                if state is None:
+                    state = self._audit_init_ledger(ledger)
+                if ask_id and ask_id in (state.get("ask_ids") or {}):
+                    ref = dict(state["ask_ids"][ask_id])
+                    rec["audit"] = ref
+                    self._audited_ask_ids[ask_id] = ref
+                    return
+                seq = int(state["seq"]) + 1
+                stored["seq"] = seq
+                prev = str(state.get("prev") or "00")
+                canonical = json.dumps(
+                    {k: v for k, v in stored.items() if k != "hash"},
+                    sort_keys=True, separators=(",", ":"),
+                    default=str).encode()
+                digest = hashlib.sha256(
+                    prev.encode() + canonical).hexdigest()
+                stored["hash"] = digest
+                with open(ledger, "a", encoding="utf-8") as fh:
+                    fh.write(json.dumps(stored, ensure_ascii=False,
+                                        default=str) + "\n")
+                state["seq"] = seq
+                state["prev"] = digest
+                ref = {"seq": seq, "hash": digest}
+                rec["audit"] = dict(ref)
+                if ask_id:
+                    self._audited_ask_ids[ask_id] = dict(ref)
+                    state.setdefault("ask_ids", {})[ask_id] = dict(ref)
+                    while len(self._audited_ask_ids) > 5000:
+                        self._audited_ask_ids.popitem(last=False)
+            sink_row = {**stored, "audit": dict(ref or {})}
             for sink in self.audit_sinks:
                 try:
                     writer = getattr(sink, "write", None)
-                    (writer or sink)(dict(rec))
+                    (writer or sink)(dict(sink_row))
                 except Exception:
                     pass          # a sink cannot break an answer or the ledger
         except Exception:
@@ -2185,11 +2395,19 @@ class Router:
                "probe": None, "refusal_reason": None,
                "scores": [], "candidates": []}
 
+        retrieved = []
+
         def _done(reason=None, probe=None, status="refused"):
             out["refusal_reason"] = reason
             out["probe"] = probe
             out["would"] = status
             out["would_answer"] = status in ("answered", "defer_to_model")
+            if reason in ("no_probe_matches", "below_floor",
+                          "low_coverage"):
+                sugg = _suggestions_for(normalized, retrieved, reason,
+                                        self.metas)
+                if sugg:
+                    out["suggestions"] = sugg
             out["ms"] = round((time.time() - t0) * 1000, 3)
             return out
 
@@ -2308,10 +2526,36 @@ class Router:
             hit = self._cache_load(key)
             if hit:
                 env = dict(hit["payload"])
-                env.update({"ask_id": ask_id, "cached": True,
-                            "question": question, "normalized": normalized,
-                            "ts": time.time(),
-                            "latency_ms": int((time.time() - t0) * 1000)})
+                now_dt = utc_now()
+                old_fresh = env.get("freshness") if isinstance(
+                    env.get("freshness"), dict) else {}
+                contract = hit.get("freshness_contract")
+                if not isinstance(contract, dict):
+                    contract = {"max_age_s": old_fresh.get("max_age_s"),
+                                "kind": "timestamp"}
+                if env.get("data_as_of") is not None:
+                    _dao, _df, _dw = _freshness_envelope(
+                        None, {**contract, "data_as_of": env.get("data_as_of")},
+                        now=now_dt)
+                    env["data_as_of"] = _dao
+                    env["freshness"] = _df
+                else:
+                    env["freshness"] = {
+                        "state": "unknown", "age_seconds": None,
+                        "max_age_s": contract.get("max_age_s"),
+                        "checked_at": iso8601(now_dt)}
+                cached_ts = float(hit.get("ts") or 0) or time.time()
+                env.update({
+                    "ask_id": ask_id, "cached": True,
+                    "cached_at": hit.get("cached_at")
+                    or iso8601_timestamp(cached_ts),
+                    "age_s": max(0, int(round(time.time() - cached_ts))),
+                    "question": question, "normalized": normalized,
+                    "ts": time.time(),
+                    "checked_utc": iso8601(now_dt),
+                    "checked_at": iso8601(now_dt),
+                    "latency_ms": int((time.time() - t0) * 1000)})
+                env.pop("audit", None)
                 self._audit(env)
                 return env
 
@@ -2322,6 +2566,10 @@ class Router:
         probe_cached = False
         exec_kwargs = {}
         gate_reason_for_audit = None
+        timed_out = False
+        metadata: Dict[str, Any] = {"freshness": None, "summary_text": None,
+                                    "headline": None, "warnings": []}
+        freshness_contract: Dict[str, Any] = {}
         args_failed = False   # a probe matched but its args could not be
                               # extracted - its own honest refusal reason
 
@@ -2507,15 +2755,26 @@ class Router:
                     raise exc
                 mode = "deterministic"
                 used_probe = _meta.name
+                timeout_s = (getattr(_meta, "timeout_s", None)
+                             if getattr(_meta, "timeout_s", None) is not None
+                             else self.probe_timeout_s)
+
+                def timed_fn(_fn=fn, _pname=_meta.name, _to=timeout_s, **kw):
+                    return _call_probe_timeout(_fn, kw, _to, _pname)
                 try:
                     r, probe_cached, result_trunc = self._run_probe_cached(
                         self._result_key(_meta, kwargs) if use_cache else None,
-                        fn, kwargs)
+                        timed_fn, kwargs,
+                        ttl=getattr(_meta, "cache_ttl_s", None))
                     if isinstance(r, dict):
                         r = {**r, "_tool": _meta.name}
                         results = [r]
                     elif isinstance(r, list):
                         results = r
+                except ProbeTimeoutError as exc:
+                    results = [{"error": str(exc), "_tool": _meta.name}]
+                    mode = "deterministic-error"
+                    timed_out = True
                 except Exception as exc:
                     results = [{"error":
                                 f"{type(exc).__name__}: {str(exc)[:200]}",
@@ -2626,6 +2885,24 @@ class Router:
             elif mode == "model":
                 mode = "model-error"
 
+        # Reserved probe metadata: `_freshness` and `_summary` are promoted
+        # to the envelope (never left in public results, never guessed).
+        if results is not None:
+            results, metadata = extract_reserved_metadata(results)
+        used_meta = next((m for m in self.metas
+                          if m.name == used_probe), None)
+        if isinstance(getattr(used_meta, "freshness", None), dict):
+            freshness_contract.update(used_meta.freshness)
+        if isinstance(metadata.get("freshness"), dict):
+            freshness_contract.update(metadata["freshness"])
+        now_dt = utc_now()
+        data_as_of, freshness, fwarn = _freshness_envelope(
+            used_meta, metadata.get("freshness"), now=now_dt)
+        warnings: List[Dict[str, Any]] = []
+        for msg in list(metadata.get("warnings") or []) + list(fwarn or []):
+            warnings.append({"code": "freshness_metadata",
+                             "message": str(msg)})
+
         # Cap ROWS before masking: a probe that ignored its own "small
         # results" promise used to have every one of 50k rows walked by the
         # PII masker before 49,800 were thrown away. Masking never changes
@@ -2643,18 +2920,51 @@ class Router:
         # Then make the payload encodable: Decimal/date/bytes in a result must
         # not 500 the service.
         results = jsonable(results)
+        # T3: flag naive timestamps in probe results (values like
+        # "2026-12-22 23:57:49" carry no offset and cannot be ordered).
+        try:
+            from .shapes import find_naive_timestamps
+            for _path in find_naive_timestamps(results):
+                warnings.append({"code": "naive_timestamp", "path": _path,
+                                 "message": "timestamp has no timezone "
+                                            "offset/Z; use iso8601()"})
+        except Exception:                          # noqa: BLE001
+            pass
         # Finally the byte ceiling: a row cap does not bound string sizes.
         results, truncated = _cap_result_bytes(results, self.max_result_bytes,
                                                truncated)
         empty = results in (None, [], {}) or (isinstance(results, list)
                                               and len(results) == 0)
         discarded = self._discarded(used_probe, exec_kwargs, normalized, results)
-        env = {"ask_id": ask_id, "ts": time.time(), "question": question,
-               "normalized": normalized, "probe": used_probe,
-               "menu_version": self.menu_version, "mode": mode,
-               "confidence": conf,
+        summary_text = metadata.get("summary_text")
+        headline = metadata.get("headline")
+        if (self.pii_mask if _pii is None else _pii):
+            if isinstance(summary_text, str):
+                summary_text = _mask_storage_value(summary_text)
+            if isinstance(headline, dict):
+                headline = mask_pii(headline)
+        if isinstance(headline, dict):
+            headline = jsonable(headline)
+        ts_val = time.time()
+        checked_iso = iso8601(now_dt)
+        env = {"ask_id": ask_id, "ts": ts_val, "ts_utc": iso8601_timestamp(ts_val),
+               "checked_utc": checked_iso, "checked_at": checked_iso,
+               "question": question, "normalized": normalized,
+               "probe": used_probe, "menu_version": self.menu_version,
+               "mode": mode, "confidence": conf,
                "latency_ms": int((time.time() - t0) * 1000),
+               "freshness": freshness,
                "results": None if empty else results}
+        if data_as_of is not None:
+            env["data_as_of"] = data_as_of
+        if isinstance(summary_text, str) and summary_text.strip():
+            env["summary"] = summary_text.strip()[:240]
+        if isinstance(headline, dict) and headline:
+            env["headline"] = headline
+        if timed_out:
+            env["timeout"] = True
+        if warnings:
+            env["warnings"] = warnings
         if truncated:
             env["truncated"] = truncated
         if probe_cached:
@@ -2705,7 +3015,8 @@ class Router:
         # policy never reads OR writes the shared cache.
         if _PII_POLICY.get() is None and not _is_error_envelope(env) \
                 and not discarded:
-            self._cache_store(key, env)
+            self._cache_store(key, env,
+                              freshness_contract=freshness_contract)
         return env
 
 
@@ -2807,6 +3118,134 @@ def _discard_summary(discarded):
             f"{k}={v['value']} (max {v['max']})"
             for k, v in discarded["out_of_range"].items()))
     return "; ".join(bits) or "something"
+
+
+def _freshness_envelope(meta=None, raw=None, now=None):
+    """Compute (data_as_of, freshness, warnings) for an answer.
+
+    Row-level `_freshness` overrides ProbeMeta.freshness declarations. The
+    freshness state is honest: without a data_as_of it is `unknown`; a day
+    contract compares the local calendar day (so yesterday's bucket is stale
+    even if midnight was < max_age_s ago); a timestamp contract without
+    max_age_s cannot assert freshness and stays `unknown`.
+    """
+    now = now or utc_now()
+    checked_at = iso8601(now)
+    decl = getattr(meta, "freshness", None) if meta is not None else None
+    combined: Dict[str, Any] = {}
+    if isinstance(decl, dict):
+        combined.update(decl)
+    if isinstance(raw, dict):
+        combined.update(raw)
+    warnings: List[str] = []
+    max_age_s = None
+    if combined.get("max_age_s") is not None:
+        try:
+            max_age_s = int(combined["max_age_s"])
+            if max_age_s < 0:
+                raise ValueError
+        except (TypeError, ValueError):
+            warnings.append("invalid freshness.max_age_s ignored")
+            max_age_s = None
+    raw_asof = combined.get("data_as_of")
+    data_as_of, age, state = None, None, "unknown"
+    if raw_asof is not None:
+        try:
+            dt = parse_iso8601(raw_asof)
+            data_as_of = _iso_with_offset(dt)
+            age = int(round((now - dt).total_seconds()))
+            kind = str(combined.get("kind") or "timestamp").strip().lower()
+            if kind not in ("timestamp", "day", "interval"):
+                warnings.append("invalid freshness.kind ignored")
+                kind = "timestamp"
+            if kind == "day":
+                tzinfo = _resolve_tz(combined.get("timezone") or "UTC")
+                same_day = (dt.astimezone(tzinfo).date()
+                            == now.astimezone(tzinfo).date())
+                within = max_age_s is None or age <= max_age_s
+                state = "fresh" if same_day and within else "stale"
+            elif max_age_s is not None:
+                state = "fresh" if age <= max_age_s else "stale"
+        except (TypeError, ValueError):
+            warnings.append("invalid freshness.data_as_of ignored")
+            data_as_of, age, state = None, None, "unknown"
+    fresh = {"state": state, "age_seconds": age,
+             "max_age_s": max_age_s, "checked_at": checked_at}
+    return data_as_of, fresh, warnings
+
+
+def _suggestions_for(question: str, retrieved, reason: str, metas=None):
+    """Up to 3 near-miss refusal suggestions (never arguments/values).
+
+    When lexical retrieval found nothing for a genuinely unmatched question,
+    fall back to a deterministic fuzzy ranking over read probes so a refusal
+    still points at the closest capabilities in this instance's own menu.
+    """
+    if reason not in ("no_probe_matches", "below_floor", "low_coverage"):
+        return []
+    qts = tokens(question or "")
+    pairs = [(m, float(s)) for m, s in (retrieved or [])[:3]]
+    if not pairs:
+        import difflib
+        pool = [m for m in (metas or [])
+                if not getattr(m, "write", False)
+                and not getattr(m, "confirm", False)]
+        qtext = (question or "").strip().lower()
+        scored = []
+        for m in pool:
+            lex = float(score_probe(m, qts))
+            text = " ".join([str(getattr(m, "name", "")),
+                             str(getattr(m, "description", "")),
+                             " ".join(str(t) for t in
+                                      (getattr(m, "triggers", None) or []))]
+                            ).lower()
+            fuzzy = difflib.SequenceMatcher(None, qtext, text).ratio() * 10.0
+            scored.append((m, lex if lex > 0 else fuzzy))
+        scored.sort(key=lambda x: (-x[1], getattr(x[0], "name", "")))
+        pairs = scored[:3]
+    out = []
+    for meta, score in pairs[:3]:
+        triggers = [str(t) for t in (getattr(meta, "triggers", None) or [])
+                    if isinstance(t, str) and t.strip()]
+        best_trigger, best_overlap = "", -1
+        for trig in triggers:
+            overlap = len(qts & tokens(trig))
+            if overlap > best_overlap:
+                best_overlap, best_trigger = overlap, trig
+        if not best_trigger and triggers:
+            best_trigger = triggers[0]
+        out.append({
+            "probe": getattr(meta, "name", ""),
+            "description": str(getattr(meta, "description", "") or "")[:120],
+            "score": round(float(score), 3),
+            "trigger_hint": best_trigger[:80],
+        })
+    return out
+
+
+def _call_probe_timeout(fn, kwargs, timeout_s, probe_name="probe"):
+    """Run fn(**kwargs) with a daemon-thread execution timeout."""
+    if not timeout_s or float(timeout_s) <= 0:
+        return fn(**kwargs)
+    box: Dict[str, Any] = {}
+    done = threading.Event()
+
+    def runner():
+        try:
+            box["value"] = fn(**kwargs)
+        except BaseException as exc:              # noqa: BLE001
+            box["error"] = exc
+        finally:
+            done.set()
+
+    thread = threading.Thread(target=runner, daemon=True,
+                              name=f"neuralosd-probe-{probe_name}")
+    thread.start()
+    if not done.wait(float(timeout_s)):
+        raise ProbeTimeoutError(probe_name, timeout_s)
+    if "error" in box:
+        raise box["error"]
+    return box.get("value")
 
 
 def _is_error_envelope(env) -> bool:

@@ -365,3 +365,35 @@ roles return `403`.
 
 See [Agent Loops](agent-loops.md) for step schema, guardrails, budgets and
 examples.
+
+
+---
+
+## Freshness, timestamps, summary, cache/timeout and fleet health (3.11.42)
+
+- **Freshness fields:** `POST /ask` and `POST /v1/instances/{instance}/ask`
+  pass through `data_as_of`, `freshness` (`state` fresh/stale/unknown,
+  `age_seconds`, `max_age_s`, `checked_at`), `verification.freshness_gate`
+  (passed/stale/unknown; `results_gate` semantics unchanged), `summary`,
+  `headline`, `warnings`, `timeout`, `suggestions`, UTC ISO-8601 Z fields
+  (`ts_utc`, `checked_utc`, `checked_at`, `cached_at`) and `audit`
+  (`{seq, hash}` ledger reference).
+- **Per-probe cache TTL:** `@probe(cache_ttl_s=...)` bounds the ask cache for
+  that probe. A repeated identical ask within TTL returns `cached: true`,
+  `cached_at`, `checked_at` and `age_s`; `cache_ttl_s=0` disables caching.
+- **Per-probe timeout:** `@probe(timeout_s=...)`, `router.json`
+  `probe_timeout_s` or `NEURALOSD_PROBE_TIMEOUT_S` (default 60 s) returns a
+  clean `200` envelope with `mode: "deterministic-error"`, `timeout: true`
+  and `latency_ms` instead of blocking; the server remains healthy. Request
+  `timeout_ms` 504 behavior is unchanged.
+- **Refusal suggestions:** `422` refusal responses include up to 3
+  `suggestions` (`probe`, `description`, `score`, `trigger_hint`) for
+  `no_probe_matches`, `below_floor` and `low_coverage`; never arguments or
+  values.
+- **Fleet health:** `GET /v1/instances` and `GET /v1/instances/{instance}`
+  add `probe_count`, `health` (fresh/stale/unknown), `data_as_of`,
+  `freshness` and `last_checked_at` from cache/audit evidence.
+- **OpenAPI:** `components.schemas.Freshness`, `AuditRef`, `Suggestion` and
+  the extended `Envelope`/`AskResponse`/`Instance` schemas document all new
+  fields; per-probe OpenAPI operations include `x-neuralos-freshness`,
+  `x-neuralos-cache-ttl-s` and `x-neuralos-timeout-s`.

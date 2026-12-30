@@ -34,7 +34,7 @@ from .agentloop import (AgentLoop, AgentLoopStore, LoopError,
                         export_trace, tool_bundle, validate_request)
 from .hitl import ConfirmRequired, ConfirmStore
 from .openapi_api import ROUTES, build_spec
-from .probe import normalize_args, validate_args
+from .probe import iso8601_timestamp, normalize_args, validate_args
 from .router import (GATE_VERSION, NoResults, REFUSAL_REASONS,
                      _cap_result_bytes, _cap_result_rows, audit_fields,
                      audit_source, jsonable, mask_pii)
@@ -454,9 +454,12 @@ class Handler(BaseHTTPRequestHandler):
             state = (self.api.states.get(instance)
                      if isinstance(instance, str) and instance else None)
             if self.api.audit_enabled and state is not None and status != 401:
+                _api_ts = time.time()
                 row = {
                     "event_id": "evt_" + uuid.uuid4().hex[:16],
-                    "ts": time.time(), "request_id": request_id,
+                    "ts": _api_ts,
+                    "ts_utc": iso8601_timestamp(_api_ts),
+                    "request_id": request_id,
                     "remote": self.address_string(),
                     "key_id": opened["key_id"],
                     "method": method, "path": path,
@@ -622,13 +625,23 @@ class Handler(BaseHTTPRequestHandler):
 
     def _instance_dict(self, s):
         router = getattr(s.inst, "router", s.inst)
+        try:
+            from .instances import instance_health
+            fleet = instance_health(s.path, router=router)
+        except Exception:                          # noqa: BLE001
+            fleet = {}
         return {"name": s.name, "path": s.path,
                 "probes": len(getattr(router, "metas", [])),
+                "probe_count": len(getattr(router, "metas", [])),
                 "menu_version": router.menu_version,
                 "gate_version": GATE_VERSION,
                 "model_loaded": getattr(router, "model_fallback", None)
                 is not None,
-                "read_only": self.api.read_only}
+                "read_only": self.api.read_only,
+                "health": fleet.get("health", "unknown"),
+                "data_as_of": fleet.get("data_as_of"),
+                "freshness": fleet.get("freshness"),
+                "last_checked_at": fleet.get("last_checked_at")}
 
     def _h_instance(self, params, body, query, rid):
         s = self.api.state(params["instance"])
@@ -747,6 +760,8 @@ class Handler(BaseHTTPRequestHandler):
                      "gate_version": GATE_VERSION,
                      "probes": len(router.metas),
                      "limits": {"timeout": self.api.timeout,
+                                "probe_timeout_s": getattr(
+                                    router, "probe_timeout_s", None),
                                 "max_body": self.api.max_body,
                                 "max_output": self.api.max_output,
                                 "plan_ttl": self.api.plan_ttl}}, {}
@@ -873,6 +888,11 @@ class Handler(BaseHTTPRequestHandler):
                    "gate_version": gate_version,
                    "menu_version": menu_version,
                    "refusal": refusal_contract(env)}
+            for _k in ("suggestions", "scores", "missing_args", "probe_hint",
+                       "audit", "ts_utc", "checked_utc", "checked_at",
+                       "freshness"):
+                if env.get(_k) is not None:
+                    out[_k] = env[_k]
             if include:
                 out["envelope"] = env
             out = apply_response_options(out, env, shape_opts)
@@ -883,6 +903,16 @@ class Handler(BaseHTTPRequestHandler):
                "refusal_reason": None, "results": results,
                "gate_version": gate_version, "menu_version": menu_version,
                "duration_ms": round(duration, 1)}
+        # Additive envelope fields pass through to the /v1 response too:
+        # freshness, summary/headline, audit linkage, UTC timestamps, cache
+        # metadata, warnings and timeout flag.
+        for _k in ("ts", "ts_utc", "checked_utc", "checked_at", "data_as_of",
+                   "freshness", "verification", "summary", "headline",
+                   "audit", "warnings", "timeout", "latency_ms", "cached",
+                   "cached_at", "age_s", "probe_cached", "truncated",
+                   "discarded", "confidence"):
+            if env.get(_k) is not None:
+                out[_k] = env[_k]
         if include:
             out["envelope"] = env
         out = apply_response_options(out, env, shape_opts)

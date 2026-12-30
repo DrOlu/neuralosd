@@ -321,6 +321,219 @@ def fix_instance(instance_dir: str, *, name: Optional[str] = None
             "manifest": res["manifest"]}
 
 
+
+
+# ── fleet health / last-known freshness ────────────────────────────────────
+
+def _tail_json_rows(path: str, max_bytes: int = 2_000_000,
+                    max_rows: int = 2000) -> List[Dict[str, Any]]:
+    """Read at most the last `max_rows` JSONL objects near the file tail."""
+    try:
+        size = os.path.getsize(path)
+    except OSError:
+        return []
+    if size <= 0:
+        return []
+    start = max(0, size - max_bytes)
+    try:
+        with open(path, "rb") as fh:
+            fh.seek(start)
+            raw = fh.read().decode("utf-8", "replace")
+    except OSError:
+        return []
+    lines = raw.splitlines()
+    if start > 0 and lines:
+        lines = lines[1:]                     # partial first line
+    out = []
+    for line in lines[-max_rows:]:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(obj, dict):
+            out.append(obj)
+    return out
+
+
+def _count_probes_files(instance_dir: str) -> Optional[int]:
+    menu_path = os.path.join(instance_dir, "needle_menu.json")
+    if os.path.isfile(menu_path):
+        try:
+            with open(menu_path, encoding="utf-8") as fh:
+                data = json.load(fh)
+            if isinstance(data, list):
+                return len(data)
+            if isinstance(data, dict):
+                for key in ("menu", "probes"):
+                    if isinstance(data.get(key), list):
+                        return len(data[key])
+        except (OSError, ValueError):
+            pass
+    probes_path = os.path.join(instance_dir, "probes.py")
+    if os.path.isfile(probes_path):
+        try:
+            import ast
+            with open(probes_path, encoding="utf-8") as fh:
+                tree = ast.parse(fh.read())
+            n = 0
+            for node in tree.body:
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    for dec in node.decorator_list:
+                        fn = dec.func if isinstance(dec, ast.Call) else dec
+                        name = (fn.attr if isinstance(fn, ast.Attribute)
+                                else fn.id if isinstance(fn, ast.Name)
+                                else "")
+                        if name == "probe":
+                            n += 1
+                            break
+            if n:
+                return n
+            for node in tree.body:
+                if isinstance(node, ast.Assign):
+                    for target in node.targets:
+                        if isinstance(target, ast.Name) and \
+                                target.id == "PROBES" and \
+                                isinstance(node.value, (ast.List, ast.Tuple)):
+                            return len(node.value.elts)
+        except Exception:
+            pass
+    return None
+
+
+def _activity_and_freshness(instance_dir: str) -> Dict[str, Any]:
+    """Latest menu_version plus last-known freshness from cache/audit."""
+    latest_ts = -1.0
+    menu_version = None
+    best = None      # (sort_key, payload_env, meta)
+    cache_path = os.path.join(instance_dir, ".ask_cache.json")
+    try:
+        with open(cache_path, encoding="utf-8") as fh:
+            cache = json.load(fh)
+        entries = list(cache.values()) if isinstance(cache, dict) else []
+    except (OSError, ValueError):
+        entries = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        payload = entry.get("payload")
+        if not isinstance(payload, dict):
+            continue
+        try:
+            ts = float(entry.get("ts") or 0)
+        except (TypeError, ValueError):
+            ts = 0.0
+        mv = entry.get("menu_version") or payload.get("menu_version")
+        if mv and ts >= latest_ts:
+            latest_ts = ts
+            menu_version = mv
+        if payload.get("data_as_of") or isinstance(
+                payload.get("freshness"), dict):
+            if best is None or ts >= best[0]:
+                best = (ts, payload, entry.get("freshness_contract") or {})
+    audit_path = os.path.join(instance_dir, "ask_audit.jsonl")
+    for row in _tail_json_rows(audit_path):
+        try:
+            ts = float(row.get("ts") or 0)
+        except (TypeError, ValueError):
+            ts = 0.0
+        mv = row.get("menu_version")
+        if mv and ts >= latest_ts:
+            latest_ts = ts
+            menu_version = mv
+        if row.get("data_as_of") or isinstance(row.get("freshness"), dict):
+            if best is None or ts >= best[0]:
+                contract = {}
+                if isinstance(row.get("freshness_contract"), dict):
+                    contract = row["freshness_contract"]
+                best = (ts, row, contract)
+    out = {"menu_version": menu_version,
+           "freshness": {"state": "unknown", "age_seconds": None,
+                          "max_age_s": None, "checked_at": None},
+           "data_as_of": None, "last_checked_at": None,
+           "health": "unknown"}
+    if best is None:
+        return out
+    ts, payload, contract = best
+    stored = payload.get("freshness") if isinstance(
+        payload.get("freshness"), dict) else {}
+    data_as_of = payload.get("data_as_of")
+    last_checked = (stored.get("checked_at") or payload.get("checked_at")
+                    or payload.get("checked_utc"))
+    if not last_checked:
+        from .probe import iso8601_timestamp
+        last_checked = iso8601_timestamp(ts)
+    fresh = {
+        "state": stored.get("state") or "unknown",
+        "age_seconds": stored.get("age_seconds"),
+        "max_age_s": stored.get("max_age_s"),
+        "checked_at": last_checked,
+    }
+    # Re-evaluate the age against now where a timestamp/max_age is known so a
+    # fleet page does not show a month-old answer as fresh.
+    if data_as_of:
+        try:
+            from .router import _freshness_envelope
+            raw = dict(contract) if isinstance(contract, dict) else {}
+            raw.setdefault("max_age_s", stored.get("max_age_s"))
+            if raw.get("kind") is None:
+                raw["kind"] = "timestamp"
+            raw["data_as_of"] = data_as_of
+            _dao, computed, _warn = _freshness_envelope(None, raw)
+            if stored.get("state") == "stale" or computed.get("state") == "stale":
+                fresh["state"] = "stale"
+            elif computed.get("state") == "fresh":
+                fresh["state"] = "fresh"
+            if computed.get("age_seconds") is not None:
+                fresh["age_seconds"] = computed["age_seconds"]
+            fresh["checked_at"] = computed.get("checked_at") or last_checked
+            last_checked = fresh["checked_at"]
+        except Exception:
+            pass
+    state = fresh.get("state") if fresh.get("state") in (
+        "fresh", "stale") else "unknown"
+    out.update({"health": state, "data_as_of": data_as_of,
+                "freshness": fresh, "last_checked_at": last_checked})
+    return out
+
+
+def instance_health(instance_dir: str, router: Any = None) -> Dict[str, Any]:
+    """Fleet-listing fields for one instance directory (never loads code)."""
+    instance_dir = os.path.abspath(instance_dir)
+    manifest = read_manifest(instance_dir) or {}
+    info = _activity_and_freshness(instance_dir)
+    probes = _count_probes_files(instance_dir)
+    menu_version = info.get("menu_version")
+    if router is not None:
+        probes = len(getattr(router, "metas", []) or [])
+        menu_version = getattr(router, "menu_version", menu_version)
+    elif menu_version is None:
+        # No audit/cache evidence yet: safely load to report the live menu
+        # version/probe count; a broken instance stays reported as unknown.
+        try:
+            from ._cmd._common import load_instance
+            inst = load_instance(instance_dir)
+            r = getattr(inst, "router", inst)
+            probes = len(getattr(r, "metas", []) or [])
+            menu_version = getattr(r, "menu_version", menu_version)
+        except BaseException:
+            pass
+    return {
+        "name": manifest.get("name")
+        or os.path.basename(instance_dir.rstrip(os.sep)),
+        "path": instance_dir,
+        "menu_version": menu_version,
+        "probes": int(probes) if probes is not None else 0,
+        "probe_count": int(probes) if probes is not None else 0,
+        "health": info.get("health") or "unknown",
+        "data_as_of": info.get("data_as_of"),
+        "freshness": info.get("freshness"),
+        "last_checked_at": info.get("last_checked_at"),
+    }
+
+
 def check_standard(instance_dir: str) -> Dict[str, Any]:
     """Check one directory against the standard instance layout."""
     instance_dir = os.path.abspath(instance_dir)
@@ -354,6 +567,7 @@ def check_standard(instance_dir: str) -> Dict[str, Any]:
                           "({'items': [...]})")
     if not os.path.isfile(os.path.join(instance_dir, "README.md")):
         issues.append("missing README.md")
+    health = instance_health(instance_dir)
     return {
         "ok": not issues,
         "issues": issues,
@@ -361,18 +575,41 @@ def check_standard(instance_dir: str) -> Dict[str, Any]:
         "name": (manifest or {}).get("name")
         or os.path.basename(instance_dir.rstrip(os.sep)),
         "manifest": manifest,
+        **{k: health[k] for k in ("menu_version", "probes", "probe_count",
+                                  "health", "data_as_of", "freshness",
+                                  "last_checked_at")},
     }
 
 
 def survey(home: Optional[str] = None,
-           names: Optional[List[str]] = None) -> Dict[str, Any]:
-    """Check every instance under the home directory (optionally a subset)."""
+           names: Optional[List[str]] = None,
+           health: bool = False) -> Dict[str, Any]:
+    """Check every instance under the home directory (optionally a subset).
+
+    With `health=True` each instance is loaded to report its live
+    menu_version/probe count; without it only files/cache/audit are read.
+    Freshness/health fields are always present (unknown when no evidence).
+    """
     base = instances_home(home)
     dirs = list_instances(base)
     if names:
         wanted = {safe_name(n) for n in names}
         dirs = [d for d in dirs if os.path.basename(d) in wanted]
-    reports = [check_standard(d) for d in dirs]
+    reports = []
+    for d in dirs:
+        rep = check_standard(d)
+        if health:
+            try:
+                from ._cmd._common import load_instance
+                inst = load_instance(d)
+                router = getattr(inst, "router", inst)
+                h = instance_health(d, router=router)
+                for k in ("menu_version", "probes", "probe_count", "health",
+                          "data_as_of", "freshness", "last_checked_at"):
+                    rep[k] = h[k]
+            except BaseException:
+                pass
+        reports.append(rep)
     return {
         "home": base,
         "standard": STANDARD_SCHEMA,

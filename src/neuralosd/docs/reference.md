@@ -1715,3 +1715,18 @@ Every subcommand accepts standard flags. See `neuralosd <command> --help`.
 - `GET /capabilities`, `GET /{name}/capabilities`, `POST /ask`, `POST /validate`
   — cross-instance discovery and unified call surface with provenance and
   per-instance role resolution.
+
+
+---
+
+## neuralosd.probe freshness/time helpers (3.11.42)
+
+- `ProbeMeta.freshness`, `ProbeMeta.cache_ttl_s`, `ProbeMeta.timeout_s`
+  (also `@probe(...)` kwargs).
+- `iso8601(dt)` (UTC Z, naive refused), `freshness_from_days(...)`,
+  `freshness_from_timestamp(...)`, `require_fresh_day(...)`,
+  `assert_day_is_today(...)`, `extract_reserved_metadata(results)`,
+  `shapes.find_naive_timestamps(value)`.
+- Router envelopes: `data_as_of`, `freshness`, `verification.freshness_gate`,
+  `summary`, `headline`, `ts_utc`, `checked_utc`, `checked_at`, `cached_at`,
+  `age_s`, `timeout`, `warnings`, `audit {seq, hash}`, refusal `suggestions`.

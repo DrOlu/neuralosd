@@ -28,7 +28,7 @@ jobs:
       - id: set
         run: |
           # macOS is arm64-only: no macos-x64 target is built or published.
-          ALL='[{"os":"macos-15","target":"macos-arm64"},{"os":"ubuntu-latest","target":"linux-x64"},{"os":"ubuntu-24.04-arm","target":"linux-arm64"},{"os":"windows-latest","target":"windows-x64"}]'
+          ALL='[{"os":"macos-26","target":"macos-arm64"},{"os":"ubuntu-latest","target":"linux-x64"},{"os":"ubuntu-24.04-arm","target":"linux-arm64"},{"os":"windows-latest","target":"windows-x64"}]'
           ONLY='${{ github.event.inputs.only }}'
           if [ -z "$ONLY" ]; then
             MATRIX="{\"include\":$ALL}"

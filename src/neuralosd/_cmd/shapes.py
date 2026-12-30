@@ -13,7 +13,8 @@ added is a note.
 """
 import json
 
-from ..shapes import (client_view, diff_shapes, fingerprint, load_shapes,
+from ..shapes import (ENVELOPE_FIELDS, client_view, diff_shapes,
+                      find_naive_timestamps, fingerprint, load_shapes,
                       normalize_result, save_shapes)
 
 
@@ -44,10 +45,11 @@ def _samples(inst, overrides):
 
 
 def _observe(meta, kwargs, router=None):
-    """Run one probe and return the fingerprint of what a client would see."""
+    """Run one probe and return (fingerprint, naive_timestamp_warnings)."""
     pii_mask = getattr(router, "pii_mask", True) if router is not None else True
-    return fingerprint(normalize_result(meta.name, meta.function(**kwargs),
-                                        pii_mask=pii_mask))
+    view = normalize_result(meta.name, meta.function(**kwargs),
+                            pii_mask=pii_mask)
+    return fingerprint(view), find_naive_timestamps(view)
 
 
 def run(a):
@@ -63,6 +65,7 @@ def run(a):
 
     shapes = {} if getattr(a, "record", False) else load_shapes(a.dir)
     drift_total = 0
+    warning_total = 0
     recorded = skipped = 0
     report = []
 
@@ -81,34 +84,45 @@ def run(a):
                            "detail": problem})
             continue
         try:
-            fp = _observe(meta, kwargs, inst.router)
+            fp, warn_paths = _observe(meta, kwargs, inst.router)
         except Exception as e:  # noqa: BLE001 — a broken probe is reported
             skipped += 1
             report.append({"probe": meta.name, "status": "error",
                            "detail": f"{type(e).__name__}: {str(e)[:160]}"})
             continue
+        warnings = [{"code": "naive_timestamp", "path": p,
+                     "message": "timestamp has no timezone offset/Z; use "
+                                "iso8601()"} for p in warn_paths]
+        warning_total += len(warnings)
 
         if getattr(a, "record", False):
             shapes[meta.name] = fp
             recorded += 1
-            report.append({"probe": meta.name, "status": "recorded",
-                           "shape": fp})
+            row = {"probe": meta.name, "status": "recorded", "shape": fp}
+            if warnings:
+                row["warnings"] = warnings
+            report.append(row)
             continue
 
         if meta.name not in shapes:
-            report.append({"probe": meta.name, "status": "unfrozen",
-                           "detail": "no fingerprint — run --record"})
+            row = {"probe": meta.name, "status": "unfrozen",
+                   "detail": "no fingerprint — run --record"}
+            if warnings:
+                row["warnings"] = warnings
+            report.append(row)
             continue
         drift, notes = diff_shapes(shapes[meta.name], fp)
         if drift:
             drift_total += 1
-            report.append({"probe": meta.name, "status": "drift",
-                           "drift": drift, "notes": notes})
+            row = {"probe": meta.name, "status": "drift",
+                   "drift": drift, "notes": notes}
         elif notes:
-            report.append({"probe": meta.name, "status": "grown",
-                           "notes": notes})
+            row = {"probe": meta.name, "status": "grown", "notes": notes}
         else:
-            report.append({"probe": meta.name, "status": "ok"})
+            row = {"probe": meta.name, "status": "ok"}
+        if warnings:
+            row["warnings"] = warnings
+        report.append(row)
 
     if getattr(a, "record", False):
         path = save_shapes(a.dir, shapes)
@@ -117,11 +131,16 @@ def run(a):
 
     if getattr(a, "json", False):
         print(json.dumps({"ok": not drift_total, "drift": drift_total,
-                          "skipped": skipped, "report": report},
+                          "skipped": skipped, "warnings": warning_total,
+                          "envelope_fields": list(ENVELOPE_FIELDS),
+                          "report": report},
                          indent=2, ensure_ascii=False))
     else:
         for row in report:
             status = row.get("status")
+            for w in row.get("warnings") or []:
+                print(f"WARN   {row['probe']}: {w.get('message')} "
+                      f"at {w.get('path')}")
             if status == "drift":
                 print(f"DRIFT  {row['probe']}")
                 for line in row["drift"]:

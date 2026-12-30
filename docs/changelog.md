@@ -1,3 +1,53 @@
+## 3.11.42 — freshness, timestamps, summaries, HTTP cache/timeout, fleet health, audit linkage
+
+- **T1 freshness contract:** `ProbeMeta.freshness`/`@probe(freshness=...)`
+  and reserved row-level `_freshness` (`data_as_of`, `max_age_s`, optional
+  `kind`/`timezone`) are extracted and stripped from public results. Envelopes
+  add `data_as_of`, `freshness {state: fresh|stale|unknown, age_seconds,
+  max_age_s, checked_at}`, and `verification.freshness_gate`
+  (`passed|stale|unknown`) without changing `results_gate`. Day contracts
+  compare local calendar days; timestamp contracts without a threshold stay
+  unknown; every answer carries a checked_at UTC Z.
+- **T2 today-probe helpers & fixture:** SDK helpers `freshness_from_days`,
+  `freshness_from_timestamp`, `require_fresh_day` (`on_stale=mark|raise`),
+  `assert_day_is_today`, `StaleDataError`; `examples/probes/availability_today.py`
+  (and bundled template) mirrors the AIOP3 rolling-log shape and marks stale
+  data with `data_as_of`; generator probe imports/uses the helpers.
+- **T3 timezone normalization:** UTC ISO-8601 `Z` timestamps alongside legacy
+  numeric `ts`: `ts_utc`, `checked_utc`, `checked_at`, `cached_at`,
+  `freshness.checked_at`, API/ask audit `ts_utc`; `iso8601(dt)` refuses naive
+  datetimes; naive timestamps in probe results produce additive `warnings`
+  and are reported by `neuralosd shapes`.
+- **T4 summary/headline:** reserved `_summary {text ≤240, headline}` promoted
+  to top-level `summary`/`headline`, stripped from results, PII-masked in
+  responses and storage; OpenAPI schemas expose the fields.
+- **T5 HTTP cache/timeout/freshness:** `ProbeMeta.cache_ttl_s` bounds ask and
+  result caches per probe (0 disables); cache hits add `cached_at`, `age_s`,
+  recomputed freshness and UTC check times. Per-probe `timeout_s` with router
+  config/env default 60 s returns a clean `deterministic-error` envelope with
+  `timeout: true`, `latency_ms`, error result; both `/ask` and `/v1/.../ask`
+  pass all new fields through; OpenAPI documents schemas/extensions.
+- **T6 refusal suggestions:** up to 3 `{probe, description, score,
+  trigger_hint}` near-misses on `no_probe_matches`/`below_floor`/
+  `low_coverage` (fuzzy read-probe fallback when retrieval is empty), never
+  arguments/values; dry-run/--explain and API refusal contract include them;
+  reason enum unchanged.
+- **T7 fleet health/freshness:** `neuralosd instances [--health] --json` and
+  `GET /v1/instances` return per-instance name, path, menu_version,
+  probes/probe_count, health, data_as_of, freshness, last_checked_at from
+  cache/audit evidence (re-evaluated against now); `--health` loads live
+  instances.
+- **T8 audit linkage:** ask audit rows gain `seq`, `hash` (chained
+  `sha256(prev + canonical row)`) and `ts_utc`; envelopes carry matching
+  `audit {seq, hash}` only when the append succeeds; duplicate `_audit` calls
+  for the same `ask_id` are idempotent (one ledger row per ask).
+- **Tests:** new `tests/test_freshness_envelope_upgrades.py` (23 tests) covering
+  T1–T8, AIOP3 stale/fresh fixture, HTTP cache TTL/timeout/freshness,
+  suggestions, fleet CLI/API health, audit linkage/idempotency, backwards
+  compatibility and OpenAPI; updated `tests/test_shapes.py` for additive
+  envelope schemas. Full suite: 2437 passed, 3 skipped. See
+  docs/freshness.md.
+
 ## 3.11.41 — agent-loop-native runtime: plans, durable runs, guardrails, missions
 
 - **Actionable refusals (`neuralosd.agentic.refusal_contract`, router).**

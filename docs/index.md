@@ -1,5 +1,5 @@
 <div class="raft-hero" markdown="0">
-<p class="raft-eyebrow">Verified agent runtime &middot; v3.11.41</p>
+<p class="raft-eyebrow">Verified agent runtime &middot; v3.11.42</p>
 <h1>The model picks.<br>The runtime verifies.<br>The code answers.</h1>
 <p class="raft-lede">neuralOSd is an offline, on-device data-answering runtime that refuses
 what it cannot verify, accounts for what it excludes, and ships with its own tests.
@@ -163,6 +163,35 @@ conversation before every question. Before this, all questions joined one
 thread: on a 24-question check the shipped path picked the right probe 7
 times; with a reset it picked 18. macOS binaries are Arm-only from this
 release.
+
+## What's new in 3.11.42 — freshness, timestamps, summaries, HTTP cache/timeout, fleet health, audit linkage
+
+- **Freshness contract (T1/T2):** `@probe(freshness=...)` and reserved
+  `_freshness` metadata; helpers `freshness_from_days`, `freshness_from_timestamp`,
+  `require_fresh_day`, `assert_day_is_today`, `iso8601`; envelopes add
+  `data_as_of`, `freshness.state` (`fresh`/`stale`/`unknown`) and
+  `verification.freshness_gate` (`passed`/`stale`/`unknown`) without changing
+  `results_gate`. Rolling-log example: `examples/probes/availability_today.py`.
+- **UTC timestamps (T3):** `ts_utc`, `checked_utc`, `checked_at`, `cached_at`,
+  `freshness.checked_at`, audit `ts_utc`; naive result timestamps flagged in
+  envelope `warnings` and `neuralosd shapes`.
+- **Summary/headline (T4):** reserved `_summary` promoted to `summary`
+  (≤240 chars) and `headline`, stripped from results, PII-masked; exposed in
+  OpenAPI schemas.
+- **HTTP cache/timeout (T5):** per-probe `cache_ttl_s` (cached `cached: true`,
+  `cached_at`, `checked_at`, `age_s`) and per-probe `timeout_s`/config default
+  60 s (clean `deterministic-error` timeout envelope, server healthy); both
+  ask endpoints pass freshness/summary/audit fields through.
+- **Refusal suggestions (T6):** up to 3 `{probe, description, score,
+  trigger_hint}` near-misses for `no_probe_matches`/`below_floor`/`low_coverage`,
+  never args/values; `--explain` shows the same.
+- **Fleet health (T7):** `instances --health --json` and `GET /v1/instances`
+  add `menu_version`, probe counts, `health`, `data_as_of`, `freshness`,
+  `last_checked_at`.
+- **Audit linkage (T8):** envelope `audit: {seq, hash}` matches the ledger row;
+  `ask_id` is the idempotency key (one row per ask).
+
+See [Freshness & Envelope](freshness.md) and the [changelog](changelog.md).
 
 ## What's new in 3.11.41 — agent loops, durable runs and mission evals
 

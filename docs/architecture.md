@@ -823,3 +823,26 @@ journal. `agentloop.py` provides:
 
 The HTTP `/v1` API, MCP tools and CLI all call the same `AgentLoop` and
 `AgentLoopStore`, so behavior and persistence are identical on every surface.
+
+
+---
+
+## 16. Freshness, timezone, summaries and audit linkage (3.11.42)
+
+The router pipeline now has an explicit metadata stage after probe execution:
+
+1. **Reserved metadata extraction** — `_freshness` and `_summary` are stripped
+   from public results (the probe-result cache retains the raw payload until
+   extraction) and promoted to envelope fields.
+2. **Freshness evaluation** — row-level metadata overrides `ProbeMeta.freshness`;
+   day contracts compare local calendar days; timestamp contracts compare age to
+   `max_age_s`; missing/insufficient metadata stays `unknown`. Verification
+   gains `freshness_gate` without changing `results_gate`.
+3. **Timestamp normalisation & validation** — UTC ISO-8601 `Z` fields added;
+   naive result timestamps flagged via `shapes.find_naive_timestamps`.
+4. **Caching & timeouts** — ask and probe-result caches respect
+   `ProbeMeta.cache_ttl_s`; probe execution runs under a daemon-thread timeout
+   (`timeout_s` / config default 60 s) producing a deterministic-error envelope
+   on expiry.
+5. **Audit linkage** — `_audit` appends a sequenced, hashed row and stamps the
+   envelope with `audit: {seq, hash}`; `ask_id` deduplicates redundant writes.

@@ -754,3 +754,18 @@ sanitized trace export. `missions.py` runs multi-step mission evals with loop
 metrics. `multi.py` adds `/capabilities`, `/ask` and `/validate` across
 instances with provenance and preserved per-instance RBAC. HTTP `/v1`, MCP
 and CLI all call the same `AgentLoop` and `AgentLoopStore`.
+
+
+---
+
+## 16. Freshness, timezone, summaries and audit linkage (3.11.42)
+
+Reserved `_freshness`/`_summary` metadata is extracted and stripped from
+public results; freshness is evaluated against `ProbeMeta.freshness` and row
+metadata (day contracts compare local dates; missing metadata stays unknown)
+and exposed via `freshness` + `verification.freshness_gate` without changing
+`results_gate`. Core timestamps gain UTC ISO-8601 Z fields; naive result
+timestamps are flagged. Per-probe `cache_ttl_s` and `timeout_s` bound caching
+and hanging probes; `_audit` appends sequenced/hashed rows and stamps
+`audit: {seq, hash}` with ask_id idempotency. Fleet health is computed from
+cache/audit evidence for `instances --health --json` and `/v1/instances`.

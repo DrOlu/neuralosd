@@ -160,6 +160,7 @@ def refusal_contract(env):
         "partial_args": env.get("partial_args") or {},
         "probe_hint": env.get("probe_hint"),
         "retry_after_ms": env.get("retry_after_ms"),
+        "suggestions": env.get("suggestions") or [],
     }
 
 

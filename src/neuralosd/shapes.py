@@ -30,8 +30,25 @@ so an embedded client can generate types from what the probe actually returns.
 """
 import json
 import os
+import re
 
 FINGERPRINT_VERSION = 1
+ENVELOPE_FIELDS = ("data_as_of", "freshness", "verification.freshness_gate",
+                   "summary", "headline", "ts_utc", "checked_utc",
+                   "checked_at", "cached_at", "age_s", "timeout", "warnings",
+                   "suggestions", "audit")
+_RESERVED_KEYS = ("_freshness", "_summary")
+_TS_CANDIDATE_RE = re.compile(
+    r"(?<![0-9-])\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}"
+    r"(?::\d{2}(?:\.\d+)?)?")
+_OFFSET_AFTER_RE = re.compile(r"^\s*(?:Z|[+-]\d{2}:?\d{2})(?:\b|$)")
+
+
+def _has_naive_timestamp(text: str) -> bool:
+    for match in _TS_CANDIDATE_RE.finditer(text):
+        if not _OFFSET_AFTER_RE.match(text[match.end():]):
+            return True
+    return False
 SHAPES_FILE = "shapes.json"
 _MAX_DEPTH = 4
 _MERGE_ROWS = 50
@@ -56,8 +73,41 @@ def client_view(name: str, out):
     an ARRAY of one tagged row, but eval fingerprinted the bare OBJECT.
     """
     if isinstance(out, dict):
-        return [{**out, "_tool": name}]
+        cleaned = {k: v for k, v in out.items() if k not in _RESERVED_KEYS}
+        return [{**cleaned, "_tool": name}]
+    if isinstance(out, list):
+        return [(dict((k, v) for k, v in row.items()
+                      if k not in _RESERVED_KEYS))
+                if isinstance(row, dict) else row for row in out]
     return out
+
+
+def find_naive_timestamps(value, path: str = "results",
+                           depth: int = 0, max_hits: int = 50):
+    """Paths of string values containing naive datetimes (no offset/Z).
+
+    A bare `YYYY-MM-DD HH:MM:SS` has no defined instant; the core lint/shape
+    check flags it so APIs can render or reject it before consumers guess.
+    """
+    hits = []
+    if depth > 8 or len(hits) >= max_hits:
+        return hits
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if len(hits) >= max_hits:
+                break
+            hits.extend(find_naive_timestamps(
+                item, f"{path}.{key}", depth + 1, max_hits - len(hits)))
+    elif isinstance(value, list):
+        for idx, item in enumerate(value[:500]):
+            if len(hits) >= max_hits:
+                break
+            hits.extend(find_naive_timestamps(
+                item, f"{path}[{idx}]", depth + 1, max_hits - len(hits)))
+    elif isinstance(value, str):
+        if _has_naive_timestamp(value):
+            hits.append(path)
+    return hits
 
 
 def normalize_result(name: str, out, pii_mask: bool = True):

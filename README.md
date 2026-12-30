@@ -296,6 +296,16 @@ The declaration is enforced, not advisory. Since 3.11.0 the runtime:
   `confirm=True` always pauses without a store and multi-instance serving gains
   an authenticated confirmation route; `neuralosd nah test` dispatch fixed.
   See [changelog](docs/changelog.md).
+- **freshness, envelope and integration upgrades** (3.11.42): probes can declare
+  `freshness=` or return reserved `_freshness`/`_summary` metadata; envelopes
+  carry `data_as_of`, `freshness.state` (`fresh`/`stale`/`unknown`),
+  `verification.freshness_gate`, `summary`/`headline`, UTC ISO-8601 `Z`
+  timestamps (`ts_utc`, `checked_utc`, `checked_at`, `cached_at`), and an
+  `audit: {seq, hash}` ledger reference with idempotent `ask_id`; per-probe
+  `cache_ttl_s` and `timeout_s` work over HTTP; refusals carry near-miss
+  `suggestions`; `neuralosd instances --health --json` and `/v1/instances`
+  expose fleet freshness/health; `neuralosd shapes` flags naive timestamps.
+  See [freshness](docs/freshness.md).
 - **agent-loop-native surface** (3.11.41): actionable refusals
   (`retryable`, `hint`, `next_actions`, `missing_args`), `validate` and
   `dry_run` tools, compact menu profiles and response shaping (`detail`,
@@ -314,6 +324,28 @@ The declaration is enforced, not advisory. Since 3.11.0 the runtime:
   Pi/Pi Durable launches, process plugins, browser/log connectors, deploy
   backends and sandbox adapters through `nah test --json`, with fail-open or
   fail-closed policy. See [nahGuard integration](docs/nah.md).
+
+## Freshness, summaries and fleet health
+
+```python
+from neuralosd import probe, require_fresh_day
+
+@probe(description="Availability today", triggers=["availability today"],
+       freshness={"max_age_s": 86400, "kind": "day", "timezone": "UTC"},
+       cache_ttl_s=30, timeout_s=20)
+def availability_today():
+    days = read_rolling_log()
+    return {"days": days,
+            "_freshness": require_fresh_day(days, tz="Africa/Lagos"),
+            "_summary": {"text": "Availability today",
+                         "headline": {"runs": days[-1]["runs"]}}}
+```
+
+The envelope promotes `data_as_of`, `freshness` (`state`, `age_seconds`,
+`max_age_s`, `checked_at`), `verification.freshness_gate`, `summary` and
+`headline`, and strips reserved keys from results. `neuralosd instances
+--health --json` and `GET /v1/instances` report fleet health/freshness. See
+[freshness](docs/freshness.md).
 
 ## Agent loops (durable plans, guardrails, approvals)
 

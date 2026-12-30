@@ -276,11 +276,19 @@ def test_openapi_publishes_the_frozen_results_schema(tmp_path):
         "count"] == {"type": "integer"}
 
 
-def test_openapi_without_a_freeze_keeps_the_generic_response(tmp_path):
+def test_openapi_without_a_freeze_keeps_generic_results_with_envelope_fields(
+        tmp_path):
     inst = _instance(tmp_path, lambda: {"count": 5})
     response = inst.openapi()["paths"]["/probes/many_rows"]["post"][
         "responses"]["200"]
-    assert response == {"description": "envelope"}
+    assert response["description"] == "envelope"
+    props = response["content"]["application/json"]["schema"]["properties"]
+    # No frozen results schema: results stays generic (empty schema), while
+    # the additive envelope contract fields are documented.
+    assert props["results"] == {}
+    for key in ("data_as_of", "freshness", "summary", "headline", "audit",
+                "verification"):
+        assert key in props
 
 
 def test_a_hand_built_router_has_no_shapes(tmp_path):
