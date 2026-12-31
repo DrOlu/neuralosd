@@ -2,11 +2,11 @@
   "_comment": "Recorded versions of the components neuralosd composes. Updated automatically by .github/workflows/auto-update.yml when an upstream release is detected.",
   "components": {
     "neuralos": "3.10.2",
-    "boxlite": "0.18.0",
+    "boxlite": "0.19.0",
     "microsandbox": "0.8.7",
     "pydantic": "2.14.4",
     "pymysql": "1.2.4",
     "openpyxl": "3.1.5",
-    "nuitka": "4.4.4"
+    "nuitka": "4.5"
   }
 }
