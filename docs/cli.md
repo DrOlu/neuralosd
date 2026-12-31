@@ -964,3 +964,39 @@ Exit `0` when every executed mission passes.
   SDK declarations documented in `docs/freshness.md`; helpers `iso8601`,
   `freshness_from_days`, `freshness_from_timestamp`, `require_fresh_day`,
   `assert_day_is_today` are exported from `neuralosd`.
+
+
+---
+
+## Cache correctness, refresh, timeouts, timestamps and stale policy (3.11.43)
+
+- `neuralosd ask --refresh` (alias `--no-cache`) bypasses the ask and
+  probe-result caches, re-runs the probe and updates the cache.
+- `neuralosd ask --refuse-stale` (or `NEURALOSD_REFUSE_STALE=1`,
+  `router.json {"refuse_stale": true}`, or `serve --refuse-stale`) refuses
+  stale answers with `refusal_reason: "stale_data"`, exit `2` (HTTP `422`),
+  preserving `freshness` and `data_as_of`. Default off is unchanged.
+- Cache entries now carry `code_hash`, `host` and `instance_path_hash`;
+  editing an instance's `.py` source invalidates cached answers even when
+  `menu_version` is unchanged, and a cache copied from another host/path is
+  ignored. Cached answers whose re-evaluated freshness is `stale` are
+  refreshed automatically (`cache_when_stale=refresh`; use `serve` via
+  `NEURALOSD_CACHE_WHEN_STALE=serve` to return the stale answer marked stale).
+- `neuralosd golden --max-seconds S --case-timeout S` — overall and per-case
+  timeout caps; timed-out cases print a `TIMEOUT` line, later cases continue,
+  and the command exits `1`.
+- `neuralosd eval --max-seconds S --case-timeout S` — caps `--execute`
+  overall and per probe; timeouts appear as `execute: "timeout"` and
+  `summary.timeouts`, failing the report.
+- `neuralosd shapes --case-timeout S` — probes run under the timeout
+  contract; timed-out probes are reported with status `timeout` and exit `1`.
+- `neuralosd lint` on an instance directory/probe file reports source-level
+  naive timestamp formatting (`naive_timestamp` findings with file path/line;
+  `.strftime`/f-strings without `%z`/`%Z` and naive timestamp literals) and
+  exits `1`. Use `normalize_timestamps(value, tz=...)` (explicit timezone
+  required) for DB-helper values such as `fetched_utc`/`db_now`; see
+  `examples/probes/db_time.py`.
+- `@probe(..., freshness={"kind": "day", "timezone": "...", "grace_s": 1800})`
+  or `require_fresh_day(..., grace_s=1800)` keeps yesterday's bucket fresh
+  until local midnight + `grace_s`; envelopes expose `freshness.grace_s` and
+  `grace_until`. `Router(clock=...)` provides an injectable aware clock.

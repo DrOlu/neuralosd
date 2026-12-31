@@ -1,3 +1,89 @@
+## 3.11.43 — cache correctness, refresh, timeouts, timestamp hygiene, day grace, stale policy
+
+- **T1 probe-source fingerprint:** Router computes `code_hash` (SHA-256 over
+  the instance's sorted `*.py` sources, excluding caches/audit/backups/
+  scaffolding; mtime/size cached). `code_hash` is in the ask cache key, every
+  cache entry, the probe-result cache key and the envelope. An entry whose
+  fingerprint differs from the current code is a miss and the probe is
+  re-executed even when `menu_version` is unchanged. The probe loader compiles
+  the current `probes.py` source directly so a same-second/same-size edit
+  cannot execute stale `__pycache__` bytecode. Legacy entries without
+  `code_hash` still load.
+- **T2 forced refresh + stale-cache refresh:** `neuralosd ask --refresh`
+  (alias `--no-cache`) and HTTP `{"refresh": true}` / `options.refresh` /
+  `?refresh=1` bypass ask and probe-result caches and update the cache. Cache
+  hits re-evaluate freshness with the injectable clock; a re-evaluated
+  `stale` state triggers automatic probe re-execution by default
+  (`cache_when_stale=refresh`), or serves the cached answer marked stale under
+  `cache_when_stale=serve` (`NEURALOSD_CACHE_WHEN_STALE` / `router.json`).
+- **T3 host + instance-path cache identity:** cache entries carry `host`
+  (`socket.gethostname()` or `NEURALOSD_CACHE_HOST`) and
+  `instance_path_hash` (16 hex of SHA-256 of the real config/state path).
+  Reading ignores entries from another host or instance path and re-executes;
+  new entries are labelled with the current identity and foreign entries are
+  evicted on the next write. Legacy entries without these fields still load.
+- **T4 timeout enforcement everywhere:** per-probe timeouts
+  (`ProbeMeta.timeout_s` > router `probe_timeout_s`/`NEURALOSD_PROBE_TIMEOUT_S`
+  default 60 s, plus per-call overrides) now apply in ask, HTTP serve ask and
+  typed probe runs (`504`, `timeout: true`), `golden`, `eval --execute` and
+  `shapes`. Golden prints a clear `TIMEOUT  '<q>' -> <probe> [...]` line,
+  continues later cases, counts `summary.timeouts` and exits 1; eval reports
+  `execute: "timeout"`, `timeout: true`, `summary.timeouts` and fails the
+  report; shapes reports `status: "timeout"` and exits 1. New
+  `--max-seconds` (overall) and `--case-timeout` flags on golden/eval, and
+  `--case-timeout` on shapes; `--max-seconds` also bounds per-case execution.
+  Documentation explains precedence and interaction with probe-owned
+  subprocess timeouts.
+- **T5 timestamp hygiene:** SDK `normalize_timestamps(value, tz=...)`
+  recursively rewrites naive timestamp tokens in strings/dicts/lists/tuples to
+  ISO-8601 with an explicit offset, preserves aware timestamps/date-only
+  values, never mutates input, and requires an explicit timezone (missing,
+  blank or invalid raises `ValueError`). Added
+  `examples/probes/db_time.py` and bundled
+  `templates/probes/db_time.py` showing `fetched_utc`/`db_now` DB-helper
+  normalization. `neuralosd lint` on an instance directory/probe file gains a
+  source-aware `naive_timestamp` check (naive literal timestamps and
+  `.strftime`/f-string datetime formats without `%z`/`%Z`, file path + line)
+  and exits 1 on findings; clean normalized probes produce no warnings.
+- **T6 day-granularity grace window:** optional `grace_s` on `kind: "day"`
+  freshness (`@probe(freshness=...)`, `_freshness`, `freshness_from_days`,
+  `require_fresh_day`, `assert_day_is_today`) keeps yesterday's bucket fresh
+  until local midnight + `grace_s` (e.g. Africa/Lagos 00:10 with
+  `grace_s=1800` fresh; 00:45 stale; default 0 unchanged). Envelopes add
+  `freshness.grace_s` and UTC ISO-8601 `freshness.grace_until` only when
+  `grace_s > 0`. `Router(clock=...)` accepts an injectable aware clock (naive
+  rejected) used for freshness/cache re-evaluation and check times; helpers
+  accept aware `now`.
+- **T7 optional core stale policy:** `--refuse-stale` on ask/serve,
+  `NEURALOSD_REFUSE_STALE=1`, `router.json {"refuse_stale": true}` or
+  `Router(refuse_stale=True)` turns a stale freshness gate into a refusal
+  envelope with additive `refusal_reason: "stale_data"`, `mode: "refused"`,
+  `probe: null`, `results: null`, `stale_probe`, and preserved
+  `freshness`/`data_as_of`; CLI exits 2, HTTP `/ask` and `/v1` return 422.
+  Fresh answers unaffected; default off unchanged. `stale_data` added to
+  `REFUSAL_REASONS`, agentic suggestions (`retry`/`refresh_data_source`) and
+  OpenAPI; core hook documented for deployment shims/proxies.
+- **T8 envelope/API consistency, OpenAPI, fleet health:** top-level
+  `cached` boolean on live and cached answers, `cached_at`, `checked_at`,
+  `age_s` consistent on cache hits in CLI and HTTP; `/ask` and
+  `/v1/instances/{instance}/ask` pass the same freshness, `data_as_of`,
+  `verification`, `audit`, `warnings`, `timeout`, `cached`, `cached_at`,
+  `age_s`, `code_hash` and `stale_probe` fields. OpenAPI regenerated with
+  `code_hash`, `stale_probe`, `grace_s`, `grace_until`, `refresh` and the
+  `stale_data` refusal description; probe OpenAPI exposes `grace_s`. Fleet
+  health (`instances --health`, `GET /v1/instances`) re-evaluates freshness
+  from latest cache/audit evidence using stored `freshness_contract`
+  (persisted to audit rows) including grace fields. All `--help` topics,
+  `docs/freshness.md`, `docs/api.md`, `docs/cli.md`, `docs/reference.md`,
+  README and the docs site updated.
+- **Tests:** new `tests/test_round2_cache_timeout.py` (25 tests) covering
+  T1–T8: code-hash edit/cache miss, refresh (CLI/HTTP/router/auto-stale),
+  host/path identity + legacy cache, golden/eval/shapes timeouts and CLI
+  flags, `normalize_timestamps` + lint source check, frozen-clock day grace,
+  refuse-stale CLI/HTTP/router.json, CLI/HTTP consistency, OpenAPI fields and
+  fleet health re-evaluation, max-seconds caps and probe-run timeouts. Full suite: 2463 passed, 3 skipped. See
+  docs/freshness.md.
+
 ## 3.11.42 — freshness, timestamps, summaries, HTTP cache/timeout, fleet health, audit linkage
 
 - **T1 freshness contract:** `ProbeMeta.freshness`/`@probe(freshness=...)`

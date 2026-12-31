@@ -121,17 +121,41 @@ def _bytes(value) -> int:
         return 0
 
 
-def _execute(meta, kwargs, shapes_map, budget_left, pii_mask=True):
+def _execute(meta, kwargs, shapes_map, budget_left, pii_mask=True,
+             timeout_s=None, default_timeout=None):
     """Run one probe once and measure it. Never through the router: a build
-    eval must not populate the ask cache or the audit ledger."""
+    eval must not populate the ask cache or the audit ledger.
+
+    The probe runs under the same timeout contract as `ask`: an explicit
+    `timeout_s` (CLI --case-timeout) wins, else the probe's declared
+    `ProbeMeta.timeout_s`, else the router/instance default (from
+    `probe_timeout_s` / NEURALOSD_PROBE_TIMEOUT_S / 60s). A hung probe is
+    reported as `execute: "timeout"` instead of stalling the eval.
+    """
     if getattr(meta, "confirm", False) or getattr(meta, "write", False):
         return {"execute": "skipped",
                 "reason": ("write=True" if getattr(meta, "write", False)
                            else "confirm=True"),
                 "rows": 0, "bytes": 0, "ms": 0, "shape": None}
+    from .router import (DEFAULT_PROBE_TIMEOUT_S, ProbeTimeoutError,
+                         _call_probe_timeout, _probe_timeout)
+    if timeout_s is not None:
+        _to = float(timeout_s)
+    elif getattr(meta, "timeout_s", None) is not None:
+        _to = float(meta.timeout_s)
+    elif default_timeout is not None:
+        _to = float(default_timeout)
+    else:
+        _to = _probe_timeout(None)
     started = time.perf_counter()
     try:
-        out = meta.function(**kwargs)
+        out = _call_probe_timeout(meta.function, kwargs, _to, meta.name)
+    except ProbeTimeoutError as e:
+        return {"execute": "timeout",
+                "reason": str(e)[:200], "timeout": True,
+                "rows": 0, "bytes": 0,
+                "ms": int((time.perf_counter() - started) * 1000),
+                "shape": None}
     except Exception as e:  # noqa: BLE001 — a broken probe is a finding
         return {"execute": "error", "reason": f"{type(e).__name__}: "
                                               f"{str(e)[:200]}",
@@ -348,7 +372,9 @@ def evaluate(inst, instance_dir: str, execute: bool = False,
              paraphrase: bool = False,
              execute_skip: Optional[set] = None,
              suites=None, stability: int = 0,
-             security: Optional[bool] = None
+             security: Optional[bool] = None,
+             max_seconds: Optional[float] = None,
+             case_timeout: Optional[float] = None,
              ) -> Dict[str, Any]:
     """Run the build evaluation and return its report (see module docstring).
 
@@ -382,6 +408,10 @@ def evaluate(inst, instance_dir: str, execute: bool = False,
     if wanted and "stability" in wanted and stability <= 1:
         stability = 3
 
+    if max_seconds is not None and float(max_seconds) < 0:
+        raise ValueError("max_seconds must be >= 0")
+    if case_timeout is not None and float(case_timeout) < 0:
+        raise ValueError("case_timeout must be >= 0")
     router = inst.router
     metas = list(router.metas)
     shapes_map = getattr(router, "shapes", {}) or {}
@@ -407,6 +437,10 @@ def evaluate(inst, instance_dir: str, execute: bool = False,
                 if execute_skip and meta.name in execute_skip:
                     row.update({"execute": "skipped",
                                 "reason": "probe reads an unverified source"})
+                elif max_seconds is not None and elapsed >= float(max_seconds):
+                    row.update({"execute": "timeout", "timeout": True,
+                                "reason": (f"max-seconds {float(max_seconds):g}s "
+                                           f"exhausted")})
                 elif budget and elapsed >= budget:
                     row.update({"execute": "budget",
                                 "reason": f"budget {budget:g}s exhausted"})
@@ -414,9 +448,23 @@ def evaluate(inst, instance_dir: str, execute: bool = False,
                     row.update({"execute": "skipped",
                                 "reason": args_error or "no arguments"})
                 else:
+                    _default_to = getattr(router, "probe_timeout_s", None)
+                    _base_to = (float(case_timeout)
+                                if case_timeout is not None else
+                                float(meta.timeout_s)
+                                if getattr(meta, "timeout_s", None) is not None
+                                else float(_default_to)
+                                if _default_to is not None else None)
+                    _eff_ct = _base_to
+                    if max_seconds is not None:
+                        _rem = max(0.0, float(max_seconds) - elapsed)
+                        _eff_ct = (_rem if not _eff_ct
+                                   else min(_eff_ct, _rem))
                     row.update(_execute(
                         meta, kwargs, shapes_map, budget - elapsed,
-                        pii_mask=getattr(router, "pii_mask", True)))
+                        pii_mask=getattr(router, "pii_mask", True),
+                        timeout_s=_eff_ct,
+                        default_timeout=_default_to))
             probes.append(row)
 
     # Bank routings are claims of their own; grade them without executing.
@@ -491,6 +539,8 @@ def evaluate(inst, instance_dir: str, execute: bool = False,
     answered_as_asked = sum(1 for p in probes if p["route"] == "ok")
     executed = [p for p in probes if p["execute"] in ("ok", "empty")]
     errors = [p for p in probes if p["execute"] == "error"]
+    timeouts = [p for p in probes
+                if p["execute"] == "timeout" or p.get("timeout") is True]
     empties = [p for p in probes if p["execute"] == "empty"]
     drifts = [p for p in probes if p["shape"] == "drift"]
     latencies = sorted(p["ms"] for p in executed)
@@ -506,6 +556,8 @@ def evaluate(inst, instance_dir: str, execute: bool = False,
                         f"trigger does not carry")
     if empties:
         warnings.append(f"{len(empties)} probe(s) returned no results")
+    if timeouts:
+        warnings.append(f"{len(timeouts)} probe(s) timed out")
     if answered_auto:
         warnings.append(f"{len(answered_auto)} auto-synthesized trap(s) were "
                         f"answered (the trap question itself supplies an "
@@ -557,6 +609,7 @@ def evaluate(inst, instance_dir: str, execute: bool = False,
         "failed", 0) if security_report else 0
     ok = (all(p["route"] in ("ok", "needs-argument") for p in probes)
           and not errors
+          and not timeouts
           and not drifts
           and not answered_declared
           and not critical_failed
@@ -574,6 +627,7 @@ def evaluate(inst, instance_dir: str, execute: bool = False,
         "executed": len(executed),
         "empty": len(empties),
         "errors": len(errors),
+        "timeouts": len(timeouts),
         "shape_drift": len(drifts),
         "deterministic_share": round(answered_as_asked / len(probes), 4)
         if probes else 0.0,
@@ -617,6 +671,7 @@ def evaluate(inst, instance_dir: str, execute: bool = False,
               "instance": getattr(inst, "name", None),
               "menu_version": router.menu_version,
               "mode": "execute" if execute else "routing",
+              "max_seconds": max_seconds, "case_timeout": case_timeout,
               "suites": (sorted(wanted) if wanted and not all_selected
                          else ["all"]),
               "probes": probes, "traps": traps,
@@ -640,6 +695,8 @@ def summary_line(report) -> str:
                if s.get("needs_argument") else "")
             + f", {s['executed']} executed, traps {s['traps_refused']}/"
               f"{s['traps']} refused")
+    if s.get("timeouts"):
+        line += f", {s['timeouts']} timed out"
     if s["shape_drift"]:
         line += f", {s['shape_drift']} shape drift"
     if s["answered_traps"]:
@@ -687,6 +744,9 @@ def compare_reports(baseline, current) -> Dict[str, List[str]]:
                                f"argument")
         if b.get("execute") == "ok" and c.get("execute") == "error":
             out["fail"].append(f"{name}: execution error now "
+                               f"({c.get('reason')})")
+        if b.get("execute") in ("ok", "empty") and c.get("execute") == "timeout":
+            out["fail"].append(f"{name}: execution timed out "
                                f"({c.get('reason')})")
         if b.get("execute") == "ok" and c.get("execute") == "empty":
             out["warn"].append(f"{name}: returned no results this run")

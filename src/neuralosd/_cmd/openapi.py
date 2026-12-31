@@ -54,15 +54,10 @@ def _openapi_from_menu(menu, title):
     from ..openapi_api import envelope_properties
     env_props = envelope_properties()
     env_props.pop("$ref", None)
+    from ..openapi_api import _schemas
+    _fresh = _schemas()["Freshness"]
     components = {
-        "Freshness": {
-            "type": "object",
-            "properties": {
-                "state": {"type": "string",
-                          "enum": ["fresh", "stale", "unknown"]},
-                "age_seconds": {"type": ["integer", "null"]},
-                "max_age_s": {"type": ["integer", "null"]},
-                "checked_at": {"type": "string"}}},
+        "Freshness": _fresh,
         "AuditRef": {"type": "object", "properties": {
             "seq": {"type": "integer"}, "hash": {"type": "string"}}},
         "Suggestion": {"type": "object", "properties": {

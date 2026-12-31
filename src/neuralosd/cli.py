@@ -225,6 +225,13 @@ def build_parser():
                        help="pagination cursor from a previous truncated reply")
     p_ask.add_argument("--explain-cost", action="store_true",
                        help="include response cost/byte/row metadata")
+    p_ask.add_argument("--refresh", "--no-cache", dest="refresh",
+                       action="store_true",
+                       help="ignore the ask cache and re-run the probe "
+                            "(updates the cache with the fresh answer)")
+    p_ask.add_argument("--refuse-stale", action="store_true",
+                       help="refuse (exit 2, refusal_reason=stale_data) when "
+                            "freshness_gate is stale instead of answering")
     _add_auto_args(p_ask)
     p_ask.add_argument("question", nargs="*")
 
@@ -242,6 +249,9 @@ def build_parser():
                          help="Load the on-device model as a fallback")
     p_serve.add_argument("--strict", action="store_true",
                          help="Refuse answers that would drop a filter")
+    p_serve.add_argument("--refuse-stale", action="store_true",
+                         help="Refuse (HTTP 422, refusal_reason=stale_data) "
+                              "answers whose freshness_gate is stale")
     p_serve.add_argument("--api-key",
                          help="API key (default lab key 'neuralosd'; "
                               "override in production)")
@@ -323,6 +333,15 @@ def build_parser():
                           help="audit ledger for this replay (default: "
                                "ask_audit.selftest.jsonl — the user ledger is "
                                "never touched by self-test traffic)")
+    p_golden.add_argument("--max-seconds", type=float, default=None,
+                          metavar="S",
+                          help="overall wall-clock cap for the replay; cases "
+                               "past the cap are reported as TIMEOUT and the "
+                               "run exits non-zero")
+    p_golden.add_argument("--case-timeout", type=float, default=None,
+                          metavar="S",
+                          help="per-case probe timeout in seconds (overrides "
+                               "ProbeMeta.timeout_s and the 60s default)")
 
     # truth
     p_truth = sub.add_parser("truth", help="Run truth oracle")
@@ -346,6 +365,10 @@ def build_parser():
                        help="name=question override for a caged probe "
                             "(repeatable)")
     p_shp.add_argument("--json", action="store_true")
+    p_shp.add_argument("--case-timeout", type=float, default=None,
+                       metavar="S",
+                       help="per-probe execution timeout in seconds "
+                            "(overrides ProbeMeta.timeout_s and the default)")
 
     # eval
     p_ev = sub.add_parser(
@@ -357,6 +380,13 @@ def build_parser():
     p_ev.add_argument("--budget", type=float, default=60.0,
                       help="seconds allowed for --execute across all probes "
                            "(default 60)")
+    p_ev.add_argument("--max-seconds", type=float, default=None, metavar="S",
+                      help="hard overall cap for --execute; probes left after "
+                           "the cap are reported as timeout")
+    p_ev.add_argument("--case-timeout", type=float, default=None,
+                      metavar="S",
+                      help="per-probe execution timeout in seconds "
+                           "(overrides ProbeMeta.timeout_s and the default)")
     p_ev.add_argument("--question", action="append", default=None,
                       help="name=question override for a caged probe "
                            "(repeatable)")

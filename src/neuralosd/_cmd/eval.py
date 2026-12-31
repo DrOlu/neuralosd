@@ -24,7 +24,7 @@ def _table(report):
             lines.append(f"    reason: {p['reason']}")
         if p.get("args_error"):
             lines.append(f"    args: {p['args_error']}")
-        if p.get("execute") == "error" or p.get("shape") == "drift":
+        if p.get("execute") in ("error", "timeout") or p.get("shape") == "drift":
             lines.append(f"    {p.get('reason') or ''}".rstrip())
             for line in p.get("shape_drift") or []:
                 lines.append(f"    shape: {line}")
@@ -78,7 +78,9 @@ def run(a):
             check_questions=checks,
             paraphrase=bool(getattr(a, "paraphrase", False)),
             suites=suites,
-            stability=int(getattr(a, "stability", 0) or 0))
+            stability=int(getattr(a, "stability", 0) or 0),
+            max_seconds=getattr(a, "max_seconds", None),
+            case_timeout=getattr(a, "case_timeout", None))
     except ValueError as exc:
         raise SystemExit(f"error: {exc}")
     if drift is not None:

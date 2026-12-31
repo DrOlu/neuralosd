@@ -471,6 +471,9 @@ def _activity_and_freshness(instance_dir: str) -> Dict[str, Any]:
         "max_age_s": stored.get("max_age_s"),
         "checked_at": last_checked,
     }
+    for _gk in ("grace_s", "grace_until"):
+        if stored.get(_gk) is not None:
+            fresh[_gk] = stored[_gk]
     # Re-evaluate the age against now where a timestamp/max_age is known so a
     # fleet page does not show a month-old answer as fresh.
     if data_as_of:
@@ -488,6 +491,11 @@ def _activity_and_freshness(instance_dir: str) -> Dict[str, Any]:
                 fresh["state"] = "fresh"
             if computed.get("age_seconds") is not None:
                 fresh["age_seconds"] = computed["age_seconds"]
+            for _gk in ("grace_s", "grace_until"):
+                if computed.get(_gk) is not None:
+                    fresh[_gk] = computed[_gk]
+                elif _gk in fresh:
+                    fresh.pop(_gk, None)
             fresh["checked_at"] = computed.get("checked_at") or last_checked
             last_checked = fresh["checked_at"]
         except Exception:

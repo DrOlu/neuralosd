@@ -1755,3 +1755,39 @@ Every subcommand accepts standard flags. See `neuralosd <command> --help`.
   `audit: {seq, hash}` linked to the `ask_audit.jsonl` row; `ask_id` is the
   audit idempotency key. Refusals add `suggestions` for
   `no_probe_matches`/`below_floor`/`low_coverage`.
+
+
+## Cache, timeout, timestamp and stale-policy additions (3.11.43)
+
+- `normalize_timestamps(value, tz=...)` — exported from `neuralosd`; requires
+  an explicit timezone (`UTC`, `+HH:MM`, `-HHMM`, IANA zone or `tzinfo`) and
+  recursively rewrites naive `YYYY-MM-DD HH:MM:SS`/ISO tokens to ISO-8601
+  with the offset; aware timestamps/date-only values are untouched; missing
+  or invalid `tz` raises `ValueError`.
+- `freshness_from_days(..., grace_s=None)` / `require_fresh_day(...,
+  now=None, grace_s=0)` / `assert_day_is_today(..., now=None, grace_s=0)` —
+  day-granularity grace window until local midnight + `grace_s`; `freshness`
+  gains `grace_s`/`grace_until` only when `grace_s > 0`.
+- `Router(..., cache_when_stale="refresh"|"serve", refuse_stale=False,
+  clock=None)` — stale-cache policy, optional stale refusal and an injectable
+  aware clock. `Router.ask(..., timeout_s=None, refuse_stale=None)` adds a
+  per-call timeout override and per-call stale policy.
+- `Router.code_hash` — SHA-256 over sorted instance `*.py` sources (excluding
+  caches/audit/backups/scaffolding), included in the ask cache key, cache
+  entries and envelopes. Cache entries add `host`, `instance_path_hash` and
+  `code_hash`.
+- `REFUSAL_REASONS` gains additive `stale_data`; stale refusal envelopes keep
+  `freshness`/`data_as_of` and add `stale_probe`.
+- `lint.scan_naive_timestamps_source(instance_dir)` — source-aware
+  `naive_timestamp` findings (literal naive timestamps, `.strftime`/f-string
+  datetime formats without `%z`/`%Z`) with `source: "python"`, relative
+  `path`, `line`, `col`.
+- `Router.ask` / `eval._execute` / `shapes` enforce per-probe timeouts
+  (`ProbeMeta.timeout_s` > router `probe_timeout_s`/`NEURALOSD_PROBE_TIMEOUT_S`
+  > 60 s) with `--case-timeout`/`--max-seconds` caps on golden/eval and
+  `--case-timeout` on shapes; `ProbeTimeoutError` and
+  `_call_probe_timeout(fn, kwargs, timeout_s, probe_name)` are reusable.
+- `models` / `--refresh` / `--refuse-stale` on `ask`, `serve --refuse-stale`,
+  `--max-seconds`/`--case-timeout` on `golden`/`eval`, `--case-timeout` on
+  `shapes`; OpenAPI adds `code_hash`, `stale_probe`, `grace_s`, `grace_until`,
+  `refresh` and the `stale_data` refusal description.

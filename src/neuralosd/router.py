@@ -10,10 +10,12 @@ it empty even on success); results are the only gate.
 import base64
 import collections
 import copy
+import datetime as _dt
 import hashlib
 import json
 import os
 import re
+import socket
 import sys
 import threading
 import time
@@ -113,6 +115,58 @@ class ProbeTimeoutError(Exception):
         self.timeout_s = float(timeout_s)
         super().__init__(f"probe {probe_name} timed out after "
                          f"{self.timeout_s:g}s")
+
+
+# Files that are runtime scaffolding, not probe code; edits to them do not
+# change what a probe returns. Backup/temp/cache files are always excluded.
+_CODE_SKIP_FILES = frozenset({
+    "_pump.py", "_selftest.py", "_start.py", "_channel_probe.py",
+})
+_CODE_SKIP_DIRS = frozenset({"__pycache__", ".git", ".agentic", "tests",
+                             "node_modules"})
+
+
+def _code_source_files(instance_dir: str):
+    """Sorted (relpath, abspath) of instance Python sources for code_hash."""
+    if not instance_dir or not os.path.isdir(instance_dir):
+        return []
+    root = os.path.abspath(instance_dir)
+    found = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(
+            d for d in dirnames
+            if d not in _CODE_SKIP_DIRS and not d.startswith("."))
+        for name in sorted(filenames):
+            if not name.endswith(".py"):
+                continue
+            if name in _CODE_SKIP_FILES:
+                continue
+            if (".bak" in name or name.endswith((".orig", ".tmp", "~"))
+                    or name.startswith(".#")):
+                continue
+            full = os.path.join(dirpath, name)
+            if not os.path.isfile(full):
+                continue
+            rel = os.path.relpath(full, root).replace(os.sep, "/")
+            found.append((rel, full))
+    found.sort(key=lambda x: x[0])
+    return found
+
+
+def _code_fingerprint(instance_dir: str) -> str:
+    """sha256 over sorted *.py sources in the instance dir (edit -> new hash)."""
+    h = hashlib.sha256()
+    for rel, full in _code_source_files(instance_dir):
+        h.update(rel.encode("utf-8"))
+        h.update(b"\0")
+        try:
+            with open(full, "rb") as fh:
+                data = fh.read()
+        except OSError:
+            continue
+        h.update(data)
+        h.update(b"\0")
+    return h.hexdigest()
 
 
 def _cap_result_bytes(results, limit, truncations=None):
@@ -437,6 +491,7 @@ GATE_VERSION = 1
 # cannot drift: a new reason without a version bump is a wire break.
 REFUSAL_REASONS = frozenset({
     "action_intent", "args_not_extractable", "no_probe_matches",
+    "stale_data",
     "low_coverage", "dropped_filter", "out_of_range", "no_results",
     "model_abstained", "invalid_arguments",
     # F8: these three have been returned by Router._gate_decide and written
@@ -1109,7 +1164,10 @@ class Router:
                  refuse_disjunction: Optional[bool] = None,
                  audit_source: str = "user",
                  config_dir: Optional[str] = None,
-                 probe_timeout_s: Optional[float] = None):
+                 probe_timeout_s: Optional[float] = None,
+                 cache_when_stale: Optional[str] = None,
+                 refuse_stale: Optional[bool] = None,
+                 clock: Optional[Callable[[], Any]] = None):
         self.probes = list(probes)
         self.metas = [getattr(p, "_probe") for p in self.probes]
         # Duplicate probe names used to be accepted silently: the menu listed
@@ -1203,6 +1261,27 @@ class Router:
         self._audited_ask_ids: "collections.OrderedDict[str, Dict[str, Any]]" \
             = collections.OrderedDict()
         self._last_freshness: Optional[Dict[str, Any]] = None
+        # Round-2 cache policy / code fingerprint / host identity / clock.
+        raw_cws = (cache_when_stale
+                   if cache_when_stale is not None
+                   else os.environ.get("NEURALOSD_CACHE_WHEN_STALE")
+                   or cfg.get("cache_when_stale") or "refresh")
+        self.cache_when_stale = str(raw_cws).strip().lower()
+        if self.cache_when_stale not in ("refresh", "serve"):
+            self.cache_when_stale = "refresh"
+        if refuse_stale is not None:
+            self.refuse_stale = bool(refuse_stale)
+        else:
+            env_rs = os.environ.get("NEURALOSD_REFUSE_STALE", "")
+            self.refuse_stale = (
+                env_rs.strip().lower() in ("1", "true", "yes", "on")
+                if env_rs != "" else bool(cfg.get("refuse_stale", False)))
+        self._clock = clock
+        self._code_cache_sig = None
+        self._code_cache_value = None
+        # Directory whose Python sources define the menu's probe code.
+        self._code_dir = (os.path.abspath(config_dir) if config_dir
+                          else os.path.dirname(os.path.abspath(audit_file)))
         # Frozen result-shape fingerprints (shapes.py), when the instance
         # recorded them — consumed by the self-test diff and the OpenAPI
         # `results` schema, never by the routing decision.
@@ -1500,6 +1579,8 @@ class Router:
                                   "enum": ["fresh", "stale", "unknown"]},
                         "age_seconds": {"type": ["integer", "null"]},
                         "max_age_s": {"type": ["integer", "null"]},
+                        "grace_s": {"type": "integer"},
+                        "grace_until": {"type": "string"},
                         "checked_at": {"type": "string"}}},
                     "AuditRef": {"type": "object", "properties": {
                         "seq": {"type": "integer"},
@@ -1696,6 +1777,67 @@ class Router:
             return True
         return False
 
+    def _now_dt(self) -> _dt.datetime:
+        """Clock seam for freshness/time checks (must be timezone-aware)."""
+        if self._clock is None:
+            return utc_now()
+        value = self._clock()
+        if not isinstance(value, _dt.datetime):
+            raise TypeError("router clock must return a timezone-aware datetime")
+        if value.tzinfo is None or value.tzinfo.utcoffset(value) is None:
+            raise ValueError("router clock returned a naive datetime")
+        return value
+
+    @property
+    def code_hash(self) -> str:
+        """Source fingerprint of this instance's probe code (mtime-cached)."""
+        sig = []
+        for rel, full in _code_source_files(self._code_dir):
+            try:
+                st = os.stat(full)
+                sig.append((rel, st.st_mtime_ns, st.st_size))
+            except OSError:
+                sig.append((rel, 0, -1))
+        sig_t = tuple(sig)
+        if sig_t == self._code_cache_sig and self._code_cache_value is not None:
+            return self._code_cache_value
+        value = _code_fingerprint(self._code_dir)
+        self._code_cache_sig = sig_t
+        self._code_cache_value = value
+        return value
+
+    @staticmethod
+    def _cache_host() -> str:
+        return os.environ.get("NEURALOSD_CACHE_HOST") or socket.gethostname()
+
+    def _cache_instance_path_hash(self) -> str:
+        base = (self.config_dir or self.state_dir
+                or os.path.dirname(os.path.abspath(self.audit_file)) or ".")
+        real = os.path.realpath(base)
+        return hashlib.sha256(real.encode("utf-8", "replace")).hexdigest()[:16]
+
+    def _cache_identity(self) -> Dict[str, str]:
+        return {"host": self._cache_host(),
+                "instance_path_hash": self._cache_instance_path_hash()}
+
+    def _stale_refusal(self, env: Dict[str, Any], probe_name: Any):
+        """Refuse a stale answer under --refuse-stale (still carries reason)."""
+        out = dict(env)
+        out.pop("audit", None)
+        out.update({
+            "mode": "refused",
+            "probe": None,
+            "refusal_reason": "stale_data",
+            "error": (
+                f"refused (stale_data): probe {probe_name!r} returned stale "
+                f"data (data_as_of={env.get('data_as_of')!r}, "
+                f"max_age_s={env.get('freshness', {}).get('max_age_s')!r})"),
+            "results": None,
+            "stale_probe": probe_name,
+        })
+        self._audit(out)
+        raise NoResults(out)
+
     def _refuse(self, ask_id, ts, question, normalized, reason, retrieved=None,
                 extra=None):
         """Build, audit and raise a refusal envelope with its score vector."""
@@ -1775,9 +1917,11 @@ class Router:
     def _normalize(self, q):
         return normalize_possessive(q, self._normalize_vocab)
 
-    def _key(self, normalized):
-        return hashlib.sha1((normalized.lower() + "|" +
-                             self.menu_version).encode()).hexdigest()
+    def _key(self, normalized, include_code=True):
+        basis = normalized.lower() + "|" + self.menu_version
+        if include_code:
+            basis += "|" + self.code_hash
+        return hashlib.sha1(basis.encode()).hexdigest()
 
     # -- probe-result cache: same call, same answer ------------------------
     def _result_key(self, meta, kwargs):
@@ -1793,7 +1937,8 @@ class Router:
             blob = json.dumps(kwargs, sort_keys=True, default=str)
         except (TypeError, ValueError):
             return None
-        one = f"{meta.name}|{blob}|{self.menu_version}|{bool(self.pii_mask)}"
+        one = (f"{meta.name}|{blob}|{self.menu_version}|{self.code_hash}|"
+               f"{bool(self.pii_mask)}")
         return hashlib.sha1(one.encode()).hexdigest()
 
     def _result_cache_get(self, key, ttl=None):
@@ -1888,7 +2033,20 @@ class Router:
             e = c.get(key)
             if not isinstance(e, dict):
                 return None
+            # Host/instance identity (T3): a cache file copied from another
+            # host or instance path is a miss, never another deployment's data.
+            identity = self._cache_identity()
+            if e.get("host") is not None and e.get("host") != identity["host"]:
+                return None
+            iph = e.get("instance_path_hash")
+            if iph is not None and iph != identity["instance_path_hash"]:
+                return None
             if e.get("menu_version") != self.menu_version:
+                return None
+            # Probe-code fingerprint (T1): legacy entries without code_hash
+            # keep loading for back-compat; new entries must match current code.
+            if e.get("code_hash") is not None and \
+                    e.get("code_hash") != self.code_hash:
                 return None
             if not isinstance(e.get("payload"), dict):
                 return None
@@ -1951,11 +2109,22 @@ class Router:
             # file). Nothing migrates or rewrites legacy entries here beyond
             # dropping them on the next write; existing files keep loading.
             now = time.time()
+            identity = self._cache_identity()
+            current_code = self.code_hash
             live = {}
             for k, v in c.items():
                 if not isinstance(v, dict):
                     continue
+                if v.get("host") is not None and \
+                        v.get("host") != identity["host"]:
+                    continue
+                if v.get("instance_path_hash") is not None and \
+                        v.get("instance_path_hash") != identity["instance_path_hash"]:
+                    continue
                 if v.get("menu_version") != self.menu_version:
+                    continue
+                if v.get("code_hash") is not None and \
+                        v.get("code_hash") != current_code:
                     continue
                 try:
                     v_probe = ((v.get("payload") or {}).get("probe")
@@ -1980,6 +2149,9 @@ class Router:
             c = live
             c[key] = {"ts": now, "menu_version": self.menu_version,
                       "ttl": ttl, "cached_at": iso8601_timestamp(now),
+                      "host": identity["host"],
+                      "instance_path_hash": identity["instance_path_hash"],
+                      "code_hash": current_code,
                       "freshness_contract": dict(freshness_contract or {}),
                       "payload": env}
             tmp = f"{self.cache_file}.{os.getpid()}.{threading.get_ident()}.tmp"
@@ -2127,7 +2299,7 @@ class Router:
         self._audit_state[ledger] = state
         return state
 
-    def _audit(self, rec):
+    def _audit(self, rec, freshness_contract=None):
         """Write one audited row, stamp verification/time and return linkage.
 
         The envelope's `audit` reference (`seq`, `hash`) is attached only when
@@ -2142,6 +2314,8 @@ class Router:
         rec.setdefault("ts_utc", iso8601_timestamp(rec.get("ts")))
         rec.setdefault("checked_utc", now_iso)
         rec.setdefault("checked_at", rec["checked_utc"])
+        if "code_hash" not in rec:
+            rec["code_hash"] = self.code_hash
         fresh = rec.get("freshness")
         if not isinstance(fresh, dict):
             rec["freshness"] = {"state": "unknown", "age_seconds": None,
@@ -2155,6 +2329,8 @@ class Router:
                       or _PLUGIN_CONTEXT.get() or {})
         stored_input = {**provenance, **fields, **rec,
                         "source": rec.get("source") or src}
+        if isinstance(freshness_contract, dict) and freshness_contract:
+            stored_input["freshness_contract"] = dict(freshness_contract)
         try:
             from . import metrics as _metrics
             _metrics.record(rec)
@@ -2498,9 +2674,14 @@ class Router:
 
     # -- public ask --------------------------------------------------------
     def ask(self, question: str, k: int = 8, full: bool = False,
-            use_cache: bool = True) -> Dict[str, Any]:
+            use_cache: bool = True,
+            timeout_s: Optional[float] = None,
+            refuse_stale: Optional[bool] = None) -> Dict[str, Any]:
         t0 = time.time()
         ask_id = uuid.uuid4().hex[:12]
+        code_hash = self.code_hash
+        effective_refuse_stale = (self.refuse_stale if refuse_stale is None
+                                  else bool(refuse_stale))
         # A non-string question raised AttributeError deep inside normalisation
         # ("'NoneType' object has no attribute 'strip'"). Say what is wrong.
         if not isinstance(question, str):
@@ -2519,45 +2700,65 @@ class Router:
             self._refuse(ask_id, time.time(), question, normalized,
                          "action_intent")
 
+        force_fresh = False
         # A per-request PII policy makes the masked payload request-scoped;
         # never read or write the question cache under one.
         cache_ok = use_cache and _PII_POLICY.get() is None
         if cache_ok:
             hit = self._cache_load(key)
+            if hit is None:
+                # Back-compat (T8): pre-3.11.43 cache entries were keyed
+                # without code_hash. Look there once; if found, _cache_load
+                # still applies host/path checks when the entry carries them.
+                hit = self._cache_load(self._key(normalized, include_code=False))
             if hit:
-                env = dict(hit["payload"])
-                now_dt = utc_now()
-                old_fresh = env.get("freshness") if isinstance(
-                    env.get("freshness"), dict) else {}
+                cand = dict(hit["payload"])
+                now_dt = self._now_dt()
+                old_fresh = cand.get("freshness") if isinstance(
+                    cand.get("freshness"), dict) else {}
                 contract = hit.get("freshness_contract")
                 if not isinstance(contract, dict):
                     contract = {"max_age_s": old_fresh.get("max_age_s"),
                                 "kind": "timestamp"}
-                if env.get("data_as_of") is not None:
+                if cand.get("data_as_of") is not None:
                     _dao, _df, _dw = _freshness_envelope(
-                        None, {**contract, "data_as_of": env.get("data_as_of")},
+                        None, {**contract, "data_as_of": cand.get("data_as_of")},
                         now=now_dt)
-                    env["data_as_of"] = _dao
-                    env["freshness"] = _df
+                    cand["data_as_of"] = _dao
+                    cand["freshness"] = _df
                 else:
-                    env["freshness"] = {
+                    cand["freshness"] = {
                         "state": "unknown", "age_seconds": None,
                         "max_age_s": contract.get("max_age_s"),
                         "checked_at": iso8601(now_dt)}
-                cached_ts = float(hit.get("ts") or 0) or time.time()
-                env.update({
-                    "ask_id": ask_id, "cached": True,
-                    "cached_at": hit.get("cached_at")
-                    or iso8601_timestamp(cached_ts),
-                    "age_s": max(0, int(round(time.time() - cached_ts))),
-                    "question": question, "normalized": normalized,
-                    "ts": time.time(),
-                    "checked_utc": iso8601(now_dt),
-                    "checked_at": iso8601(now_dt),
-                    "latency_ms": int((time.time() - t0) * 1000)})
-                env.pop("audit", None)
-                self._audit(env)
-                return env
+                # T2: a cached answer whose re-evaluated freshness is stale
+                # is re-executed by default (cache_when_stale=refresh).
+                if (cand["freshness"].get("state") == "stale"
+                        and self.cache_when_stale == "refresh"):
+                    hit = None
+                    force_fresh = True
+                else:
+                    cached_ts = float(hit.get("ts") or 0) or time.time()
+                    cand.update({
+                        "ask_id": ask_id, "cached": True,
+                        "code_hash": code_hash,
+                        "cached_at": hit.get("cached_at")
+                        or iso8601_timestamp(cached_ts),
+                        "age_s": max(0, int(round(time.time() - cached_ts))),
+                        "question": question, "normalized": normalized,
+                        "ts": time.time(),
+                        "ts_utc": iso8601_timestamp(time.time()),
+                        "checked_utc": iso8601(now_dt),
+                        "checked_at": iso8601(now_dt),
+                        "latency_ms": int((time.time() - t0) * 1000)})
+                    cand.pop("audit", None)
+                    if (effective_refuse_stale
+                            and cand["freshness"].get("state") == "stale"):
+                        self._stale_refusal(cand, cand.get("probe"))
+                    self._audit(
+                        cand,
+                        freshness_contract=hit.get("freshness_contract"))
+                    return cand
 
         retrieved = self._retrieve(normalized, k)
 
@@ -2755,15 +2956,19 @@ class Router:
                     raise exc
                 mode = "deterministic"
                 used_probe = _meta.name
-                timeout_s = (getattr(_meta, "timeout_s", None)
-                             if getattr(_meta, "timeout_s", None) is not None
-                             else self.probe_timeout_s)
+                if timeout_s is not None:
+                    _eff_timeout = max(0.0, float(timeout_s))
+                elif getattr(_meta, "timeout_s", None) is not None:
+                    _eff_timeout = max(0.0, float(_meta.timeout_s))
+                else:
+                    _eff_timeout = self.probe_timeout_s
 
-                def timed_fn(_fn=fn, _pname=_meta.name, _to=timeout_s, **kw):
+                def timed_fn(_fn=fn, _pname=_meta.name, _to=_eff_timeout, **kw):
                     return _call_probe_timeout(_fn, kw, _to, _pname)
                 try:
                     r, probe_cached, result_trunc = self._run_probe_cached(
-                        self._result_key(_meta, kwargs) if use_cache else None,
+                        self._result_key(_meta, kwargs)
+                        if (use_cache and not force_fresh) else None,
                         timed_fn, kwargs,
                         ttl=getattr(_meta, "cache_ttl_s", None))
                     if isinstance(r, dict):
@@ -2895,7 +3100,7 @@ class Router:
             freshness_contract.update(used_meta.freshness)
         if isinstance(metadata.get("freshness"), dict):
             freshness_contract.update(metadata["freshness"])
-        now_dt = utc_now()
+        now_dt = self._now_dt()
         data_as_of, freshness, fwarn = _freshness_envelope(
             used_meta, metadata.get("freshness"), now=now_dt)
         warnings: List[Dict[str, Any]] = []
@@ -2951,6 +3156,7 @@ class Router:
                "checked_utc": checked_iso, "checked_at": checked_iso,
                "question": question, "normalized": normalized,
                "probe": used_probe, "menu_version": self.menu_version,
+               "code_hash": code_hash, "cached": False,
                "mode": mode, "confidence": conf,
                "latency_ms": int((time.time() - t0) * 1000),
                "freshness": freshness,
@@ -3001,7 +3207,10 @@ class Router:
             self._audit(env)
             raise NoResults(env)
 
-        self._audit(env)
+        if (effective_refuse_stale
+                and freshness.get("state") == "stale"):
+            self._stale_refusal(env, used_probe)
+        self._audit(env, freshness_contract=freshness_contract)
         # Never cache a failure. Errors here are usually environmental and
         # fixable (a missing library, a DB that was down, a timeout); caching
         # one for the whole TTL means the user installs the missing piece,
@@ -3147,8 +3356,18 @@ def _freshness_envelope(meta=None, raw=None, now=None):
         except (TypeError, ValueError):
             warnings.append("invalid freshness.max_age_s ignored")
             max_age_s = None
+    grace_s = 0
+    if combined.get("grace_s") is not None:
+        try:
+            grace_s = int(combined["grace_s"])
+            if grace_s < 0:
+                raise ValueError
+        except (TypeError, ValueError):
+            warnings.append("invalid freshness.grace_s ignored")
+            grace_s = 0
     raw_asof = combined.get("data_as_of")
     data_as_of, age, state = None, None, "unknown"
+    grace_until_dt = None
     if raw_asof is not None:
         try:
             dt = parse_iso8601(raw_asof)
@@ -3160,10 +3379,25 @@ def _freshness_envelope(meta=None, raw=None, now=None):
                 kind = "timestamp"
             if kind == "day":
                 tzinfo = _resolve_tz(combined.get("timezone") or "UTC")
-                same_day = (dt.astimezone(tzinfo).date()
-                            == now.astimezone(tzinfo).date())
+                local_now = now.astimezone(tzinfo)
+                day = dt.astimezone(tzinfo).date()
+                today = local_now.date()
+                midnight = _dt.datetime.combine(
+                    today, _dt.time.min, tzinfo=tzinfo)
+                if grace_s > 0:
+                    grace_until_dt = midnight + _dt.timedelta(seconds=grace_s)
+                same_day = day == today
+                grace_active = bool(
+                    grace_until_dt is not None
+                    and day == today - _dt.timedelta(days=1)
+                    and local_now < grace_until_dt)
                 within = max_age_s is None or age <= max_age_s
-                state = "fresh" if same_day and within else "stale"
+                if same_day:
+                    state = "fresh" if within else "stale"
+                elif grace_active:
+                    state = "fresh"
+                else:
+                    state = "stale"
             elif max_age_s is not None:
                 state = "fresh" if age <= max_age_s else "stale"
         except (TypeError, ValueError):
@@ -3171,6 +3405,9 @@ def _freshness_envelope(meta=None, raw=None, now=None):
             data_as_of, age, state = None, None, "unknown"
     fresh = {"state": state, "age_seconds": age,
              "max_age_s": max_age_s, "checked_at": checked_at}
+    if grace_until_dt is not None:
+        fresh["grace_s"] = grace_s
+        fresh["grace_until"] = iso8601(grace_until_dt)
     return data_as_of, fresh, warnings
 
 

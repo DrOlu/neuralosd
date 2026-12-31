@@ -296,6 +296,7 @@ The declaration is enforced, not advisory. Since 3.11.0 the runtime:
   `confirm=True` always pauses without a store and multi-instance serving gains
   an authenticated confirmation route; `neuralosd nah test` dispatch fixed.
   See [changelog](docs/changelog.md).
+- **cache correctness, refresh, timeouts, timestamp hygiene, day grace and stale policy** (3.11.43): probe-source `code_hash` is part of the ask cache key, cache entries and envelopes (an edited probe always re-executes); cache entries carry host and instance-path identity so a copied cache is ignored; `ask --refresh/--no-cache` and HTTP `refresh: true` / `?refresh=1` force a cache bypass; stale cached answers are auto-refreshed by default (`cache_when_stale=refresh`, or `serve` marked stale); per-probe timeouts are enforced in ask, serve, golden, eval and shapes with `--max-seconds`/`--case-timeout` caps and clear `TIMEOUT`/`timeout` reporting; `normalize_timestamps(value, tz=...)` normalizes naive DB-helper strings (`fetched_utc`/`db_now`) and `neuralosd lint` flags naive source formatting with the shared `naive_timestamp` code; day freshness supports `grace_s` with `grace_until` and an injectable `clock`; optional `--refuse-stale`/`NEURALOSD_REFUSE_STALE=1` returns `refusal_reason: "stale_data"` (exit 2 / HTTP 422) while preserving `freshness`/`data_as_of`; OpenAPI and fleet health updated. See [freshness](docs/freshness.md).
 - **freshness, envelope and integration upgrades** (3.11.42): probes can declare
   `freshness=` or return reserved `_freshness`/`_summary` metadata; envelopes
   carry `data_as_of`, `freshness.state` (`fresh`/`stale`/`unknown`),
@@ -342,9 +343,18 @@ def availability_today():
 ```
 
 The envelope promotes `data_as_of`, `freshness` (`state`, `age_seconds`,
-`max_age_s`, `checked_at`), `verification.freshness_gate`, `summary` and
-`headline`, and strips reserved keys from results. `neuralosd instances
---health --json` and `GET /v1/instances` report fleet health/freshness. See
+`max_age_s`, `checked_at`, optional `grace_s`/`grace_until`),
+`verification.freshness_gate`, `summary` and `headline`, and strips reserved
+keys from results. Cache hits/entries carry `code_hash`, host/path identity,
+`cached`, `cached_at`, `checked_at` and `age_s`; `ask --refresh` (or HTTP
+`refresh: true` / `?refresh=1`) forces a re-run; stale cached answers refresh
+automatically. `--refuse-stale` returns `refusal_reason: "stale_data"` with
+the freshness preserved. `normalize_timestamps(value, tz=...)` turns naive
+DB-helper values (`fetched_utc`, `db_now`) into ISO-8601 with an explicit
+offset; `neuralosd lint` flags naive timestamp formatting in source. Probes
+run under per-probe timeouts in ask/serve/golden/eval/shapes, with
+`--max-seconds`/`--case-timeout` caps. `neuralosd instances --health --json`
+and `GET /v1/instances` report fleet health/freshness. See
 [freshness](docs/freshness.md).
 
 ## Agent loops (durable plans, guardrails, approvals)

@@ -148,7 +148,9 @@ class Instance:
         return lint_menu(self.menu, top=top, max_triggers=max_triggers)
 
     def golden_run(self, golden: Dict, base_port: Optional[int] = None,
-                   audit_file: Optional[str] = None):
+                   audit_file: Optional[str] = None,
+                   max_seconds: Optional[float] = None,
+                   case_timeout: Optional[float] = None):
         """Run every golden question through the router, positives and TRAPS.
 
         A positive item declares the probe that must answer it:
@@ -174,7 +176,9 @@ class Instance:
         with selftest_ledger(self, audit_file=audit_file) as target:
             if audit_file:
                 print(f"audit rows -> {target}")
-            return self._golden_run(golden, base_port=base_port)
+            return self._golden_run(golden, base_port=base_port,
+                                    max_seconds=max_seconds,
+                                    case_timeout=case_timeout)
 
     def _shape_drift_for(self, env):
         """(drift, notes) for one answered envelope against the freeze.
@@ -189,10 +193,15 @@ class Instance:
             return [], []
         return diff_shapes(expected, fingerprint(env["results"]))
 
-    def _golden_run(self, golden: Dict, base_port: Optional[int] = None):
+    def _golden_run(self, golden: Dict, base_port: Optional[int] = None,
+                    max_seconds: Optional[float] = None,
+                    case_timeout: Optional[float] = None):
+        import time as _time
+        started = _time.time()
         correct = refused_ok = answered_trap = wrong = refused_wrong = 0
         value_checked = wrong_values = 0
         shape_drift = shape_notes = 0
+        timeouts = 0
         skipped = 0
         failed_cases = []
         total = len(golden.get("items", []))
@@ -200,6 +209,14 @@ class Instance:
             q = item.get("q")
             wants_refusal = bool(item.get("expect_refusal"))
             want_reason = item.get("refusal_reason")
+            if (max_seconds is not None
+                    and (_time.time() - started) >= float(max_seconds)):
+                timeouts += 1
+                wrong += 1
+                failed_cases.append(q)
+                print(f"TIMEOUT  {q!r} [max-seconds {float(max_seconds):g} "
+                      f"exceeded]")
+                continue
             # provenance: positives are "golden", traps are "trap" — so a
             # self-test ledger can be audited by source the same way the user
             # ledger can
@@ -208,7 +225,26 @@ class Instance:
                     # a bank replay is a VERIFICATION: it must exercise the real
                     # code path, never the ask cache (a cached answer would let a
                     # broken probe pass on the strength of its old, correct self)
-                    env = self.ask(q, use_cache=False)
+                    _ask_kw = {"use_cache": False}
+                    _base_to = case_timeout
+                    if _base_to is None:
+                        _meta = next(
+                            (m for m in self.router.metas
+                             if m.name == item.get("expect_probe")), None)
+                        if (_meta is not None
+                                and getattr(_meta, "timeout_s", None)
+                                is not None):
+                            _base_to = float(_meta.timeout_s)
+                        else:
+                            _base_to = float(self.router.probe_timeout_s)
+                    if max_seconds is not None:
+                        _rem = max(0.0, float(max_seconds)
+                                   - (_time.time() - started))
+                        _base_to = (min(float(_base_to), _rem)
+                                    if _base_to else _rem)
+                    if _base_to is not None:
+                        _ask_kw["timeout_s"] = float(_base_to)
+                    env = self.ask(q, **_ask_kw)
                     probe, refusal_reason = env.get("probe"), env.get("refusal_reason")
                     _res = env.get("results")
                     from .oracles import (error_message,
@@ -218,12 +254,26 @@ class Instance:
                             or bool(results_error_message(_res)))
                     answered = (_res not in (None, [], {})) and not _err
                     error_env = _err
+                    timed_out = bool(env.get("timeout") is True)
                 except NoResults as e:
                     env = getattr(e, "envelope", {}) or {}
                     probe = env.get("probe")
                     refusal_reason = env.get("refusal_reason")
                     answered = False
                     error_env = False
+                    timed_out = bool(env.get("timeout") is True)
+            if timed_out:
+                timeouts += 1
+                wrong += 1
+                failed_cases.append(q)
+                _detail = ""
+                _res = env.get("results") if isinstance(env, dict) else None
+                if isinstance(_res, list) and _res and isinstance(_res[0], dict):
+                    _detail = str(_res[0].get("error") or "")
+                if not _detail:
+                    _detail = str(env.get("error") or "") if isinstance(env, dict) else ""
+                print(f"TIMEOUT  {q!r} -> {probe} [{_detail or 'probe timeout'}]")
+                continue
             if wants_refusal:
                 if not answered and not error_env and (
                         not want_reason or refusal_reason == want_reason):
@@ -316,13 +366,15 @@ class Instance:
                    "value_checked": value_checked,
                    "shape_drift": shape_drift,
                    "shape_notes": shape_notes,
+                   "timeouts": timeouts,
                    "refused_when_should_answer": refused_wrong,
                    "skipped": skipped}
         graded = correct + refused_ok + wrong
         drift_s = f", {shape_drift} shape drift" if shape_drift else ""
+        timeout_s = f", {timeouts} timeout(s)" if timeouts else ""
         print(f"golden: {correct + refused_ok}/{graded} PASS "
               f"({wrong} wrong, {answered_trap} trap(s) confidently answered, "
-              f"{skipped} skipped{drift_s})")
+              f"{skipped} skipped{drift_s}{timeout_s})")
         return summary
 
     def openapi(self, title=None):

@@ -398,7 +398,13 @@ def _load_probes_in_process(probes_py, instance_dir, name):
     mod = importlib.util.module_from_spec(spec)
     sys.modules[modname] = mod
     before = frozenset(sys.modules)
-    spec.loader.exec_module(mod)
+    # Compile the CURRENT source directly instead of SourceFileLoader's
+    # bytecode cache: an edit within the same mtime second and the same file
+    # size can otherwise execute a stale __pycache__ copy (and the code_hash
+    # fingerprint would say the code changed while the old function runs).
+    with open(probes_py, "rb") as _fh:
+        _source = importlib.util.decode_source(_fh.read())
+    exec(compile(_source, probes_py, "exec"), mod.__dict__)
 
     # An instance's sibling modules (bridge.py, models.py, ...) import under
     # BARE names, so the second instance loaded in one process would silently

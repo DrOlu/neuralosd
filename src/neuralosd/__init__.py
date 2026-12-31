@@ -6,7 +6,7 @@ One pip install. Two sandbox backends (BoxLite, Microsandbox). Any data
 source. Offline. On CPU. With verification gates, audit trail, and
 deterministic routing.
 """
-__version__ = "3.11.42"
+__version__ = "3.11.43"
 
 _DOCS = {
     "usage": "neuralOS usage and operations guide",
@@ -53,7 +53,8 @@ def docs(topic: str = None) -> str:
 from .probe import (probe, enum_arg, pattern_arg, int_arg, ProbeMeta,
                     iso8601, utc_now_iso, freshness_from_days,
                     freshness_from_timestamp, require_fresh_day,
-                    assert_day_is_today, StaleDataError)
+                    assert_day_is_today, StaleDataError,
+                    normalize_timestamps)
 from .router import Router, NoResults
 from .instance import Instance
 from .chains import ChainRunner, chain, ChainError
@@ -70,5 +71,5 @@ __all__ = [
     "TriggerLinter",
     "iso8601", "utc_now_iso", "freshness_from_days",
     "freshness_from_timestamp", "require_fresh_day",
-    "assert_day_is_today", "StaleDataError",
+    "assert_day_is_today", "StaleDataError", "normalize_timestamps",
 ]

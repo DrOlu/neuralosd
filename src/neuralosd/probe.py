@@ -158,8 +158,92 @@ def newest_day(days: Any, key: str = "date") -> Optional[_dt.date]:
     return best
 
 
+_NAIVE_TS_TOKEN_RE = re.compile(
+    r"\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?")
+_OFFSET_SUFFIX_RE = re.compile(r"^\s*(?:Z|[+-]\d{2}:?\d{2})(?:\b|$)")
+
+
+def _explicit_tz(tz: Any) -> _dt.tzinfo:
+    """Resolve an EXPLICIT timezone for normalization (never guess)."""
+    if tz is None or (isinstance(tz, str) and not tz.strip()):
+        raise ValueError("an explicit tz is required (e.g. 'UTC' or '+01:00')")
+    if isinstance(tz, _dt.tzinfo):
+        return tz
+    if not isinstance(tz, str):
+        raise ValueError("tz must be a timezone offset/name or tzinfo")
+    text = tz.strip()
+    if re.fullmatch(r"[+-]\d{2}:?\d{2}", text):
+        sign = 1 if text[0] == "+" else -1
+        digits = text[1:].replace(":", "")
+        hours, mins = int(digits[:2]), int(digits[2:])
+        if hours > 23 or mins > 59:
+            raise ValueError(f"invalid timezone offset: {tz!r}")
+        return _dt.timezone(sign * _dt.timedelta(hours=hours,
+                                                 minutes=mins), text)
+    return _resolve_tz(text)
+
+
+def normalize_timestamps(value: Any, tz: Any = None) -> Any:
+    """Rewrite naive "YYYY-MM-DD HH:MM:SS" strings as ISO-8601 with offset.
+
+    `tz` is REQUIRED and explicit (e.g. ``"UTC"``, ``"+01:00"`` or an IANA
+    name) — the helper never guesses a server timezone. Aware timestamps and
+    date-only values are left untouched. Dicts/lists are copied recursively.
+    """
+    tzinfo = _explicit_tz(tz)
+
+    def fix_text(text: str) -> str:
+        if not _NAIVE_TS_TOKEN_RE.search(text):
+            return text
+        out = []
+        last = 0
+        for m in _NAIVE_TS_TOKEN_RE.finditer(text):
+            if _OFFSET_SUFFIX_RE.match(text[m.end():]):
+                continue
+            raw = m.group(0)
+            try:
+                naive = _dt.datetime.fromisoformat(raw.replace(" ", "T"))
+            except ValueError:
+                continue
+            aware = naive.replace(tzinfo=tzinfo)
+            out.append(text[last:m.start()])
+            out.append(_iso_with_offset(aware))
+            last = m.end()
+        if not out:
+            return text
+        out.append(text[last:])
+        return "".join(out)
+
+    def walk(item: Any) -> Any:
+        if isinstance(item, str):
+            return fix_text(item)
+        if isinstance(item, dict):
+            return {k: walk(v) for k, v in item.items()}
+        if isinstance(item, list):
+            return [walk(v) for v in item]
+        if isinstance(item, tuple):
+            return tuple(walk(v) for v in item)
+        return item
+
+    return walk(value)
+
+
+def _grace_ok(newest: Optional[_dt.date], today: _dt.date, now_local: _dt.datetime,
+              grace_s: int) -> bool:
+    if newest is None:
+        return False
+    if newest == today:
+        return True
+    if grace_s > 0 and newest == today - _dt.timedelta(days=1):
+        midnight = _dt.datetime.combine(today, _dt.time.min,
+                                        tzinfo=now_local.tzinfo)
+        return now_local < midnight + _dt.timedelta(seconds=grace_s)
+    return False
+
+
 def freshness_from_days(days: Any, key: str = "date", tz: Any = "UTC",
-                        max_age_s: Optional[int] = None) -> Dict[str, Any]:
+                        max_age_s: Optional[int] = None,
+                        grace_s: Optional[int] = None) -> Dict[str, Any]:
     """Build a probe `_freshness` declaration from day-bucket rows.
 
     The newest `key` value (YYYY-MM-DD) becomes `data_as_of` at local midnight
@@ -179,6 +263,10 @@ def freshness_from_days(days: Any, key: str = "date", tz: Any = "UTC",
            "timezone": _tz_label(tz)}
     if max_age_s is not None:
         out["max_age_s"] = int(max_age_s)
+    if grace_s is not None:
+        if int(grace_s) < 0:
+            raise ValueError("grace_s must be >= 0")
+        out["grace_s"] = int(grace_s)
     return out
 
 
@@ -247,17 +335,28 @@ def _today_for(tz: Any, now: Any = None) -> _dt.date:
 
 
 def assert_day_is_today(days: Any, tz: Any = "UTC", key: str = "date",
-                        now: Any = None) -> bool:
+                        now: Any = None, grace_s: int = 0) -> bool:
     """True when the newest day equals today in `tz`; raises StaleDataError.
 
     Built for probes named/typed "today": a rolling log whose newest bucket is
     not today's local date must not silently present old data as today. Use
     `require_fresh_day` when you prefer returning results marked stale.
     """
+    grace = max(0, int(grace_s or 0))
     newest = newest_day(days, key=key)
-    today = _today_for(tz, now)
-    fr = freshness_from_days(days, key=key, tz=tz)
-    if newest != today:
+    tzinfo = _resolve_tz(tz)
+    if isinstance(now, _dt.datetime):
+        if now.tzinfo is None:
+            raise ValueError("now must be timezone-aware")
+        now_local = now.astimezone(tzinfo)
+    else:
+        today_override = _today_for(tz, now)
+        now_local = _dt.datetime.combine(
+            today_override, _dt.time.min, tzinfo=tzinfo)
+    today = now_local.date()
+    fr = freshness_from_days(days, key=key, tz=tz,
+                             grace_s=grace if grace else None)
+    if not _grace_ok(newest, today, now_local, grace):
         raise StaleDataError(
             "newest day %s is not today (%s) in %s" % (
                 newest.isoformat() if newest else None, today.isoformat(),
@@ -270,8 +369,8 @@ def assert_day_is_today(days: Any, tz: Any = "UTC", key: str = "date",
 
 def require_fresh_day(days: Any, tz: Any = "UTC", key: str = "date",
                       max_age_s: Optional[int] = 86400,
-                      now: Any = None, on_stale: str = "mark"
-                      ) -> Dict[str, Any]:
+                      now: Any = None, on_stale: str = "mark",
+                      grace_s: int = 0) -> Dict[str, Any]:
     """Freshness declaration for a "today" probe.
 
     Returns a `_freshness` dict usable directly in the probe result:
@@ -283,10 +382,23 @@ def require_fresh_day(days: Any, tz: Any = "UTC", key: str = "date",
     """
     if on_stale not in ("mark", "raise"):
         raise ValueError("on_stale must be 'mark' or 'raise'")
+    grace = max(0, int(grace_s or 0))
     newest = newest_day(days, key=key)
-    today = _today_for(tz, now)
-    fr = freshness_from_days(days, key=key, tz=tz, max_age_s=max_age_s)
-    if newest != today and on_stale == "raise":
+    tzinfo = _resolve_tz(tz)
+    if now is None:
+        now_local = _dt.datetime.now(tzinfo)
+    elif isinstance(now, _dt.datetime):
+        if now.tzinfo is None:
+            raise ValueError("now must be timezone-aware")
+        now_local = now.astimezone(tzinfo)
+    else:
+        today_override = _today_for(tz, now)
+        now_local = _dt.datetime.combine(
+            today_override, _dt.time.min, tzinfo=tzinfo)
+    today = now_local.date()
+    fr = freshness_from_days(days, key=key, tz=tz, max_age_s=max_age_s,
+                             grace_s=grace if grace else None)
+    if not _grace_ok(newest, today, now_local, grace) and on_stale == "raise":
         raise StaleDataError(
             "newest day %s is not today (%s) in %s" % (
                 newest.isoformat() if newest else None, today.isoformat(),

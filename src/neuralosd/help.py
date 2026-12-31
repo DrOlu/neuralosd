@@ -250,13 +250,29 @@ the original question and returns its answer with an `auto_extend` receipt.
 `--detail compact|full|auto`, `--fields a,b`, `--limit N`, `--cursor C` and
 `--explain-cost` keep loop-facing envelopes token-efficient and paginatable.
 Answered envelopes also carry freshness (data_as_of, freshness.state,
+freshness.grace_s/grace_until when a day grace window is declared,
 verification.freshness_gate), optional summary/headline, UTC ISO-8601 Z
-timestamps (ts_utc, checked_utc, checked_at), and an audit {seq, hash}
-reference when the ledger row is written; refusals carry near-miss
-suggestions and ask_id is the audit idempotency key.""",
+timestamps (ts_utc, checked_utc, checked_at), cache metadata (cached,
+cached_at, age_s), the probe-source fingerprint `code_hash`, and an audit
+{seq, hash} reference when the ledger row is written; refusals carry
+near-miss suggestions and ask_id is the audit idempotency key.
+`--refresh`/`--no-cache` bypasses the ask cache and re-runs the probe (the
+fresh answer updates the cache). `--refuse-stale` turns a stale
+freshness_gate into a refusal (exit 2, refusal_reason=stale_data) that still
+carries freshness and data_as_of. The cache is keyed by the probe-source
+code_hash and labelled with host + instance-path identity, so an edited probe
+or a copied cache from another host/path is a miss. A cached answer whose
+re-evaluated freshness is stale is automatically refreshed by default
+(cache_when_stale=refresh; configure serve to return the stale cached answer
+marked stale).""",
         "neuralosd ask --instance-dir DIR [--role R] [--as-of DATE] "
-        "[--strict] [--detail LEVEL] [--fields A,B] [--limit N] QUESTION",
+        "[--strict] [--refresh|--no-cache] [--refuse-stale] "
+        "[--detail LEVEL] [--fields A,B] [--limit N] QUESTION",
         ["neuralosd ask --instance-dir ./global-sales "
+         "'total revenue by region'",
+         "neuralosd ask --instance-dir ./global-sales --refresh "
+         "'total revenue by region'",
+         "neuralosd ask --instance-dir ./global-sales --refuse-stale "
          "'total revenue by region'",
          "neuralosd ask --instance-dir ./global-sales --auto-extend "
          "'weather today'",
@@ -264,7 +280,8 @@ suggestions and ask_id is the audit idempotency key.""",
          "2026-12-01 'failed logins on ws1'",
          "neuralosd ask --strict --instance-dir ./fin "
          "'net margin per quarter'"],
-        exits="0 answered; 2 refused (JSON envelope with refusal_reason); "
+        exits="0 answered; 2 refused (JSON envelope with refusal_reason, "
+              "including stale_data under --refuse-stale); "
               "1 operational failure",
         see=["gaps", "serve", "golden", "roles"]),
 
@@ -280,11 +297,19 @@ the default lab key is refused. `--read-only` refuses every mutating route;
 autonomous ask → build → verify → answer loop to HTTP `/ask`: a refused question
 builds a missing read probe, reloads the served instance, and retries the
 request. Use `--auto-timeout` for the build duration and `--auto-write` only
-when autonomous write-probe builds are intended (the write remains a confirmation).""",
+when autonomous write-probe builds are intended (the write remains a confirmation).
+Forced cache bypass is available per request with `{"refresh": true}` (body or
+`options.refresh`) or `?refresh=1`; cached responses carry the same `cached`,
+`cached_at`, `checked_at`, `age_s` fields as CLI ask. `--refuse-stale` (or
+NEURALOSD_REFUSE_STALE=1) refuses stale answers with HTTP 422 and
+`refusal_reason: "stale_data"` while still carrying `freshness`/`data_as_of`;
+per-probe timeouts apply to ask and typed probe-run routes.""",
         "neuralosd serve --instance-dir DIR [--instance-dir DIR ...] "
         "--port 9998 --api-key KEY [options]",
         ["neuralosd serve --instance-dir ./global-sales --port 9998 "
          "--api-key \"$KEY\"",
+         "neuralosd serve --instance-dir ./global-sales --refuse-stale "
+         "--port 9998 --api-key \"$KEY\"",
          "neuralosd serve --instance-dir ./global-sales --auto-extend "
          "--port 9998 --api-key \"$KEY\"",
          "neuralosd serve --instance-dir ./a --instance-dir ./b --port 9998 "
@@ -554,10 +579,17 @@ on any mismatch makes it a CI gate. Adding a case requires `--record` with
 `--question ... --expect-probe ...`; without `--record` those flags are
 ignored and the existing bank is re-run. `--suite` tags a recorded case
 (regression/capability/security/stability) so `eval --suite` can separate
-capability growth from regression protection.""",
+capability growth from regression protection. Each case runs under the
+probe timeout contract (ProbeMeta.timeout_s, else the router/instance
+default). `--case-timeout S` overrides the per-case timeout; `--max-seconds S`
+caps the whole replay. A timed-out case prints a clear TIMEOUT line, the
+replay continues to later cases, and the command exits 1.""",
         "neuralosd golden --dir DIR [--record --question Q --expect-probe P | "
-        "--expect-refusal] [--suite SUITE] [options]",
+        "--expect-refusal] [--suite SUITE] [--max-seconds S] "
+        "[--case-timeout S] [options]",
         ["neuralosd golden --dir ./global-sales",
+         "neuralosd golden --dir ./global-sales --case-timeout 10",
+         "neuralosd golden --dir ./global-sales --max-seconds 300",
          "neuralosd golden --dir ./global-sales --record "
          "--question 'total revenue' --expect-probe revenue_by_region",
          "neuralosd golden --dir ./global-sales --record "
@@ -600,10 +632,13 @@ router returns. A REMOVED key or a CHANGED
 type is drift (the probe broke its promise to clients); an ADDED key is a
 note, never a failure. `confirm=True` probes are skipped, never run
 unconfirmed; a caged argument its own first trigger cannot supply is skipped
-and reported — pass `--question name=question` for it. The same fingerprint
+and reported — pass `--question name=question` for it. Probes run under the
+per-probe timeout contract (`ProbeMeta.timeout_s`, router default 60s,
+`NEURALOSD_PROBE_TIMEOUT_S`); `--case-timeout S` overrides it. A timed-out
+probe is reported with status `timeout` and exits 1. The same fingerprint
 becomes the per-instance OpenAPI `results` schema.""",
         "neuralosd shapes DIR [--record] [--question NAME=QUESTION ...] "
-        "[--json]",
+        "[--case-timeout S] [--json]",
         ["neuralosd shapes ./global-sales --record",
          "neuralosd shapes ./global-sales",
          "neuralosd shapes ./global-sales --record "
@@ -648,13 +683,21 @@ bank items), capability (golden/trap items tagged capability), security
 or all. `--stability K` asks each routing question K times and reports
 pass^k (all attempts passed) and pass@k (any passed), exposing unstable
 model fallbacks. A trajectory violation, failed security check or stability
-failure makes the report fail.""",
+failure makes the report fail. Executed probes run under the per-probe timeout
+contract (ProbeMeta.timeout_s, else the router/instance default, else 60s);
+`--case-timeout S` overrides it and `--max-seconds S` caps the whole
+--execute battery, marking probes left after the cap as timeout. A timed-out
+probe sets execute="timeout", increments summary.timeouts and fails the
+report.""",
         "neuralosd eval DIR [--execute] [--budget SECONDS] "
+        "[--max-seconds S] [--case-timeout S] "
         "[--question NAME=QUESTION ...] [--paraphrase] [--seed-golden] "
         "[--suite SUITE] [--stability K] "
         "[--save] [--compare] [--check-source] [--json]",
         ["neuralosd eval ./global-sales",
          "neuralosd eval ./global-sales --execute --budget 120",
+         "neuralosd eval ./global-sales --execute --case-timeout 15",
+         "neuralosd eval ./global-sales --execute --max-seconds 60",
          "neuralosd eval ./global-sales --paraphrase",
          "neuralosd eval ./global-sales --suite security --json",
          "neuralosd eval ./global-sales --stability 3",
@@ -728,14 +771,22 @@ trap bank; `--allow-no-traps` permits a one-sided fit (less safe).""",
         see=["golden", "slo"], mutates=True),
 
     "lint": _t(
-        "Trigger-collision linter for a probe menu.",
+        "Trigger-collision linter and naive-timestamp source check.",
         """Finds probes whose triggers overlap so closely that routing is
 ambiguous, ranks the collisions, and reports the pairs a synonym or trigger
-edit should separate. `--top` limits the list.""",
+edit should separate. `--top` limits the list. When the target is an
+instance directory (or a probe file) a source-aware check also reports
+naive timestamp formatting (a naive timestamp string literal, or a
+`.strftime`/f-string datetime format without `%z`/`%Z`) with the shared
+`naive_timestamp` code, the relative file path and line; findings exit 1 so
+DB-helper values are normalized with `normalize_timestamps(value, tz=...)`
+before they reach a client.""",
         "neuralosd lint MENU.json [--top N]",
-        ["neuralosd lint ./global-sales/needle_menu.json --top 10"],
-        exits="0 report (also when collisions exist); 1 unreadable menu",
-        see=["synonyms", "golden"]),
+        ["neuralosd lint ./global-sales/needle_menu.json --top 10",
+         "neuralosd lint ./global-sales"],
+        exits="0 clean; 1 unreadable menu, hard collision, or naive timestamp "
+              "finding",
+        see=["synonyms", "golden", "shapes"]),
 
     "openapi": _t(
         "Generate OpenAPI 3.1 + an MCP manifest from a probe menu.",

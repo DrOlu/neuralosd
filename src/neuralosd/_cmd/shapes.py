@@ -44,11 +44,20 @@ def _samples(inst, overrides):
         yield meta, kwargs, None
 
 
-def _observe(meta, kwargs, router=None):
+def _observe(meta, kwargs, router=None, timeout_s=None):
     """Run one probe and return (fingerprint, naive_timestamp_warnings)."""
+    from ..router import _call_probe_timeout, _probe_timeout
+    if timeout_s is not None:
+        _to = float(timeout_s)
+    elif getattr(meta, "timeout_s", None) is not None:
+        _to = float(meta.timeout_s)
+    elif router is not None and getattr(router, "probe_timeout_s", None) is not None:
+        _to = float(router.probe_timeout_s)
+    else:
+        _to = _probe_timeout(None)
     pii_mask = getattr(router, "pii_mask", True) if router is not None else True
-    view = normalize_result(meta.name, meta.function(**kwargs),
-                            pii_mask=pii_mask)
+    out = _call_probe_timeout(meta.function, kwargs, _to, meta.name)
+    view = normalize_result(meta.name, out, pii_mask=pii_mask)
     return fingerprint(view), find_naive_timestamps(view)
 
 
@@ -65,6 +74,7 @@ def run(a):
 
     shapes = {} if getattr(a, "record", False) else load_shapes(a.dir)
     drift_total = 0
+    timeout_total = 0
     warning_total = 0
     recorded = skipped = 0
     report = []
@@ -83,8 +93,16 @@ def run(a):
             report.append({"probe": meta.name, "status": "skip",
                            "detail": problem})
             continue
+        from ..router import ProbeTimeoutError
         try:
-            fp, warn_paths = _observe(meta, kwargs, inst.router)
+            fp, warn_paths = _observe(
+                meta, kwargs, inst.router,
+                timeout_s=getattr(a, "case_timeout", None))
+        except ProbeTimeoutError as e:
+            timeout_total += 1
+            report.append({"probe": meta.name, "status": "timeout",
+                           "timeout": True, "detail": str(e)[:160]})
+            continue
         except Exception as e:  # noqa: BLE001 — a broken probe is reported
             skipped += 1
             report.append({"probe": meta.name, "status": "error",
@@ -130,7 +148,8 @@ def run(a):
                        "probes": recorded})
 
     if getattr(a, "json", False):
-        print(json.dumps({"ok": not drift_total, "drift": drift_total,
+        print(json.dumps({"ok": not drift_total and not timeout_total,
+                          "drift": drift_total, "timeouts": timeout_total,
                           "skipped": skipped, "warnings": warning_total,
                           "envelope_fields": list(ENVELOPE_FIELDS),
                           "report": report},
@@ -151,7 +170,7 @@ def run(a):
                 print(f"GROWN  {row['probe']}")
                 for line in row["notes"]:
                     print(f"    note: {line}")
-            elif status in ("skip", "error", "unfrozen"):
+            elif status in ("skip", "error", "unfrozen", "timeout"):
                 print(f"{status.upper():<6} {row['probe']}: "
                       f"{row.get('detail', '')}")
             elif status == "recorded":
@@ -160,8 +179,11 @@ def run(a):
                 print(f"\nfroze {row['probes']} shape(s) -> {row['path']}")
         if not getattr(a, "record", False):
             print(f"\nshapes: {drift_total} probe(s) drifted"
+                  f"{', ' + str(timeout_total) + ' timed out' if timeout_total else ''}"
                   f"{', ' + str(skipped) + ' skipped' if skipped else ''}")
 
     if getattr(a, "record", False):
+        if timeout_total:
+            raise SystemExit(1)
         return
-    raise SystemExit(1 if drift_total else 0)
+    raise SystemExit(1 if (drift_total or timeout_total) else 0)

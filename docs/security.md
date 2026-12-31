@@ -284,3 +284,26 @@ result payloads) and optional.
   hash of the canonical row; the envelope `audit` reference lets consumers
   correlate an answer with its exact ledger row. Duplicate `_audit` calls for
   the same `ask_id` are idempotent (one row per ask).
+
+
+## Cache isolation, stale policy and timeout enforcement (3.11.43)
+
+- **Cache isolation:** cache entries are keyed by the probe-source
+  `code_hash` and labelled with host + instance-path identity. A cache copied
+  from another host or instance path is ignored (miss, re-execute), and an
+  edited probe file invalidates cached answers even when `menu_version` is
+  unchanged. Legacy entries without identity fields remain readable.
+- **Stale-data policy hook:** `--refuse-stale` / `NEURALOSD_REFUSE_STALE=1`
+  / `router.json {"refuse_stale": true}` makes a stale freshness gate a
+  refusal (`refusal_reason: "stale_data"`, exit 2 / HTTP 422) that still
+  carries `freshness` and `data_as_of` for auditors and deployment shims.
+  Default mode still returns stale evidence unmistakably marked stale.
+- **Timeout fail-closed:** per-probe timeouts are enforced in ask, HTTP
+  serve (ask and typed probe runs), golden, eval and shapes; timed-out
+  results are reported as errors (`timeout: true` / `execute: "timeout"` /
+  `TIMEOUT` lines) and are never cached. `--max-seconds` caps whole replay
+  batteries.
+- **Timestamp hygiene:** naive DB-helper timestamps must be normalized with
+  an explicit timezone (`normalize_timestamps(value, tz=...)`); missing or
+  invalid timezone is a hard error, never a guess. `neuralosd lint` flags
+  naive source formatting (`naive_timestamp`) with file/line provenance.

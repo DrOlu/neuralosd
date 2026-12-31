@@ -101,6 +101,9 @@ SUGGESTIONS = {
         "re-plan.",
     "write_expired":
         "The plan expired; create and approve a fresh plan.",
+    "stale_data":
+        "The data is stale under the refuse-stale policy; refresh the data "
+        "source and retry (or use --refresh / refresh=true) once fresh.",
 }
 
 # Prose-free action vocabulary an agent loop can branch on without parsing
@@ -133,6 +136,7 @@ NEXT_ACTIONS = {
     "write_expired": ["replan"],
     "write_rate_limited": ["wait_and_retry"],
     "write_journal_corrupt": ["contact_operator"],
+    "stale_data": ["refresh_data_source", "retry"],
 }
 
 

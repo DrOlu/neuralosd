@@ -785,12 +785,40 @@ class Handler(BaseHTTPRequestHandler):
             return 0
 
     # -- ask / probes ---------------------------------------------------
-    def _ask_for_state(self, s, question, timeout):
+    def _ask_for_state(self, s, question, timeout, refresh=False):
         """Ask through the instance (or its autonomous extender)."""
         ext = getattr(s, "extender", None)
+        if refresh:
+            if ext is not None:
+                return self._call(lambda: ext.ask(question, use_cache=False),
+                                  timeout)
+            return self._call(
+                lambda: s.inst.ask(question, use_cache=False), timeout)
         if ext is not None:
             return self._call(lambda: ext.ask(question), timeout)
         return self._call(lambda: s.inst.ask(question), timeout)
+
+    @staticmethod
+    def _refresh_flag(body, query, options):
+        """True when body.refresh / options.refresh / ?refresh=1 asks for a
+        forced cache bypass."""
+        for val in (body.get("refresh"), options.get("refresh")
+                    if isinstance(options, dict) else None):
+            if isinstance(val, bool):
+                if val:
+                    return True
+            elif isinstance(val, str) and val.strip().lower() in (
+                    "1", "true", "yes", "on"):
+                return True
+            elif isinstance(val, (int, float)) and val:
+                return True
+        qv = (query or {}).get("refresh")
+        if isinstance(qv, (list, tuple)):
+            qv = qv[0] if qv else None
+        if isinstance(qv, str) and qv.strip().lower() in (
+                "1", "true", "yes", "on"):
+            return True
+        return False
 
     def _h_ask_legacy(self, params, body, query, rid):
         """The pre-3.2 raw-envelope `/ask`, kept for existing clients."""
@@ -800,9 +828,12 @@ class Handler(BaseHTTPRequestHandler):
             raise _HttpError(400, "invalid_request",
                              "question must be a non-empty string")
         qsha = hashlib.sha256(question.encode()).hexdigest()
+        refresh = self._refresh_flag(body, query, {})
         with audit_source("serve"):
             try:
-                env = self._ask_for_state(s, question, float(self.api.timeout))
+                env = self._ask_for_state(s, question,
+                                          float(self.api.timeout),
+                                          refresh=refresh)
             except NoResults as exc:
                 env = dict(exc.envelope)
                 env["mode"] = "refused"
@@ -837,6 +868,7 @@ class Handler(BaseHTTPRequestHandler):
         question_sha = hashlib.sha256(question.encode()).hexdigest()
         start = time.time()
         role = self.headers.get("X-NeuralOS-Role") or None
+        refresh = self._refresh_flag(body, query, options)
         with audit_source("serve"), audit_fields(
                 agent_id=f"api:{getattr(self, 'key_id', None)}",
                 surface="api"):
@@ -847,7 +879,8 @@ class Handler(BaseHTTPRequestHandler):
                     if getattr(s, "extender", None) is not None and \
                             getattr(self.api, "auto_timeout", None):
                         _t = max(_t, float(self.api.auto_timeout))
-                    env = self._ask_for_state(s, question, _t)
+                    env = self._ask_for_state(s, question, _t,
+                                              refresh=refresh)
             except NoResults as exc:
                 env = dict(exc.envelope)
                 env["mode"] = "refused"
@@ -890,7 +923,9 @@ class Handler(BaseHTTPRequestHandler):
                    "refusal": refusal_contract(env)}
             for _k in ("suggestions", "scores", "missing_args", "probe_hint",
                        "audit", "ts_utc", "checked_utc", "checked_at",
-                       "freshness"):
+                       "freshness", "data_as_of", "cached", "cached_at",
+                       "age_s", "timeout", "warnings", "code_hash",
+                       "stale_probe", "verification"):
                 if env.get(_k) is not None:
                     out[_k] = env[_k]
             if include:
@@ -910,7 +945,7 @@ class Handler(BaseHTTPRequestHandler):
                    "freshness", "verification", "summary", "headline",
                    "audit", "warnings", "timeout", "latency_ms", "cached",
                    "cached_at", "age_s", "probe_cached", "truncated",
-                   "discarded", "confidence"):
+                   "discarded", "confidence", "code_hash"):
             if env.get(_k) is not None:
                 out[_k] = env[_k]
         if include:
@@ -983,11 +1018,21 @@ class Handler(BaseHTTPRequestHandler):
                              extra={"refusal_reason": verdict})
         include = _body_bool(body.get("include_envelope", False))
         start = time.time()
+        from .router import ProbeTimeoutError, _call_probe_timeout
+        _ptimeout = (getattr(meta, "timeout_s", None)
+                     if getattr(meta, "timeout_s", None) is not None
+                     else getattr(router, "probe_timeout_s", 60.0))
         with audit_source("serve"), audit_fields(
                 agent_id=f"api:{getattr(self, 'key_id', None)}",
                 surface="api"):
-            result = self._call(lambda: meta.function(**args),
-                               float(self.api.timeout))
+            try:
+                result = self._call(
+                    lambda: _call_probe_timeout(meta.function, args,
+                                                _ptimeout, name),
+                    float(self.api.timeout))
+            except ProbeTimeoutError as exc:
+                raise _HttpError(504, "timeout", str(exc),
+                                 extra={"timeout": True})
         duration = (time.time() - start) * 1000.0
         if isinstance(result, dict):
             results = [{**result, "_tool": name}]

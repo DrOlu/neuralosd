@@ -397,3 +397,57 @@ examples.
   the extended `Envelope`/`AskResponse`/`Instance` schemas document all new
   fields; per-probe OpenAPI operations include `x-neuralos-freshness`,
   `x-neuralos-cache-ttl-s` and `x-neuralos-timeout-s`.
+
+
+---
+
+## Cache correctness, refresh, timeouts and stale policy (3.11.43)
+
+- **Cache identity and code hash:** ask cache entries carry `code_hash`
+  (SHA-256 of the instance's probe Python sources, also in the cache key and
+  every envelope/refusal), `host` (`socket.gethostname()` or
+  `NEURALOSD_CACHE_HOST`) and `instance_path_hash`. Editing a probe file
+  changes `code_hash` and makes the entry a miss even when `menu_version` is
+  unchanged; a cache file copied from another host/instance path is ignored
+  and re-executed. Legacy entries without these fields still load.
+- **Forced refresh:** `POST /v1/instances/{instance}/ask` and legacy
+  `POST /ask` accept `{"refresh": true}` in the body, `options.refresh: true`
+  on `/v1`, or `?refresh=1`. The probe re-runs (bypassing ask and probe-result
+  caches) and the fresh answer updates the cache.
+- **Stale cache refresh:** on a cache hit the server re-evaluates freshness
+  against the current time; if it is `stale`, the default
+  `cache_when_stale=refresh` policy re-executes the probe instead of returning
+  stale data. Configure `NEURALOSD_CACHE_WHEN_STALE=serve` (or `router.json`)
+  to serve the cached answer marked `freshness.state: "stale"` /
+  `freshness_gate: "stale"`.
+- **Cache metadata consistency:** live answers carry `cached: false`; cache
+  hits carry `cached: true`, `cached_at`, `checked_at` and integer `age_s`
+  identically in CLI ask, `POST /ask` and `POST /v1/.../ask`. `/ask` and
+  `/v1` pass through the same `freshness`, `data_as_of`, `verification`,
+  `audit`, `warnings`, `timeout`, `cached`, `cached_at`, `age_s` and
+  `code_hash` fields.
+- **Timeout enforcement:** per-probe timeouts (`ProbeMeta.timeout_s`, router
+  `probe_timeout_s`/`NEURALOSD_PROBE_TIMEOUT_S`, default 60 s) apply to ask,
+  HTTP ask, typed `POST .../probes/{probe}/run` (returns `504` with
+  `{"timeout": true}`), `golden`, `eval --execute` and `shapes`. A timed-out
+  ask returns the normal `200` deterministic-error envelope with
+  `timeout: true`; timed-out answers are not cached. `eval --execute` reports
+  `execute: "timeout"` and `summary.timeouts`; `--max-seconds` caps the whole
+  battery; `--case-timeout` overrides the per-probe timeout.
+- **Day grace:** `freshness` may declare `grace_s` for `kind: "day"`;
+  yesterday's bucket stays fresh until local midnight + `grace_s`. Envelopes
+  include `freshness.grace_s` and UTC ISO-8601 `freshness.grace_until` only
+  when `grace_s > 0`.
+- **Refuse-stale policy:** `--refuse-stale`, `NEURALOSD_REFUSE_STALE=1` or
+  `router.json {"refuse_stale": true}` turns a stale freshness gate into a
+  refusal: HTTP `422` with `ok: false`, `refusal_reason: "stale_data"`,
+  `stale_probe`, and preserved `freshness`/`data_as_of`. Fresh answers are
+  unaffected; default off preserves stale-but-answered behaviour. `stale_data`
+  is listed by `GET /v1/instances/{instance}/gate` and in OpenAPI.
+- **OpenAPI:** `code_hash`, `stale_probe`, `grace_s`, `grace_until`,
+  `refresh`/`options.refresh` and `stale_data` are documented in
+  `/openapi.json` (`Freshness`, `Envelope`, `AskRequest`, `AskResponse`);
+  per-probe OpenAPI includes `x-neuralos-freshness.grace_s` when declared.
+- **Fleet health:** `GET /v1/instances` re-evaluates freshness from the latest
+  cache entry/audit row with the stored freshness contract (kind, timezone,
+  grace window), so health moves fresh → stale without a new ask.

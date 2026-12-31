@@ -364,11 +364,21 @@ def envelope_properties():
         "normalized": {"type": "string"},
         "probe": {"type": ["string", "null"]},
         "menu_version": {"type": "string"},
+        "code_hash": {"type": "string",
+                      "description": "sha256 fingerprint of the instance's "
+                                     "probe Python sources; part of the ask "
+                                     "cache key"},
         "mode": {"type": "string"},
         "confidence": {"type": ["number", "null"]},
         "latency_ms": {"type": "integer"},
         "results": {},
-        "refusal_reason": {"type": ["string", "null"]},
+        "refusal_reason": {
+            "type": ["string", "null"],
+            "description": "Bare refusal token; includes 'stale_data' when "
+                           "--refuse-stale blocks a stale answer."},
+        "stale_probe": {"type": ["string", "null"],
+                        "description": "Probe whose answer was refused as "
+                                       "stale (refusal_reason=stale_data)."},
         "data_as_of": {"type": "string",
                        "description": "ISO-8601 data timestamp with offset"},
         "freshness": {"$ref": "#/components/schemas/Freshness"},
@@ -401,6 +411,14 @@ def _schemas():
                           "enum": ["fresh", "stale", "unknown"]},
                 "age_seconds": {"type": ["integer", "null"]},
                 "max_age_s": {"type": ["integer", "null"]},
+                "grace_s": {"type": "integer",
+                            "description": "Day-granularity grace window in "
+                                           "seconds (present only when > 0)"},
+                "grace_until": {"type": "string",
+                                "description": "UTC ISO-8601 Z instant until "
+                                               "which yesterday's day bucket "
+                                               "stays fresh (only when "
+                                               "grace_s > 0)"},
                 "checked_at": {"type": "string",
                                "description": "UTC ISO-8601 Z"},
             },
@@ -440,9 +458,13 @@ def _schemas():
             "required": ["question"],
             "properties": {
                 "question": {"type": "string", "minLength": 1},
+                "refresh": {"type": "boolean", "default": False,
+                            "description": "Force a cache bypass and re-run "
+                                           "the probe (same as ?refresh=1)"},
                 "options": {
                     "type": "object",
                     "properties": {
+                        "refresh": {"type": "boolean", "default": False},
                         "include_envelope": {"type": "boolean",
                                              "default": False},
                         "max_results": {"type": "integer", "minimum": 1,
@@ -477,6 +499,7 @@ def _schemas():
                 "envelope": {"$ref": "#/components/schemas/Envelope"},
                 "gate_version": {"type": "integer"},
                 "menu_version": {"type": "string"},
+                "code_hash": {"type": "string"},
                 "duration_ms": {"type": "number"},
                 "code": {"type": "string"},
                 "message": {"type": "string"},
@@ -493,6 +516,8 @@ def _schemas():
                 "age_s": {"type": ["integer", "null"]},
                 "checked_at": {"type": "string"},
                 "ts_utc": {"type": "string"},
+                "warnings": {"type": "array", "items": {"type": "object"}},
+                "stale_probe": {"type": ["string", "null"]},
                 "suggestions": {"type": "array", "items": _ref("Suggestion")},
             },
         },

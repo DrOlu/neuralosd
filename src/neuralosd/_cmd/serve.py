@@ -8,6 +8,8 @@ LOOPBACK = ("127.0.0.1", "localhost", "::1")
 def run(a):
     from ..api import serve_api
 
+    if getattr(a, "refuse_stale", False):
+        os.environ["NEURALOSD_REFUSE_STALE"] = "1"
     raw_dirs = getattr(a, "instance_dir", None)
     dirs = ([raw_dirs] if isinstance(raw_dirs, str)
             else list(raw_dirs or []))
@@ -70,6 +72,8 @@ def run_multi(a):
             "error: --api-key-file is not supported with --instances-dir; "
             "pass --api-key (or --auth-token) instead")
 
+    if getattr(a, "refuse_stale", False):
+        os.environ["NEURALOSD_REFUSE_STALE"] = "1"
     d = os.path.abspath(a.instances_dir)
     if not os.path.isdir(d):
         raise SystemExit(f"error: instances dir not found: {d}")

@@ -212,3 +212,17 @@ neuralosd redteam ~/neuralos-instances/sales
 neuralosd online ~/neuralos-instances/sales --export traces.jsonl
 neuralosd truth --dir ./db-instance                # truth oracles
 ```
+
+### Probe timeouts in golden, eval and shapes (3.11.43)
+
+Every probe run from `golden`, `eval --execute` and `shapes` is bounded by the
+same per-probe timeout contract as `ask`: explicit per-call override
+(`--case-timeout S`) → `ProbeMeta.timeout_s` → router/instance
+`probe_timeout_s` / `NEURALOSD_PROBE_TIMEOUT_S` (default 60 s). A timed-out
+golden case prints a clear `TIMEOUT` line, counts in `summary.timeouts`, later
+cases still run and the command exits 1. `eval --execute` records
+`execute: "timeout"` / `timeout: true`, increments `summary.timeouts` and
+fails the report; `--max-seconds S` additionally caps the whole battery and
+marks probes left after the cap as `timeout`. `shapes` reports timed-out
+probes with `status: "timeout"` and exits 1. `golden --max-seconds S` caps the
+whole replay (timed-out cases are marked `TIMEOUT` and exit non-zero).

@@ -1,5 +1,5 @@
 <div class="raft-hero" markdown="0">
-<p class="raft-eyebrow">Verified agent runtime &middot; v3.11.42</p>
+<p class="raft-eyebrow">Verified agent runtime &middot; v3.11.43</p>
 <h1>The model picks.<br>The runtime verifies.<br>The code answers.</h1>
 <p class="raft-lede">neuralOSd is an offline, on-device data-answering runtime that refuses
 what it cannot verify, accounts for what it excludes, and ships with its own tests.
@@ -163,6 +163,51 @@ conversation before every question. Before this, all questions joined one
 thread: on a 24-question check the shipped path picked the right probe 7
 times; with a reset it picked 18. macOS binaries are Arm-only from this
 release.
+
+## What's new in 3.11.43 — cache correctness, refresh, timeouts, timestamp hygiene, day grace, stale policy
+
+- **Cache correctness (T1/T3):** probe-source `code_hash` (SHA-256 over the
+  instance's sorted `.py` sources) is in the ask cache key, cache entries and
+  every envelope; editing a probe file re-executes instead of serving the old
+  answer even when `menu_version` is unchanged. Cache entries carry `host`
+  and `instance_path_hash`; a cache copied from another host or instance path
+  is ignored and re-executed. Legacy entries still load.
+- **Forced and automatic refresh (T2):** `neuralosd ask --refresh/--no-cache`
+  and HTTP `{"refresh": true}` / `options.refresh` / `?refresh=1` bypass the
+  cache and update it. Cached answers are re-evaluated; if stale they are
+  automatically re-executed (`cache_when_stale=refresh`, default), or served
+  marked stale under `cache_when_stale=serve`.
+- **Timeouts everywhere (T4):** per-probe timeouts now apply in `ask`,
+  `serve` (including typed probe runs), `golden`, `eval --execute` and
+  `shapes`. Golden prints a clear `TIMEOUT` case line, continues later cases
+  and exits non-zero; eval reports `execute: "timeout"` and
+  `summary.timeouts`; `golden`/`eval` gain `--max-seconds` and
+  `--case-timeout`, `shapes` gains `--case-timeout`.
+- **Timestamp hygiene (T5):** SDK `normalize_timestamps(value, tz=...)`
+  converts naive `YYYY-MM-DD HH:MM:SS` DB-helper values (e.g. `fetched_utc`,
+  `db_now`) recursively to ISO-8601 with an explicit offset and refuses to
+  guess when `tz` is missing/invalid; `examples/probes/db_time.py` shows the
+  pattern. `neuralosd lint` adds a source-aware `naive_timestamp` check
+  (literal naive timestamps, `.strftime`/f-strings without `%z`/`%Z`) with
+  file path and line.
+- **Day grace window (T6):** optional `grace_s` for `kind: "day"` freshness
+  keeps yesterday's bucket fresh until local midnight + `grace_s` (e.g.
+  Africa/Lagos 00:10 with `grace_s=1800` is fresh, 00:45 is stale). Default 0
+  is unchanged; envelopes expose `freshness.grace_s`/`grace_until`; injectable
+  `Router(clock=...)` and `now` teach the helpers to test with frozen time.
+- **Optional stale policy (T7):** `--refuse-stale`,
+  `NEURALOSD_REFUSE_STALE=1` or `router.json` returns a refusal envelope with
+  additive `refusal_reason: "stale_data"`, exit `2` (HTTP `422`), still
+  carrying `freshness`/`data_as_of`; default off unchanged.
+- **Consistency & docs (T8):** top-level `cached` (bool), `cached_at`,
+  `checked_at` and `age_s` align across CLI and both HTTP ask routes; `/ask`
+  and `/v1` return the same freshness/audit/warnings/timeout/cached fields;
+  OpenAPI documents `code_hash`, `grace_s`, `grace_until`, `stale_data`,
+  `stale_probe` and `refresh`; `instances --health` / `GET /v1/instances`
+  re-evaluate freshness from the latest cache/audit evidence.
+
+See [Freshness & Envelope](freshness.md), [API](api.md) and the
+[changelog](changelog.md).
 
 ## What's new in 3.11.42 — freshness, timestamps, summaries, HTTP cache/timeout, fleet health, audit linkage
 

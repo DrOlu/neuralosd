@@ -769,3 +769,36 @@ timestamps are flagged. Per-probe `cache_ttl_s` and `timeout_s` bound caching
 and hanging probes; `_audit` appends sequenced/hashed rows and stamps
 `audit: {seq, hash}` with ask_id idempotency. Fleet health is computed from
 cache/audit evidence for `instances --health --json` and `/v1/instances`.
+
+
+---
+
+## 17. Cache identity, refresh, timeouts, grace and stale policy (3.11.43)
+
+- **T1/T3 cache correctness:** `Router.code_hash` fingerprints sorted instance
+  `*.py` sources (excluded caches/audit/backups/scaffolding) and is part of
+  the ask cache key, probe-result cache key, cache entries and envelopes.
+  Entries carry `host` and `instance_path_hash`; reading validates host, path,
+  menu version, code fingerprint and TTL, and writing evicts unmatched entries.
+  The probe loader compiles current source directly to avoid stale bytecode.
+- **T2 refresh:** forced bypass via `use_cache=False` / CLI `--refresh` /
+  HTTP `refresh` body, `options.refresh` or `?refresh=1`; cache hits
+  re-evaluate freshness and refresh automatically when stale
+  (`cache_when_stale=refresh`), or serve the re-evaluated stale envelope
+  (`serve`).
+- **T4 timeouts:** `_call_probe_timeout` / `ProbeTimeoutError` is applied by
+  the router in ask, by the HTTP probe-run handler, by `eval._execute`, by
+  `shapes._observe` and through `Instance._golden_run`; golden/eval/shapes
+  CLI gain per-case and overall caps and explicit TIMEOUT/timeout reporting.
+- **T5 timestamps:** `probe.normalize_timestamps(value, tz=...)` requires an
+  explicit timezone and recursively normalizes naive tokens; `lint`
+  scans instance sources for naive literals/strftime formats (`naive_timestamp`).
+- **T6 grace:** `_freshness_envelope` computes local midnight + `grace_s` for
+  `kind: "day"` yesterday buckets and emits `grace_s`/`grace_until`; Router
+  has an injectable aware clock used for freshness and cache re-evaluation.
+- **T7 stale policy:** `_stale_refusal` builds the `stale_data` refusal while
+  keeping freshness/data_as_of; `REFUSAL_REASONS`, agentic suggestions and
+  OpenAPI expose the additive token.
+- **T8 consistency:** `cached`/`cached_at`/`checked_at`/`age_s`, `code_hash`
+  and `stale_probe` pass through CLI and both HTTP ask routes; audit rows
+  persist `freshness_contract` for fleet health re-evaluation.

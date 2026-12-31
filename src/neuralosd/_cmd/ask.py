@@ -23,6 +23,15 @@ def _extender(inst, a):
     return AutoExtender(inst, a.instance_dir, cfg)
 
 
+def _ask_kwargs(a):
+    kw = {}
+    if getattr(a, "refresh", False):
+        kw["use_cache"] = False
+    if getattr(a, "refuse_stale", False):
+        kw["refuse_stale"] = True
+    return kw
+
+
 def _batch(a):
     import json
 
@@ -50,7 +59,8 @@ def _batch(a):
                 print(json.dumps({"error": "line has no question"}))
                 continue
             try:
-                env = ext.ask(q) if ext is not None else inst.ask(q)
+                _ako = _ask_kwargs(a)
+                env = ext.ask(q, **_ako) if ext is not None else inst.ask(q, **_ako)
             except ConfirmRequired as exc:
                 env = _pending(exc)
             except NoResults as exc:
@@ -94,8 +104,11 @@ def run(a):
                          ensure_ascii=False, default=str))
         return 0
     ext = _extender(inst, a)
+    if getattr(a, "refuse_stale", False):
+        inst.router.refuse_stale = True
     try:
-        env = ext.ask(question) if ext is not None else inst.ask(question)
+        _ako = _ask_kwargs(a)
+        env = ext.ask(question, **_ako) if ext is not None else inst.ask(question, **_ako)
     except ConfirmRequired as e:
         # A write (or confirm=True) probe does not execute here: the CLI
         # has no token store to complete, so it prints the pending
