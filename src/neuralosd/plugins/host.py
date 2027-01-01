@@ -35,6 +35,7 @@ from .manifest import PluginError, PluginManifest
 from .registry import PluginRecord
 
 MAX_LINE = 4 << 20
+PROTOCOL_VERSION = "2"
 
 
 def _slug(name: str) -> str:
@@ -60,6 +61,15 @@ class ProcessPlugin:
                     "TEMP", "TMP", "PATHEXT"):
             if os.environ.get(key):
                 env[key] = os.environ[key]
+        # API v2: only explicitly granted environment variables cross the
+        # process boundary; the default remains a scrubbed environment.
+        env_grant = (manifest.permissions or {}).get("env_read")
+        if env_grant is True or env_grant == "*":
+            env.update(os.environ)
+        elif isinstance(env_grant, (list, tuple)):
+            for key in env_grant:
+                if isinstance(key, str) and key in os.environ:
+                    env[key] = os.environ[key]
         from .. import nah
         try:
             nah.guard_command(manifest.command,
@@ -76,10 +86,13 @@ class ProcessPlugin:
             raise PluginError(f"{manifest.name}: cannot start plugin: {exc}")
         try:
             init = self._request("init", {"config": self.config,
-                                          "permissions": manifest.permissions},
+                                          "permissions": manifest.permissions,
+                                          "protocol": PROTOCOL_VERSION},
                                  timeout=30)
             if not isinstance(init, dict):
                 raise PluginError(f"{manifest.name}: init returned no object")
+            self.protocol = str(init.get("protocol") or "1")
+            self.capabilities = init.get("capabilities") or {}
         except BaseException:
             try:
                 self.proc.kill()
@@ -175,9 +188,40 @@ class ProcessPlugin:
         except (TypeError, ValueError):
             return 30.0
 
+    def call(self, method: str, params: Optional[Dict[str, Any]] = None,
+             timeout: Optional[float] = None) -> Any:
+        """Invoke an arbitrary protocol v2 method on the plugin."""
+        return self._request(str(method), dict(params or {}),
+                             timeout=self._timeout() if timeout is None
+                             else float(timeout))
+
+    def reload_config(self, config: Optional[Dict[str, Any]] = None) -> Any:
+        """Push a new configuration to a process plugin (v2) without restart."""
+        self.config = dict(config if config is not None else self.config)
+        if getattr(self, "protocol", "1") == "1":
+            return {"reloaded": False, "protocol": self.protocol}
+        return self._request("reload_config",
+                             {"config": self.config,
+                              "permissions": self.manifest.permissions},
+                             timeout=self._timeout())
+
+    def notify(self, event: str, payload: Optional[Dict[str, Any]] = None):
+        """Emit a lifecycle event to a protocol v2 process plugin."""
+        if getattr(self, "protocol", "1") == "1":
+            return None
+        try:
+            return self._request("event", {"event": str(event),
+                                           "payload": dict(payload or {})},
+                                 timeout=min(self._timeout(), 5.0))
+        except PluginError:
+            return None
+
     def health(self) -> Dict[str, Any]:
         try:
-            return self._request("health", {}, timeout=5) or {"ok": True}
+            out = self._request("health", {}, timeout=5) or {"ok": True}
+            if isinstance(out, dict):
+                out.setdefault("protocol", getattr(self, "protocol", "1"))
+            return out
         except PluginError as exc:
             return {"ok": False, "error": str(exc)}
 

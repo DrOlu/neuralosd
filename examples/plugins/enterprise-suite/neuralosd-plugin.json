@@ -1,0 +1,24 @@
+{
+  "schema": "neuralosd.plugin/2",
+  "name": "enterprise-suite",
+  "version": "1.0.0",
+  "plugin_api": "2",
+  "neuralosd": ">=3.11.43,<4",
+  "kinds": ["auth_provider", "tenant_resolver", "policy_engine", "exporter", "transformer"],
+  "runtime": "inprocess",
+  "entrypoint": "plugin:register",
+  "description": "Reference enterprise controls: static API-key auth, tenant header resolution, JSON policy rules, WORM audit export and redaction.",
+  "permissions": {"secrets": ["env:ENTERPRISE_SUITE_TOKEN"], "env_read": ["ENTERPRISE_SUITE_TOKEN"]},
+  "config_schema": {
+    "type": "object",
+    "properties": {
+      "tokens": {"type": "object"},
+      "trusted_proxy": {"type": "boolean"},
+      "rules": {"type": "array"},
+      "default_deny": {"type": "boolean"},
+      "worm_dir": {"type": "string"},
+      "redact_keys": {"type": "array"}
+    },
+    "additionalProperties": true
+  }
+}

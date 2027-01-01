@@ -265,6 +265,12 @@ def build_parser():
     p_serve.add_argument("--tls-key", help="TLS private key (PEM)")
     p_serve.add_argument("--timeout", type=int, default=300,
                          help="per-call timeout in seconds")
+    p_serve.add_argument("--rate-limit", type=int, default=0, metavar="N",
+                         help="max authenticated requests per key/tenant per "
+                              "rate window (0 disables; returns 429 with "
+                              "Retry-After)")
+    p_serve.add_argument("--rate-window", type=int, default=60, metavar="S",
+                         help="rate-limit window in seconds (default 60)")
     p_serve.add_argument("--max-body", type=int, default=1 << 20,
                          help="request body cap in bytes")
     p_serve.add_argument("--max-output", type=int, default=8 << 20,
@@ -1253,7 +1259,14 @@ def build_parser():
     p_pgn.add_argument("name")
     p_pgn.add_argument("--out", default=None)
     p_pgn.add_argument("--kind", default="probes",
-                       choices=["probes", "model_provider"])
+                       choices=["probes", "model_provider", "source",
+                                "backend", "audit_sink", "policy_hook",
+                                "transformer", "validator", "retriever",
+                                "auth_provider", "secret_provider",
+                                "cache_store", "state_store", "notifier",
+                                "approval_channel", "exporter",
+                                "tenant_resolver", "widget", "adapter",
+                                "policy_engine", "sandbox_runtime"])
 
     # embed — the sqlite-scale engine embed point (v3.9.1)
     from ._cmd.embed import build_parser as _embed_parser
@@ -1272,6 +1285,42 @@ def build_parser():
 
     p_pgin = plugin_sub.add_parser("install", help="Install a plugin locally")
     p_pgin.add_argument("target")
+
+    p_pgconf = plugin_sub.add_parser(
+        "conformance", help="Run the plugin API v2 conformance checks")
+    p_pgconf.add_argument("target")
+    p_pgconf.add_argument("--json", action="store_true")
+
+    p_pgsbom = plugin_sub.add_parser(
+        "sbom", help="Emit a CycloneDX-style plugin SBOM")
+    p_pgsbom.add_argument("--instance-dir", required=True)
+    p_pgsbom.add_argument("--json", action="store_true")
+
+    p_pgver = plugin_sub.add_parser(
+        "verify", help="Verify manifests, locks, signatures and config")
+    p_pgver.add_argument("--instance-dir", required=True)
+    p_pgver.add_argument("--json", action="store_true")
+
+    p_pgrel = plugin_sub.add_parser(
+        "reload", help="Validate and reload plugins for an instance")
+    p_pgrel.add_argument("--instance-dir", required=True)
+
+    for _qname, _qhelp in (
+            ("quarantine", "Quarantine a plugin (kill switch)"),
+            ("unquarantine", "Lift a plugin quarantine")):
+        _qp = plugin_sub.add_parser(_qname, help=_qhelp)
+        _qp.add_argument("name")
+        _qp.add_argument("--instance-dir", required=True)
+
+    # compliance — evidence pack (plugins, audit chains, locks, refusal stats)
+    p_comp = sub.add_parser(
+        "compliance", help="Compliance evidence pack for one instance")
+    p_comp.add_argument("--instance-dir", required=True)
+    p_comp.add_argument("--json", action="store_true")
+    p_comp.add_argument("--legal-hold", choices=["on", "off"], default=None,
+                        help="set/clear the audit-retention legal hold marker")
+    p_comp.add_argument("--reason", default=None)
+    p_comp.add_argument("--by", default=None)
 
     # validate — check a question/probe call without executing
     p_val = sub.add_parser(
@@ -1642,6 +1691,9 @@ def _main():
     elif a.command == "plugin":
         from ._cmd import plugin as plugin_cmd
         raise SystemExit(plugin_cmd.run(a))
+    elif a.command == "compliance":
+        from ._cmd import compliance as compliance_cmd
+        raise SystemExit(compliance_cmd.run(a))
     elif a.command == "help":
         from . import help as _help
         raise SystemExit(_help.run(a))

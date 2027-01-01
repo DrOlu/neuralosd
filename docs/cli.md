@@ -1000,3 +1000,30 @@ Exit `0` when every executed mission passes.
   or `require_fresh_day(..., grace_s=1800)` keeps yesterday's bucket fresh
   until local midnight + `grace_s`; envelopes expose `freshness.grace_s` and
   `grace_until`. `Router(clock=...)` provides an injectable aware clock.
+
+
+---
+
+## Plugin API v2, enterprise controls and REST CLI (3.11.45)
+
+- `neuralosd plugin new NAME --kind KIND` scaffolds any v2 kind (probes,
+  model_provider, source, backend, audit_sink, policy_hook, transformer,
+  validator, retriever, auth_provider, secret_provider, cache_store,
+  state_store, notifier, approval_channel, exporter, tenant_resolver,
+  widget, adapter, policy_engine, sandbox_runtime).
+- `neuralosd plugin conformance PLUGIN_DIR [--json]` checks declared kinds
+  registered capabilities, probe namespacing, middleware stages and prints
+  the capability inventory; `plugin test` is the human-readable form.
+- `neuralosd plugin verify --instance-dir DIR [--json]` checks manifests,
+  lockfile v2, signatures, config schemas and dependencies.
+- `neuralosd plugin sbom --instance-dir DIR` emits a CycloneDX-style SBOM.
+- `neuralosd plugin reload|quarantine|unquarantine` manage lifecycle and the
+  kill switch; `plugin lock` now writes `neuralosd.plugins.lock/2` with
+  per-file hashes, kinds, runtime, permissions and dependency edges.
+- `neuralosd compliance --instance-dir DIR [--json] [--legal-hold on|off
+  --reason ... --by ...]` prints the compliance evidence pack (plugins,
+  SBOM summary, ask/API audit chain verification, archives, refusal stats,
+  legal hold) and exits 1 on findings.
+- `neuralosd serve --rate-limit N --rate-window S` enforces per-key/tenant
+  rate limits; plugin auth/tenant providers and SSO proxy headers extend
+  authentication.

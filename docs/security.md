@@ -307,3 +307,26 @@ result payloads) and optional.
   an explicit timezone (`normalize_timestamps(value, tz=...)`); missing or
   invalid timezone is a hard error, never a guess. `neuralosd lint` flags
   naive source formatting (`naive_timestamp`) with file/line provenance.
+
+
+## Plugin API v2, enterprise controls and REST hardening (3.11.45)
+
+- **Capability-scoped plugins:** manifest permissions are checked by context
+  APIs (`secrets`, `state`), process plugins only receive explicitly granted
+  environment variables (`env_read`), and middleware/validators/policy engines
+  are refusal-only or recorded transforms — they cannot bypass the gate,
+  results gate, discarded ledger, PII masking, signed envelope or audit chain.
+- **Authentication and tenancy:** plugin auth providers (static/hashed/SSO
+  trusted-proxy headers) extend API authentication; tenant resolvers scope
+  ask/result cache keys and stamp `tenant`, `subject` and `role` on audit rows.
+  `--read-only` refuses every plugin lifecycle, legal-hold and policy mutation.
+- **Supply chain:** lockfile v2 pins per-file hashes, kinds, runtime,
+  permissions and dependencies; `plugin verify` / `conformance` / `sbom`
+  report tampering, missing dependencies or non-conformant capabilities.
+- **Audit & retention:** WORM/JSONL/HTTP exporters receive masked audit rows
+  after the ledger append; the compliance evidence pack verifies ask/API hash
+  chains; legal hold blocks retention pruning/archiving.
+- **Quotas & REST:** per-key/tenant rate limits return 429 with Retry-After;
+  method enforcement (405 + Allow), ETag/If-None-Match 304, HEAD/OPTIONS,
+  security headers and uniform problem-style errors without breaking legacy
+  response fields.

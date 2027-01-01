@@ -159,22 +159,38 @@ Subcommands: catalog, init, probes, call, plan, apply, pending, health.""",
         see=["init", "ask", "actuate"]),
 
     "plugin": _t(
-        "Discover, enable, test and lock plugins.",
-        """A plugin adds capabilities without forking the core: probe packs,
-data sources, model providers (on-device, Ollama, OpenAI-compatible),
-sandbox backends and audit sinks. Plugins are enabled per instance in
-`plugins.json`; the gate, signed envelope and audit chain stay core-owned.
-Subcommands: list, inspect, enable, disable, test, new, sources, providers,
-doctor, lock, install.""",
-        "neuralosd plugin {list|inspect|enable|disable|test|new|sources|"
-        "providers|doctor|lock|install} [options]",
+        "Discover, enable, test, lock, verify and quarantine plugins (API v2).",
+        """A plugin adds capabilities without forking the core. Plugin API v2
+kinds: probes, source, model_provider, backend, audit_sink, policy_hook,
+transformer, validator, retriever, auth_provider, secret_provider,
+cache_store, state_store, notifier, approval_channel, exporter,
+tenant_resolver, widget, adapter, policy_engine and sandbox_runtime.
+Plugins are enabled per instance in `plugins.json` (with config layering,
+schema validation, dependencies, bundles/profiles and quarantine);
+out-of-process plugins speak JSON-RPC protocol v2 with lifecycle
+(health/shutdown/reload_config/event) and capability grants. The gate,
+signed envelope and audit chain stay core-owned; middleware can observe,
+transform or veto, and every effect is recorded in plugin_effects.
+Subcommands: list, inspect, enable, disable, test, conformance, new, sources,
+providers, doctor, lock, install, sbom, verify, reload, quarantine,
+unquarantine.""",
+        "neuralosd plugin {list|inspect|enable|disable|test|conformance|new|"
+        "sources|providers|doctor|lock|install|sbom|verify|reload|"
+        "quarantine|unquarantine} [options]",
         ["neuralosd plugin list --instance-dir ./sales",
          "neuralosd plugin new acme --kind probes --out ./acme",
+         "neuralosd plugin conformance ./acme --json",
          "neuralosd plugin test ./acme",
-         "neuralosd plugin enable acme --instance-dir ./sales --path ./acme"],
-        exits="0 ok; 1 invalid/broken plugin; 2 bad arguments",
-        safety="`enable`, `install` and `lock` write files; serving stays read-only.",
-        see=["ask", "serve", "init"]),
+         "neuralosd plugin enable acme --instance-dir ./sales --path ./acme",
+         "neuralosd plugin lock --instance-dir ./sales",
+         "neuralosd plugin verify --instance-dir ./sales --json",
+         "neuralosd plugin sbom --instance-dir ./sales",
+         "neuralosd plugin quarantine acme --instance-dir ./sales"],
+        exits="0 ok; 1 invalid/broken/nonconformant plugin or finding; "
+              "2 bad arguments",
+        safety="`enable`, `install`, `lock`, `quarantine` and `unquarantine` "
+               "write files; serving stays read-only.",
+        see=["ask", "serve", "init", "compliance"]),
 
     "mesh": _t(
         "Talk to other neuralOSd peers over the Synapse A2A mesh.",
@@ -303,11 +319,20 @@ Forced cache bypass is available per request with `{"refresh": true}` (body or
 `cached_at`, `checked_at`, `age_s` fields as CLI ask. `--refuse-stale` (or
 NEURALOSD_REFUSE_STALE=1) refuses stale answers with HTTP 422 and
 `refusal_reason: "stale_data"` while still carrying `freshness`/`data_as_of`;
-per-probe timeouts apply to ask and typed probe-run routes.""",
+per-probe timeouts apply to ask and typed probe-run routes.
+Plugin-provided auth providers (`auth_provider`) and tenant resolvers
+(`tenant_resolver`) extend authentication and tenant scoping; audit rows
+carry `tenant`, `subject` and `role`. `--rate-limit N --rate-window S` adds
+per-key/tenant quotas (429 with Retry-After). REST improvements: PATCH/DELETE
+plugin lifecycle endpoints, ETag/If-None-Match 304, HEAD/OPTIONS, 405 with
+Allow, RFC 7807-style error fields, and `/v1/instances/{instance}/compliance`,
+`/sbom` and `/legal-hold`.""",
         "neuralosd serve --instance-dir DIR [--instance-dir DIR ...] "
         "--port 9998 --api-key KEY [options]",
         ["neuralosd serve --instance-dir ./global-sales --port 9998 "
          "--api-key \"$KEY\"",
+         "neuralosd serve --instance-dir ./global-sales --port 9998 "
+         "--api-key \"$KEY\" --rate-limit 120 --rate-window 60",
          "neuralosd serve --instance-dir ./global-sales --refuse-stale "
          "--port 9998 --api-key \"$KEY\"",
          "neuralosd serve --instance-dir ./global-sales --auto-extend "
@@ -1176,6 +1201,18 @@ nothing runs unless this command does.""",
                "or package manager transaction.",
         see=["version"]),
 
+    "compliance": _t(
+        "Generate a compliance evidence pack for one instance.",
+        """Summarizes the locally verifiable controls: plugin manifest/lock/
+signature verification, SBOM summary, hash-chain verification for both the
+ask and API audit ledgers, archived audit rows, legal-hold marker, refusal
+statistics and tenant/role attribution coverage. JSON with --json; exits 1
+when a chain or plugin check fails.""",
+        "neuralosd compliance --instance-dir DIR [--json]",
+        ["neuralosd compliance --instance-dir ./sales",
+         "neuralosd compliance --instance-dir ./sales --json"],
+        exits="0 evidence clean; 1 audit/plugin findings",
+        see=["plugin.verify", "plugin.sbom", "audit", "slo"]),
     "validate": _t(
         "Validate a question or explicit probe call without executing anything.",
         """Runs the deterministic decision half of `ask` (or strict probe
@@ -1562,22 +1599,29 @@ PLUGIN = {
         see=["plugin.enable"], mutates=True),
     "test": _t(
         "Load and validate a plugin.",
-        "Validates the manifest, imports the plugin, runs its registration "
-        "and reports the probes/providers/sources/backends it registered.",
+        """Validates the manifest, imports the plugin, runs its registration,
+reports every capability it registered and fails on a declared kind with no
+registration or an unknown middleware stage. Alias of the conformance
+checks with human-readable output.""",
         "neuralosd plugin test PLUGIN_DIR",
         ["neuralosd plugin test ./acme"],
         exits="0 valid; 1 invalid/broken",
-        see=["plugin.inspect"]),
+        see=["plugin.inspect", "plugin.conformance"]),
     "new": _t(
         "Scaffold a new plugin.",
-        "Creates a manifest and a working `plugin.py` for a probe pack or a "
-        "model provider.",
-        "neuralosd plugin new NAME [--kind probes|model_provider] [--out DIR]",
+        """Creates a v2 manifest and a working `plugin.py` for any supported
+plugin kind: probes, model_provider, source, backend, audit_sink,
+policy_hook, transformer, validator, retriever, auth_provider,
+secret_provider, cache_store, state_store, notifier, approval_channel,
+exporter, tenant_resolver, widget, adapter, policy_engine or
+sandbox_runtime.""",
+        "neuralosd plugin new NAME [--kind KIND] [--out DIR]",
         ["neuralosd plugin new acme --kind probes --out ./acme",
-         "neuralosd plugin new local-llm --kind model_provider --out ./local-llm"],
+         "neuralosd plugin new local-llm --kind model_provider --out ./local-llm",
+         "neuralosd plugin new redactor --kind transformer --out ./redactor"],
         exits="0 created; 1 write failure",
         safety="Writes files in --out.",
-        see=["plugin.test"], mutates=True),
+        see=["plugin.test", "plugin.conformance"], mutates=True),
     "sources": _t(
         "List registered data sources.",
         "Lists source plugins enabled for an instance.",
@@ -1602,14 +1646,16 @@ PLUGIN = {
         exits="0 healthy; 1 a plugin failed to load",
         see=["doctor"]),
     "lock": _t(
-        "Pin plugin versions and digests.",
-        "Writes `plugins.lock` with each enabled plugin's version and a "
-        "sha256 tree digest; the loader refuses a mismatch.",
+        "Pin plugin versions and digests (lockfile v2).",
+        """Writes `plugins.lock` (schema `neuralosd.plugins.lock/2`) with each
+enabled plugin's version, sha256 tree digest, plugin API, kinds, runtime,
+sandbox, permissions, dependencies, manifest digest and per-file hashes; the
+loader refuses a locked version/integrity mismatch.""",
         "neuralosd plugin lock --instance-dir DIR",
         ["neuralosd plugin lock --instance-dir ./sales"],
         exits="0 locked; 1 invalid plugin",
         safety="Writes plugins.lock.",
-        see=["plugin.list"], mutates=True),
+        see=["plugin.list", "plugin.verify", "plugin.sbom"], mutates=True),
     "install": _t(
         "Install a plugin into the local plugin directory.",
         "Copies a plugin directory to ~/.neuralosd/plugins/NAME, verifies the "
@@ -1619,6 +1665,66 @@ PLUGIN = {
         exits="0 installed; 1 invalid/integrity mismatch",
         safety="Writes to ~/.neuralosd/plugins.",
         see=["plugin.enable"], mutates=True),
+    "conformance": _t(
+        "Run plugin API v2 conformance checks on a plugin directory.",
+        """Loads the plugin, verifies every declared kind registered a
+capability, checks middleware stages and probe namespacing, and prints the
+capability inventory (or JSON with --json). Exit 1 on any conformance error.""",
+        "neuralosd plugin conformance PLUGIN_DIR [--json]",
+        ["neuralosd plugin conformance ./acme",
+         "neuralosd plugin conformance ./acme --json"],
+        exits="0 conformant; 1 violated",
+        see=["plugin.test", "plugin.inspect"]),
+    "sbom": _t(
+        "Emit a CycloneDX-style plugin SBOM for an instance.",
+        """Produces a JSON SBOM listing every configured plugin, its version,
+tree digest, per-file SHA-256 inventory, kinds, runtime, sandbox,
+permissions, signature status, lock status and dependency edges — suitable
+for supply-chain review and evidence packs.""",
+        "neuralosd plugin sbom --instance-dir DIR [--json]",
+        ["neuralosd plugin sbom --instance-dir ./sales"],
+        exits="0 printed",
+        see=["plugin.lock", "plugin.verify"]),
+    "verify": _t(
+        "Verify plugin manifests, lock, signatures, config and dependencies.",
+        """Checks every configured plugin against its manifest, plugins.lock
+(version + tree integrity), signature, config schema validation and
+dependency graph. Prints per-plugin findings or JSON with --json; exits 1
+when any check fails.""",
+        "neuralosd plugin verify --instance-dir DIR [--json]",
+        ["neuralosd plugin verify --instance-dir ./sales",
+         "neuralosd plugin verify --instance-dir ./sales --json"],
+        exits="0 all verified; 1 findings",
+        see=["plugin.lock", "plugin.sbom", "plugin.doctor"]),
+    "reload": _t(
+        "Validate and reload plugins for an instance.",
+        """Reloads the instance plugin bundle from plugins.json (including
+config layering and config_schema validation) and reports how many plugins
+loaded. In a running serve process use POST /v1/instances/{instance}/reload
+or the plugin reload API route instead.""",
+        "neuralosd plugin reload --instance-dir DIR",
+        ["neuralosd plugin reload --instance-dir ./sales"],
+        exits="0 loaded; 1 plugin error",
+        see=["plugin.doctor", "plugin.verify"]),
+    "quarantine": _t(
+        "Quarantine a plugin (kill switch).",
+        """Marks the plugin quarantined in plugins.json so the loader skips it
+on the next load/reload without deleting its configuration.""",
+        "neuralosd plugin quarantine NAME --instance-dir DIR",
+        ["neuralosd plugin quarantine acme --instance-dir ./sales"],
+        exits="0 quarantined; 1 unknown plugin",
+        safety="Writes plugins.json.",
+        see=["plugin.unquarantine"], mutates=True),
+    "unquarantine": _t(
+        "Lift a plugin quarantine.",
+        """Removes the quarantine flag from a plugin in plugins.json so it is
+eligible to load again on the next load/reload (an enabled flag still
+applies).""",
+        "neuralosd plugin unquarantine NAME --instance-dir DIR",
+        ["neuralosd plugin unquarantine acme --instance-dir ./sales"],
+        exits="0 unquarantined; 1 unknown plugin",
+        safety="Writes plugins.json.",
+        see=["plugin.quarantine"], mutates=True),
 }
 
 
@@ -1867,7 +1973,8 @@ def render_index(stream=None):
                                  "feedback", "mothball", "drift", "snapshot"]),
         ("Verify & observe", ["golden", "truth", "invariants", "calibrate",
                               "lint", "spec", "openapi", "diff", "slo",
-                              "fleet", "badge", "doctor", "audit"]),
+                              "fleet", "badge", "doctor", "audit",
+                              "compliance"]),
         ("Act & watch", ["actuate", "writes", "watch", "roles", "scrub"]),
         ("Plasma (EDR)", ["plasma"]),
         ("Plugins", ["plugin"]),

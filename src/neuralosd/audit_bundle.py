@@ -93,6 +93,14 @@ def prune(instance_dir: str, now: Optional[float] = None,
     days = retention_days() if days is None else days
     cut = (now if now is not None else time.time()) - days * 86400
     report = {"cutoff": cut, "files": {}, "archived": None, "apply": apply}
+    try:
+        from .compliance import legal_hold_active
+        if legal_hold_active(instance_dir):
+            report["legal_hold"] = True
+            report["skipped"] = "legal hold active"
+            return report
+    except Exception:                                     # noqa: BLE001
+        pass
     for name in ROW_LEDGERS:
         path = os.path.join(instance_dir, name)
         rows = _read(path)

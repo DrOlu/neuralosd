@@ -10,6 +10,7 @@ in one and not the other.
 """
 import collections
 import contextlib
+import contextvars
 import hashlib
 import hmac
 import io
@@ -79,25 +80,67 @@ def _reload_instance(old_inst, path, confirm_store=None):
     except Exception:                                      # noqa: BLE001
         pass
     router = getattr(inst, "router", inst)
+    # Runtime policy/config survives a reload; plugin-derived capability sets
+    # come from the freshly loaded bundle (otherwise a plugin edit/reload
+    # would silently keep the old hooks/sinks/provenance).
     for attr in ("confirm_store", "model_fallback", "strict_discards",
                  "pii_mask", "ttl", "audit_file", "audit_source",
-                 "audit_sinks", "policy_hooks", "plugin_provenance",
                  "max_rows", "max_result_bytes", "min_question_coverage",
-                 "floor", "margin"):
+                 "floor", "margin", "refuse_stale", "cache_when_stale"):
         if hasattr(old_router, attr):
             setattr(router, attr, getattr(old_router, attr))
+    # Keep runtime/operator hooks that were attached directly, while taking
+    # the fresh plugin-derived hooks from the reloaded bundle. Old plugin
+    # hooks are dropped so a disabled/edited plugin cannot keep hooking.
+    _old_plugin_hooks = list(getattr(old_router, "_plugin_policy_hooks", []) or [])
+    _old_plugin_sinks = list(getattr(old_router, "_plugin_audit_sinks", []) or [])
+    _custom_hooks = [h for h in getattr(old_router, "policy_hooks", [])
+                     if h not in _old_plugin_hooks]
+    _custom_sinks = [h for h in getattr(old_router, "audit_sinks", [])
+                     if h not in _old_plugin_sinks]
+    if _custom_hooks:
+        for h in _custom_hooks:
+            if h not in router.policy_hooks:
+                router.policy_hooks.append(h)
+    if _custom_sinks:
+        for h in _custom_sinks:
+            if h not in router.audit_sinks:
+                router.audit_sinks.append(h)
     if confirm_store is not None:
         router.confirm_store = confirm_store
     return inst
 
 
 class _HttpError(Exception):
-    def __init__(self, status, code, message, extra=None):
+    def __init__(self, status, code, message, extra=None, headers=None):
         self.status = status
         self.code = code
         self.message = message
         self.extra = extra or {}
+        self.headers = dict(headers or {})
         super().__init__(message)
+
+
+def _problem(status, code, message, request_id, extra=None):
+    """Uniform error body: legacy fields plus additive RFC 7807-like keys."""
+    titles = {
+        "invalid_request": "Bad Request", "unauthorized": "Unauthorized",
+        "forbidden": "Forbidden", "not_found": "Not Found",
+        "method_not_allowed": "Method Not Allowed",
+        "conflict": "Conflict", "gone": "Gone",
+        "length_required": "Length Required",
+        "payload_too_large": "Payload Too Large",
+        "refused": "Refused", "rate_limited": "Too Many Requests",
+        "timeout": "Gateway Timeout", "internal": "Internal Server Error",
+    }
+    return {
+        "ok": False, "code": code, "error": message,
+        "request_id": request_id,
+        "type": f"https://drolu.github.io/neuralosd/errors/{code}",
+        "title": titles.get(code, code.replace("_", " ").title()),
+        "status": int(status), "detail": message,
+        **(extra or {}),
+    }
 
 
 def _match(template, path):
@@ -199,7 +242,7 @@ class Api:
                  max_body=MAX_BODY, max_output=MAX_OUTPUT, audit=True,
                  plan_ttl=86400, quiet=False, host="127.0.0.1", port=9998,
                  legacy_open=False, allow_mesh=False, mesh_transport=None,
-                 auto_timeout=None):
+                 auto_timeout=None, rate_limit=0, rate_window=60):
         self.states = {s.name: s for s in states}
         self.api_keys = list(dict.fromkeys(k for k in api_keys if k))
         self.legacy_open = bool(legacy_open)
@@ -216,6 +259,53 @@ class Api:
         self.port = port
         self.auto_timeout = auto_timeout
         self.started = time.time()
+        self.rate_limit = max(0, int(rate_limit or 0))
+        self.rate_window = max(1, int(rate_window or 60))
+        self._rate_lock = threading.Lock()
+        self._rate_events = collections.defaultdict(collections.deque)
+
+    # -- plugin-provided enterprise capabilities -------------------------
+    def plugin_registries(self):
+        out = []
+        for state in self.states.values():
+            router = getattr(state.inst, "router", state.inst)
+            reg = getattr(router, "plugin_registry", None)
+            if reg is None:
+                bundle = getattr(state.inst, "plugins", None)
+                reg = getattr(bundle, "registry", None)
+            if reg is not None:
+                out.append((state.name, reg))
+        return out
+
+    def auth_providers(self):
+        out = []
+        for _sname, reg in self.plugin_registries():
+            for name, provider in reg.auth_providers().items():
+                out.append((name, provider))
+        return out
+
+    def tenant_resolvers(self):
+        out = []
+        for _sname, reg in self.plugin_registries():
+            out.extend(reg.tenant_resolvers())
+        return out
+
+    def check_rate_limit(self, key_id, tenant=None):
+        """Return (allowed, retry_after_seconds, remaining)."""
+        if self.rate_limit <= 0:
+            return True, 0, None
+        now = time.time()
+        bucket = (key_id or "anon", tenant or "-")
+        with self._rate_lock:
+            q = self._rate_events[bucket]
+            cutoff = now - self.rate_window
+            while q and q[0] <= cutoff:
+                q.popleft()
+            if len(q) >= self.rate_limit:
+                retry = max(1, int(self.rate_window - (now - q[0]) + 0.999))
+                return False, retry, 0
+            q.append(now)
+            return True, 0, max(0, self.rate_limit - len(q))
 
     # -- helpers --------------------------------------------------------
     def state(self, name):
@@ -270,14 +360,18 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("X-Request-Id", request_id)
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Cache-Control", "no-store")
         for key, value in (extra or {}).items():
             self.send_header(key, value)
         self.end_headers()
-        self.wfile.write(body)
+        if not getattr(self, "_head_only", False):
+            self.wfile.write(body)
 
-    def _error(self, status, code, message, request_id):
-        self._send(status, {"ok": False, "code": code, "error": message,
-                            "request_id": request_id}, request_id)
+    def _error(self, status, code, message, request_id, headers=None):
+        self._send(status, _problem(status, code, message, request_id),
+                   request_id, extra=headers or {})
 
     def _request_id(self):
         supplied = self.headers.get("X-Request-Id")
@@ -293,14 +387,48 @@ class Handler(BaseHTTPRequestHandler):
 
     def _authenticate(self):
         key = self._presented_key()
+        self.identity = None
+        self.identity_role = None
+        self.subject = None
+        if key:
+            for expected in self.api.api_keys:
+                if hmac.compare_digest(key.encode(), expected.encode()):
+                    self.key_id = self.api.key_id(key)
+                    self.identity = {"subject": f"api-key:{self.key_id}",
+                                     "key_id": self.key_id, "roles": []}
+                    self.subject = self.identity["subject"]
+                    return
+        headers_dict = {str(k): v for k, v in self.headers.items()}
+        for name, provider in self.api.auth_providers():
+            try:
+                if hasattr(provider, "authenticate"):
+                    ident = provider.authenticate(headers_dict, key)
+                elif callable(provider):
+                    try:
+                        ident = provider(headers_dict, key)
+                    except TypeError:
+                        ident = provider(key)
+                else:
+                    ident = None
+            except Exception:                              # noqa: BLE001
+                ident = None
+            if isinstance(ident, dict) and ident:
+                self.identity = dict(ident)
+                self.key_id = str(ident.get("key_id") or
+                                  self.api.key_id(key))
+                self.subject = ident.get("subject") or ident.get("user")
+                roles = ident.get("roles") or []
+                if isinstance(roles, str):
+                    roles = [roles]
+                self.identity_role = (ident.get("role")
+                                      or (roles[0] if roles else None))
+                return
         if not key:
             raise _HttpError(401, "unauthorized",
-                             "missing bearer token or X-API-Key")
-        for expected in self.api.api_keys:
-            if hmac.compare_digest(key.encode(), expected.encode()):
-                self.key_id = self.api.key_id(key)
-                return
-        raise _HttpError(401, "unauthorized", "invalid API key")
+                             "missing bearer token or X-API-Key",
+                             headers={"WWW-Authenticate": "Bearer"})
+        raise _HttpError(401, "unauthorized", "invalid API key",
+                         headers={"WWW-Authenticate": "Bearer"})
 
     def _read_body(self):
         # We do not decode chunked framing. Silently treating it as an empty
@@ -342,10 +470,11 @@ class Handler(BaseHTTPRequestHandler):
         # so a slow probe could hang shutdown (and leak an executor per call).
         box = {}
         done = threading.Event()
+        ctx = contextvars.copy_context()
 
         def runner():
             try:
-                box["value"] = fn()
+                box["value"] = ctx.run(fn)
             except BaseException as exc:          # noqa: BLE001
                 box["error"] = exc
             finally:
@@ -367,27 +496,70 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         self._dispatch("POST")
 
+    def do_PATCH(self):
+        self._dispatch("PATCH")
+
+    def do_PUT(self):
+        self._dispatch("PUT")
+
+    def do_DELETE(self):
+        self._dispatch("DELETE")
+
+    def do_HEAD(self):
+        self._head_only = True
+        try:
+            self._dispatch("GET")
+        finally:
+            self._head_only = False
+
+    def do_OPTIONS(self):
+        path = self.path.split("?", 1)[0] or "/"
+        allowed = sorted({m for m, t, _tag, _summary in ROUTES
+                          if _match(t, path) is not None})
+        rid = self._request_id()
+        if not allowed:
+            self._error(404, "not_found", "not found", rid)
+            return
+        self._send(204, b"", rid, content_type="text/plain", extra={
+            "Allow": ", ".join(allowed + ["OPTIONS", "HEAD"])})
+
     def _dispatch(self, method):
+        original_method = getattr(self, "command", method) or method
+        lookup_method = "GET" if method == "HEAD" else method
         path = self.path.split("?", 1)[0] or "/"
         query = parse_qs(self.path.split("?", 1)[1]) if "?" in self.path else {}
         request_id = self._request_id()
         start = time.time()
         opened = {"key_id": None, "probe": None, "plan_id": None,
                   "outcome": "error", "refusal_reason": None,
-                  "question_sha256": None, "instance": None}
+                  "question_sha256": None, "instance": None,
+                  "tenant": None, "subject": None}
         meta = {}
         body_read = False
+        headers_extra = {}
+        self.tenant = None
+        self.role = None
         try:
             template = None
             params = None
+            allowed_methods = set()
             for m, t, _tag, _summary in ROUTES:
-                if m != method:
-                    continue
                 candidate = _match(t, path)
-                if candidate is not None:
+                if candidate is None:
+                    continue
+                allowed_methods.add(m)
+                if m != lookup_method:
+                    continue
+                if template is None:
                     template, params = t, candidate
-                    break
             if template is None:
+                if allowed_methods and lookup_method != "OPTIONS":
+                    allow = ", ".join(sorted(allowed_methods | {"HEAD",
+                                                                  "OPTIONS"}))
+                    raise _HttpError(
+                        405, "method_not_allowed",
+                        f"method {original_method} not allowed for {path}",
+                        headers={"Allow": allow})
                 raise _HttpError(404, "not_found", "not found")
             # The route itself names the instance: audit coverage must not
             # depend on a handler happening to put a string in its payload.
@@ -400,49 +572,122 @@ class Handler(BaseHTTPRequestHandler):
             if template not in open_paths:
                 self._authenticate()
                 opened["key_id"] = self.key_id
-            handler = self._ops().get((method, template))
+                opened["subject"] = getattr(self, "subject", None)
+                identity = getattr(self, "identity", None) or {}
+                tenant = identity.get("tenant") if isinstance(identity, dict) else None
+                # Plugin tenant resolvers can override/provide the tenant from
+                # trusted headers or the authenticated identity.
+                for _owner, name, resolver in self.api.tenant_resolvers():
+                    try:
+                        if hasattr(resolver, "resolve"):
+                            resolved = resolver.resolve(
+                                {str(k): v for k, v in self.headers.items()},
+                                identity)
+                        elif callable(resolver):
+                            try:
+                                resolved = resolver(
+                                    {str(k): v for k, v in self.headers.items()},
+                                    identity)
+                            except TypeError:
+                                resolved = resolver(identity)
+                        else:
+                            resolved = None
+                    except Exception as exc:               # noqa: BLE001
+                        raise _HttpError(
+                            403, "forbidden",
+                            f"tenant resolution failed: {exc}")
+                    if resolved:
+                        tenant = str(resolved)
+                self.tenant = str(tenant) if tenant else None
+                opened["tenant"] = self.tenant
+                self.role = (self.headers.get("X-NeuralOS-Role")
+                             or getattr(self, "identity_role", None))
+                if self.api.rate_limit > 0:
+                    allowed, retry, remaining = self.api.check_rate_limit(
+                        opened["key_id"], self.tenant)
+                    if not allowed:
+                        raise _HttpError(
+                            429, "rate_limited",
+                            f"rate limit exceeded ({self.api.rate_limit} "
+                            f"requests per {self.api.rate_window}s)",
+                            headers={
+                                "Retry-After": str(retry),
+                                "X-RateLimit-Limit": str(self.api.rate_limit),
+                                "X-RateLimit-Remaining": "0",
+                            })
+                    headers_extra["X-RateLimit-Limit"] = str(
+                        self.api.rate_limit)
+                    headers_extra["X-RateLimit-Remaining"] = str(remaining)
+            handler = self._ops().get((lookup_method, template))
             if handler is None:
                 raise _HttpError(404, "not_found", "not found")
-            body = self._read_body() if method == "POST" else {}
+            body = self._read_body() if lookup_method in (
+                "POST", "PATCH", "PUT") else {}
             body_read = True
-            status, payload, meta = handler(params, body, query, request_id)
+            from . import identity as _identity
+            with _identity.tenant_scope(self.tenant), \
+                    _identity.subject_scope(getattr(self, "subject", None)), \
+                    _identity.bound(self.role):
+                status, payload, meta = handler(params, body, query,
+                                                request_id)
         except _HttpError as exc:
-            if method == "POST" and not body_read:
+            if original_method in ("POST", "PATCH", "PUT") and not body_read:
                 self.close_connection = True
-            status, payload = exc.status, {
-                "ok": False, "code": exc.code, "error": exc.message,
-                "request_id": request_id, **exc.extra}
+            status = exc.status
+            payload = _problem(status, exc.code, exc.message, request_id,
+                               exc.extra)
+            headers_extra.update(exc.headers)
             meta = {}
         except LoopError as exc:
-            if method == "POST" and not body_read:
+            if original_method in ("POST", "PATCH", "PUT") and not body_read:
                 self.close_connection = True
-            status, payload = exc.status, {
-                "ok": False, "code": exc.code, "error": str(exc),
-                "request_id": request_id, **exc.extra}
+            status = exc.status
+            payload = _problem(status, exc.code, str(exc), request_id,
+                               exc.extra)
             meta = {}
         except SystemExit as exc:
             # load_instance signals a missing/broken instance with SystemExit
             # (a BaseException): it used to escape and drop the connection
             # with no JSON error at all.
-            if method == "POST" and not body_read:
+            if original_method in ("POST", "PATCH", "PUT") and not body_read:
                 self.close_connection = True
-            status, payload = 500, {
-                "ok": False, "code": "internal",
-                "error": (str(exc) or "instance exited")[:300],
-                "request_id": request_id}
+            status = 500
+            payload = _problem(500, "internal",
+                               (str(exc) or "instance exited")[:300],
+                               request_id)
             meta = {}
         except Exception as exc:  # noqa: BLE001 — the surface must not crash
-            if method == "POST" and not body_read:
+            if original_method in ("POST", "PATCH", "PUT") and not body_read:
                 self.close_connection = True
-            status, payload = 500, {
-                "ok": False, "code": "internal",
-                "error": str(exc)[:300], "request_id": request_id}
+            status = 500
+            payload = _problem(500, "internal", str(exc)[:300], request_id)
             meta = {}
         duration = (time.time() - start) * 1000.0
         if isinstance(payload, dict) and not meta.get("no_request_id"):
             payload.setdefault("request_id", request_id)
             payload.pop("_audit", None)
-        extra = {}
+        # Strong ETags + If-None-Match for stable read resources (REST).
+        etag_routes = {
+            "/v1/instances", "/v1/instances/{instance}",
+            "/v1/instances/{instance}/menu",
+            "/v1/instances/{instance}/plugins",
+            "/v1/instances/{instance}/plugins/{plugin}",
+        }
+        if (lookup_method == "GET" and status == 200 and
+                template in etag_routes and isinstance(payload, dict)):
+            stable = {k: v for k, v in payload.items()
+                      if k != "request_id"}
+            canonical = json.dumps(stable, sort_keys=True,
+                                   separators=(",", ":"),
+                                   default=str).encode("utf-8")
+            etag = '"' + hashlib.sha256(canonical).hexdigest()[:32] + '"'
+            if self.headers.get("If-None-Match") in (etag, "W/" + etag,
+                                                     "*"):
+                status = 304
+                payload = b""
+                headers_extra["ETag"] = etag
+            else:
+                headers_extra["ETag"] = etag
         # Audit BEFORE the response: the row must be durable by the time the
         # caller has the answer (a consumer may read the ledger immediately).
         # The block is exception-safe, so a logging failure cannot turn an
@@ -462,7 +707,10 @@ class Handler(BaseHTTPRequestHandler):
                     "request_id": request_id,
                     "remote": self.address_string(),
                     "key_id": opened["key_id"],
-                    "method": method, "path": path,
+                    "subject": opened.get("subject"),
+                    "tenant": opened.get("tenant"),
+                    "role": self.role,
+                    "method": original_method, "path": path,
                     "instance": state.name,
                     "probe": meta.get("probe"),
                     "plan_id": meta.get("plan_id"),
@@ -479,7 +727,7 @@ class Handler(BaseHTTPRequestHandler):
             pass
         self._send(status, payload, request_id,
                    content_type=meta.get("content_type", "application/json"),
-                   extra=extra)
+                   extra=headers_extra)
 
     def _audit_append(self, state, row):
         with state.audit_lock:
@@ -579,6 +827,16 @@ class Handler(BaseHTTPRequestHandler):
             ("GET", "/v1/instances/{instance}/slo"): self._h_slo,
             ("GET", "/v1/instances/{instance}/snapshots"): self._h_snapshots,
             ("POST", "/v1/instances/{instance}/snapshot"): self._h_snapshot,
+            ("GET", "/v1/plugins"): self._h_plugins,
+            ("GET", "/v1/instances/{instance}/plugins"): self._h_instance_plugins,
+            ("GET", "/v1/instances/{instance}/plugins/{plugin}"): self._h_instance_plugin,
+            ("GET", "/v1/instances/{instance}/plugins/{plugin}/health"): self._h_instance_plugin_health,
+            ("POST", "/v1/instances/{instance}/plugins/{plugin}/reload"): self._h_instance_plugin_reload,
+            ("PATCH", "/v1/instances/{instance}/plugins/{plugin}"): self._h_instance_plugin_patch,
+            ("DELETE", "/v1/instances/{instance}/plugins/{plugin}"): self._h_instance_plugin_delete,
+            ("GET", "/v1/instances/{instance}/sbom"): self._h_sbom,
+            ("GET", "/v1/instances/{instance}/compliance"): self._h_compliance,
+            ("POST", "/v1/instances/{instance}/legal-hold"): self._h_legal_hold,
             ("GET", "/v1/system/backends"): self._h_backends,
             ("GET", "/v1/system/doors"): self._h_doors,
             ("POST", "/v1/instances/{instance}/mesh/discover"): self._h_mesh_discover,
@@ -630,9 +888,13 @@ class Handler(BaseHTTPRequestHandler):
             fleet = instance_health(s.path, router=router)
         except Exception:                          # noqa: BLE001
             fleet = {}
+        _bundle = getattr(s.inst, "plugins", None)
+        _plugins = len(getattr(getattr(_bundle, "registry", None),
+                               "records", {}) or {})
         return {"name": s.name, "path": s.path,
                 "probes": len(getattr(router, "metas", [])),
                 "probe_count": len(getattr(router, "metas", [])),
+                "plugins": _plugins,
                 "menu_version": router.menu_version,
                 "gate_version": GATE_VERSION,
                 "model_loaded": getattr(router, "model_fallback", None)
@@ -759,12 +1021,17 @@ class Handler(BaseHTTPRequestHandler):
                      "menu_version": router.menu_version,
                      "gate_version": GATE_VERSION,
                      "probes": len(router.metas),
+                     "plugins": len(getattr(
+                         getattr(getattr(s.inst, "plugins", None), "registry",
+                                 None), "records", {}) or {}),
                      "limits": {"timeout": self.api.timeout,
                                 "probe_timeout_s": getattr(
                                     router, "probe_timeout_s", None),
                                 "max_body": self.api.max_body,
                                 "max_output": self.api.max_output,
-                                "plan_ttl": self.api.plan_ttl}}, {}
+                                "plan_ttl": self.api.plan_ttl,
+                                "rate_limit": self.api.rate_limit,
+                                "rate_window": self.api.rate_window}}, {}
 
     def _h_stats(self, params, body, query, rid):
         s = self.api.state(params["instance"])
@@ -867,7 +1134,8 @@ class Handler(BaseHTTPRequestHandler):
         include = bool(options.get("include_envelope", False))
         question_sha = hashlib.sha256(question.encode()).hexdigest()
         start = time.time()
-        role = self.headers.get("X-NeuralOS-Role") or None
+        role = (self.headers.get("X-NeuralOS-Role")
+                or getattr(self, "role", None))
         refresh = self._refresh_flag(body, query, options)
         with audit_source("serve"), audit_fields(
                 agent_id=f"api:{getattr(self, 'key_id', None)}",
@@ -1168,7 +1436,8 @@ class Handler(BaseHTTPRequestHandler):
             idempotency_key=key,
             wait=_body_bool(body.get("wait", False), False),
             meta={"key_id": getattr(self, "key_id", None),
-                  "role": self.headers.get("X-NeuralOS-Role") or None})
+                  "role": (self.headers.get("X-NeuralOS-Role")
+                           or getattr(self, "role", None))})
         code = 200 if out.get("status") != "queued" or out.get("replayed") \
             else 202
         if _body_bool(body.get("wait", False), False):
@@ -1692,17 +1961,338 @@ class Handler(BaseHTTPRequestHandler):
         return 200, {"ok": True, "refusals": rows[-limit:]}, {}
 
     # -- admin ----------------------------------------------------------
-    def _h_reload(self, params, body, query, rid):
-        self._require_mutable()
-        s = self.api.state(params["instance"])
-        with s.lock:
+    def _reload_state(self, s):
+        lock = getattr(s, "lock", None)
+        if lock is not None:
+            with lock:
+                inst = _reload_instance(s.inst, s.path, s.confirm)
+                s.inst = inst
+                if getattr(s, "extender", None) is not None:
+                    s.extender.instance = inst
+        else:
             inst = _reload_instance(s.inst, s.path, s.confirm)
             s.inst = inst
             if getattr(s, "extender", None) is not None:
                 s.extender.instance = inst
+        return inst
+
+    def _h_reload(self, params, body, query, rid):
+        self._require_mutable()
+        s = self.api.state(params["instance"])
+        self._reload_state(s)
         return 200, {"ok": True, "instance": s.name,
                      "menu_version": s.inst.router.menu_version}, {
             "instance": s.name}
+
+    # -- plugin management (REST, Enterprise) ---------------------------
+    @staticmethod
+    def _plugin_entry_from_config(s, name):
+        from .plugins.loader import plugin_config
+        cfg = plugin_config(s.path)
+        for idx, raw in enumerate(cfg.get("plugins") or []):
+            entry = {"path": raw} if isinstance(raw, str) else dict(raw)
+            path = entry.get("path") or ""
+            ename = entry.get("name") or os.path.basename(
+                str(path).rstrip("/")) if path else entry.get("name")
+            if ename == name or entry.get("name") == name:
+                return cfg, idx, entry
+        return cfg, None, None
+
+    @staticmethod
+    def _save_plugin_config(s, cfg):
+        path = os.path.join(s.path, "plugins.json")
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(cfg, fh, indent=2, sort_keys=True)
+            fh.write("\n")
+        os.replace(tmp, path)
+
+    @staticmethod
+    def _plugin_row(s, name, entry=None, manifest=None, record=None):
+        from .plugins.loader import plugin_config
+        from .plugins.manifest import load_manifest, tree_digest, PluginError
+        cfg = plugin_config(s.path)
+        if entry is None:
+            for raw in cfg.get("plugins") or []:
+                e = {"path": raw} if isinstance(raw, str) else dict(raw)
+                p = e.get("path") or ""
+                ename = e.get("name") or (os.path.basename(
+                    str(p).rstrip("/")) if p else None)
+                if ename == name or e.get("name") == name:
+                    entry = e
+                    break
+        entry = entry or {}
+        bundle = getattr(s.inst, "plugins", None)
+        registry = getattr(getattr(s.inst, "router", None),
+                           "plugin_registry", None) or getattr(
+                               bundle, "registry", None)
+        if record is None and registry is not None:
+            record = registry.records.get(name)
+        if manifest is None and record is not None:
+            manifest = record.manifest
+        path = entry.get("path") or (manifest.path if manifest else None)
+        if manifest is None and path:
+            try:
+                manifest = load_manifest(path)
+            except PluginError:
+                manifest = None
+        process_health = {"ok": bool(record is not None)}
+        if bundle is not None:
+            for proc in getattr(bundle, "process_plugins", []) or []:
+                if getattr(getattr(proc, "manifest", None), "name", None) == name:
+                    try:
+                        process_health = proc.health()
+                    except Exception as exc:               # noqa: BLE001
+                        process_health = {"ok": False, "error": str(exc)}
+                    break
+        kinds_declared = list(getattr(manifest, "kinds", []) or [])
+        kinds_registered = record.kinds_registered() if record else []
+        caps = {}
+        if record is not None:
+            if record.probes:
+                caps["probes"] = [p._probe.name for p in record.probes]
+            if record.providers:
+                caps["providers"] = sorted(record.providers)
+            if record.sources:
+                caps["sources"] = sorted(record.sources)
+            if record.backends:
+                caps["backends"] = sorted(record.backends)
+            for attr in ("transformers", "validators", "retrievers",
+                         "exporters", "policy_engines", "tenant_resolvers"):
+                if getattr(record, attr, None):
+                    caps[attr] = [n for n, _o in getattr(record, attr)]
+            for attr in ("auth_providers", "secret_providers", "cache_stores",
+                         "state_stores", "notifiers", "approval_channels",
+                         "adapters"):
+                if getattr(record, attr, None):
+                    caps[attr] = sorted(getattr(record, attr))
+            if record.middlewares:
+                caps["middlewares"] = [m.get("name") for m in
+                                       record.middlewares]
+            if record.widgets:
+                caps["widgets"] = [w.get("name") for w in record.widgets]
+        digest = record.digest if record is not None else None
+        if digest is None and path:
+            try:
+                digest = tree_digest(path)
+            except Exception:                              # noqa: BLE001
+                digest = None
+        return {
+            "name": name,
+            "version": getattr(manifest, "version", None),
+            "path": path,
+            "loaded": record is not None,
+            "enabled": bool(entry.get("enabled", True)),
+            "quarantined": bool(entry.get("quarantined")),
+            "plugin_api": getattr(manifest, "plugin_api", None),
+            "runtime": getattr(manifest, "runtime", None),
+            "sandbox": getattr(manifest, "sandbox", None),
+            "kinds_declared": kinds_declared,
+            "kinds_registered": kinds_registered,
+            "permissions": dict(getattr(manifest, "permissions", {}) or {}),
+            "depends_on": list(getattr(manifest, "depends_on", []) or []),
+            "signature": getattr(manifest, "signature", None),
+            "digest": digest,
+            "capabilities": caps,
+            "health": process_health,
+            "config_schema": dict(getattr(manifest, "config_schema", {}) or {}),
+        }
+
+    def _plugin_rows(self, s):
+        from .plugins.loader import plugin_config
+        from .plugins.manifest import PluginError, load_manifest
+        rows = []
+        seen = set()
+        cfg = plugin_config(s.path)
+        for raw in cfg.get("plugins") or []:
+            entry = {"path": raw} if isinstance(raw, str) else dict(raw)
+            path = entry.get("path") or ""
+            name = entry.get("name") or (os.path.basename(
+                str(path).rstrip("/")) if path else None)
+            manifest = None
+            if path:
+                try:
+                    manifest = load_manifest(path)
+                    name = manifest.name
+                except PluginError:
+                    manifest = None
+            if not name:
+                continue
+            seen.add(name)
+            row = self._plugin_row(s, name, entry=entry, manifest=manifest)
+            row["source"] = "plugins.json"
+            rows.append(row)
+        bundle = getattr(s.inst, "plugins", None)
+        registry = getattr(bundle, "registry", None)
+        if registry is not None:
+            for name, record in registry.records.items():
+                if name in seen:
+                    continue
+                row = self._plugin_row(s, name, entry={}, record=record)
+                row["source"] = "runtime"
+                rows.append(row)
+        return rows
+
+    def _h_plugins(self, params, body, query, rid):
+        out = []
+        for s in self.api.states.values():
+            for row in self._plugin_rows(s):
+                item = dict(row)
+                item["instance"] = s.name
+                out.append(item)
+        return 200, {"ok": True, "plugins": out, "count": len(out)}, {}
+
+    def _h_instance_plugins(self, params, body, query, rid):
+        s = self.api.state(params["instance"])
+        rows = self._plugin_rows(s)
+        kind = (query.get("kind") or [None])[0]
+        if kind:
+            rows = [r for r in rows if kind in (r.get("kinds_declared") or [])]
+        enabled = (query.get("enabled") or [None])[0]
+        if enabled is not None:
+            want = str(enabled).lower() in ("1", "true", "yes", "on")
+            rows = [r for r in rows if bool(r.get("enabled")) is want]
+        return 200, {"ok": True, "instance": s.name, "plugins": rows,
+                     "count": len(rows)}, {}
+
+    def _h_instance_plugin(self, params, body, query, rid):
+        s = self.api.state(params["instance"])
+        name = params["plugin"]
+        for row in self._plugin_rows(s):
+            if row["name"] == name:
+                return 200, {"ok": True, "instance": s.name,
+                             "plugin": row}, {}
+        raise _HttpError(404, "not_found", f"unknown plugin: {name}")
+
+    def _h_instance_plugin_health(self, params, body, query, rid):
+        s = self.api.state(params["instance"])
+        name = params["plugin"]
+        for row in self._plugin_rows(s):
+            if row["name"] == name:
+                return 200, {"ok": True, "instance": s.name, "name": name,
+                             "loaded": row["loaded"],
+                             "enabled": row["enabled"],
+                             "quarantined": row["quarantined"],
+                             "health": row["health"]}, {}
+        raise _HttpError(404, "not_found", f"unknown plugin: {name}")
+
+    def _h_instance_plugin_reload(self, params, body, query, rid):
+        self._require_mutable()
+        s = self.api.state(params["instance"])
+        name = params["plugin"]
+        if not any(r["name"] == name for r in self._plugin_rows(s)):
+            raise _HttpError(404, "not_found", f"unknown plugin: {name}")
+        self._reload_state(s)
+        row = next((r for r in self._plugin_rows(s) if r["name"] == name),
+                   None)
+        return 200, {"ok": True, "instance": s.name, "reloaded": name,
+                     "plugin": row}, {"instance": s.name}
+
+    def _h_instance_plugin_patch(self, params, body, query, rid):
+        self._require_mutable()
+        s = self.api.state(params["instance"])
+        name = params["plugin"]
+        allowed_keys = {"enabled", "quarantined", "config"}
+        bad = set(body) - allowed_keys
+        if bad:
+            raise _HttpError(400, "invalid_request",
+                             "unsupported plugin fields: " +
+                             ", ".join(sorted(bad)))
+        cfg, idx, entry = self._plugin_entry_from_config(s, name)
+        row = next((r for r in self._plugin_rows(s) if r["name"] == name),
+                   None)
+        if idx is None and row is None:
+            raise _HttpError(404, "not_found", f"unknown plugin: {name}")
+        if idx is None:
+            # runtime-only plugin: persist an entry so the update survives reload
+            path = row.get("path") if row else None
+            if not path:
+                raise _HttpError(409, "conflict",
+                                 "plugin has no path to persist")
+            entry = {"name": name, "path": path, "enabled": True,
+                     "config": {}}
+            cfg.setdefault("plugins", []).append(entry)
+        else:
+            entry = dict(entry)
+            cfg["plugins"][idx] = entry
+        if "enabled" in body:
+            if not isinstance(body["enabled"], bool):
+                raise _HttpError(400, "invalid_request",
+                                 "enabled must be a boolean")
+            entry["enabled"] = body["enabled"]
+        if "quarantined" in body:
+            if not isinstance(body["quarantined"], bool):
+                raise _HttpError(400, "invalid_request",
+                                 "quarantined must be a boolean")
+            entry["quarantined"] = body["quarantined"]
+        if "config" in body:
+            if not isinstance(body["config"], dict):
+                raise _HttpError(400, "invalid_request",
+                                 "config must be an object")
+            from .plugins.config import validate_config
+            from .plugins.manifest import load_manifest, PluginError
+            manifest = None
+            try:
+                record = getattr(getattr(s.inst, "plugins", None), "registry",
+                                 None)
+                record = record.records.get(name) if record else None
+                manifest = (record.manifest if record is not None
+                            else load_manifest(entry.get("path")))
+            except PluginError as exc:
+                raise _HttpError(400, "invalid_request", str(exc))
+            new_cfg = {**(entry.get("config") or {}), **body["config"]}
+            errors = validate_config(new_cfg, manifest.config_schema, name)
+            if errors:
+                raise _HttpError(400, "invalid_request", "; ".join(errors))
+            entry["config"] = new_cfg
+        self._save_plugin_config(s, cfg)
+        self._reload_state(s)
+        new_row = next((r for r in self._plugin_rows(s)
+                        if r["name"] == name), None)
+        return 200, {"ok": True, "instance": s.name, "plugin": new_row}, {
+            "instance": s.name}
+
+    def _h_instance_plugin_delete(self, params, body, query, rid):
+        self._require_mutable()
+        s = self.api.state(params["instance"])
+        name = params["plugin"]
+        cfg, idx, entry = self._plugin_entry_from_config(s, name)
+        if idx is None:
+            raise _HttpError(404, "not_found", f"unknown plugin: {name}")
+        entry = dict(entry)
+        entry["enabled"] = False
+        cfg["plugins"][idx] = entry
+        self._save_plugin_config(s, cfg)
+        self._reload_state(s)
+        row = next((r for r in self._plugin_rows(s) if r["name"] == name),
+                   None)
+        return 200, {"ok": True, "instance": s.name, "disabled": name,
+                     "plugin": row}, {"instance": s.name}
+
+    def _h_sbom(self, params, body, query, rid):
+        s = self.api.state(params["instance"])
+        from .plugins.sbom import build_sbom
+        return 200, {"ok": True, "instance": s.name,
+                     "sbom": build_sbom(s.path, s.name)}, {}
+
+    def _h_compliance(self, params, body, query, rid):
+        s = self.api.state(params["instance"])
+        from .compliance import compliance_report
+        router = getattr(s.inst, "router", s.inst)
+        return 200, compliance_report(s.path, router=router), {}
+
+    def _h_legal_hold(self, params, body, query, rid):
+        self._require_mutable()
+        s = self.api.state(params["instance"])
+        if "enabled" not in body or not isinstance(body["enabled"], bool):
+            raise _HttpError(400, "invalid_request",
+                             "enabled must be a boolean")
+        from .compliance import set_legal_hold
+        marker = set_legal_hold(
+            s.path, body["enabled"], reason=body.get("reason"),
+            by=body.get("by"))
+        return 200, {"ok": True, "instance": s.name,
+                     "legal_hold": marker}, {"instance": s.name}
 
     def _h_metrics(self, params, body, query, rid):
         s = self.api.state(params["instance"])
@@ -2035,11 +2625,6 @@ class Handler(BaseHTTPRequestHandler):
             raise _HttpError(500, "internal", "delegation returned no result")
         return 200, {"ok": True, "delegation": result}, {}
 
-    def _reload_state(self, state):
-        inst = _reload_instance(state.inst, state.path, state.confirm)
-        state.inst = inst
-        if getattr(state, "extender", None) is not None:
-            state.extender.instance = inst
 class UnixHandler(Handler):
     def address_string(self):
         return "unix"
@@ -2129,7 +2714,7 @@ def serve_api(instance_dirs, host="127.0.0.1", port=9998, api_keys=None,
               states=None, model_provider=None, plugin_dirs=None, unix_path=None,
               no_tcp=False, auto_extend=False, auto_write=False,
               auto_model=None, auto_provider=None, auto_timeout=900,
-              auto_max_per_hour=6):
+              auto_max_per_hour=6, rate_limit=0, rate_window=60):
     """Load the instances and serve the API. Blocks."""
     from ._cmd._common import load_instance
 
@@ -2193,7 +2778,8 @@ def serve_api(instance_dirs, host="127.0.0.1", port=9998, api_keys=None,
               plan_ttl=plan_ttl, quiet=quiet, host=host, port=port,
               legacy_open=not explicit_key, allow_mesh=allow_mesh,
               mesh_transport=mesh_transport,
-              auto_timeout=auto_timeout if auto_enabled else None)
+              auto_timeout=auto_timeout if auto_enabled else None,
+              rate_limit=rate_limit, rate_window=rate_window)
     context = None
     if tls_cert:
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)

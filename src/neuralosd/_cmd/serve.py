@@ -37,6 +37,8 @@ def run(a):
         timeout=getattr(a, "timeout", 300),
         max_body=getattr(a, "max_body", 1 << 20),
         max_output=getattr(a, "max_output", 8 << 20),
+        rate_limit=int(getattr(a, "rate_limit", 0) or 0),
+        rate_window=int(getattr(a, "rate_window", 60) or 60),
         audit=bool(getattr(a, "audit", True)),
         plan_ttl=getattr(a, "plan_ttl", 86400),
         quiet=bool(getattr(a, "quiet", False)),

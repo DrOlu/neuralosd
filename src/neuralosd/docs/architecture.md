@@ -802,3 +802,31 @@ cache/audit evidence for `instances --health --json` and `/v1/instances`.
 - **T8 consistency:** `cached`/`cached_at`/`checked_at`/`age_s`, `code_hash`
   and `stale_probe` pass through CLI and both HTTP ask routes; audit rows
   persist `freshness_contract` for fleet health re-evaluation.
+
+
+---
+
+## 18. Plugin API v2, enterprise controls and REST overhaul (3.11.45)
+
+- **Manifest/config/registry:** plugin API v2 accepts schema `/2` (only `/1`
+  retained for back-compat), 21 capability kinds, permissions, config schemas,
+  dependencies, scopes/tags/sandbox; loader validates layered config,
+  resolves explicit `$secret` refs under grants, orders dependencies, applies
+  bundles/profiles, skips disabled/quarantined plugins and attaches cache/state
+  stores, exporters, notifiers, approval channels and the registry to Router.
+- **Router pipeline:** `Pipeline` executes retriever, validator, policy-engine,
+  transformer and middleware stages; effects are recorded in `plugin_effects`
+  and `lineage`; policy engines/validators veto writes before plans are
+  minted; audit hooks invoke exporters; ContextVars (tenant, subject, plugin)
+  propagate through timeout worker threads for correct attribution.
+- **Enterprise helpers:** `neuralosd.plugins.enterprise` provides stdlib
+  auth/tenant/policy/secret/store/notifier/exporter/transformer implementations;
+  `examples/plugins/enterprise-suite` composes them.
+- **Supply chain/compliance:** `plugins/sbom.py` builds SBOM, verification and
+  conformance reports; lockfile v2; `compliance.py` verifies ask/API audit
+  chains (legacy implicit-prev and new explicit-prev rows), aggregates refusal
+  and attribution metrics and legal-hold state.
+- **HTTP/REST:** Handler supports PATCH/PUT/DELETE/HEAD/OPTIONS, 405+Allow,
+  ETag/304, problem-style errors and security headers; Api adds plugin/auth/
+  tenant/rate-limit hooks; new plugin/SBOM/compliance/legal-hold routes;
+  OpenAPI updated from the same route table.

@@ -17,6 +17,10 @@ from typing import Any, Dict, Optional
 
 _ROLE: contextvars.ContextVar = contextvars.ContextVar(
     "neuralosd_role", default=None)
+_TENANT: contextvars.ContextVar = contextvars.ContextVar(
+    "neuralosd_tenant", default=None)
+_SUBJECT: contextvars.ContextVar = contextvars.ContextVar(
+    "neuralosd_subject", default=None)
 
 
 class IdentityError(Exception):
@@ -49,6 +53,52 @@ class bound:
 
 def current_role() -> Optional[str]:
     return _ROLE.get()
+
+
+def bind_tenant(tenant: Optional[str]):
+    return _TENANT.set(tenant)
+
+
+def current_tenant() -> Optional[str]:
+    return _TENANT.get()
+
+
+class tenant_scope:
+    """`with identity.tenant_scope("acme"):` for one ask/request."""
+
+    def __init__(self, tenant: Optional[str]):
+        self.tenant = tenant
+        self.token = None
+
+    def __enter__(self):
+        self.token = bind_tenant(self.tenant)
+        return self
+
+    def __exit__(self, *exc):
+        _TENANT.reset(self.token)
+        return False
+
+
+def bind_subject(subject: Optional[str]):
+    return _SUBJECT.set(subject)
+
+
+def current_subject() -> Optional[str]:
+    return _SUBJECT.get()
+
+
+class subject_scope:
+    def __init__(self, subject: Optional[str]):
+        self.subject = subject
+        self.token = None
+
+    def __enter__(self):
+        self.token = bind_subject(self.subject)
+        return self
+
+    def __exit__(self, *exc):
+        _SUBJECT.reset(self.token)
+        return False
 
 
 def policy(instance_dir: str,

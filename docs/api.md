@@ -451,3 +451,66 @@ examples.
 - **Fleet health:** `GET /v1/instances` re-evaluates freshness from the latest
   cache entry/audit row with the stored freshness contract (kind, timezone,
   grace window), so health moves fresh → stale without a new ask.
+
+
+---
+
+## Plugin API v2, enterprise endpoints and REST improvements (3.11.45)
+
+### Plugin management routes
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/v1/plugins` | Plugin inventory across loaded instances |
+| GET | `/v1/instances/{instance}/plugins` | Configured + loaded plugins (`?kind=`, `?enabled=`) |
+| GET | `/v1/instances/{instance}/plugins/{plugin}` | Plugin detail: manifest metadata, capabilities, health, config schema |
+| GET | `/v1/instances/{instance}/plugins/{plugin}/health` | Loaded/process health |
+| POST | `/v1/instances/{instance}/plugins/{plugin}/reload` | Reload bundle (mutating) |
+| PATCH | `/v1/instances/{instance}/plugins/{plugin}` | Update `enabled`, `quarantined`, `config` (schema-validated) then reload |
+| DELETE | `/v1/instances/{instance}/plugins/{plugin}` | Disable a plugin (mutating) |
+| GET | `/v1/instances/{instance}/sbom` | CycloneDX-style plugin SBOM |
+| GET | `/v1/instances/{instance}/compliance` | Compliance evidence pack |
+| POST | `/v1/instances/{instance}/legal-hold` | Set/clear `{enabled, reason, by}` retention legal hold |
+
+All mutating plugin routes return `403 forbidden` in `--read-only` mode.
+Plugin inventory rows include `name`, `version`, `path`, `loaded`, `enabled`,
+`quarantined`, `plugin_api`, `runtime`, `sandbox`, `kinds_declared`,
+`kinds_registered`, `permissions`, `depends_on`, `signature`, `digest`,
+`capabilities`, `health`, `config_schema` and `source`.
+
+### Enterprise capabilities over HTTP
+
+- **Auth providers:** plugin `auth_provider` implementations authenticate
+  requests when no static API key matches; trusted-proxy SSO headers (e.g.
+  `X-Auth-Request-User`/`-Groups`/`-Tenant`) can authenticate without a bearer
+  token. Static keys and constant-time comparison are unchanged.
+- **Tenants & RBAC:** `tenant_resolver` plugins resolve the request tenant
+  from identity or trusted headers; tenants scope ask/result cache keys and
+  are recorded on API and ask audit rows with `subject` and `role`. Identity
+  roles bind the existing role ACL.
+- **Rate limits:** `serve --rate-limit N --rate-window S` returns
+  `429 rate_limited` with `Retry-After` and `X-RateLimit-Limit/Remaining` per
+  key+tenant; `/healthz` is never throttled.
+- **Audit/export/policy:** exporter plugins receive every masked audit row;
+  policy engines and validators apply to read and write probes (write probes
+  are vetoed before a plan/confirmation is minted); notifiers/approval
+  channels receive `write_pending` and `write_applied`.
+- **Legal hold:** `POST /v1/instances/{instance}/legal-hold` writes or clears
+  `legal_hold.json`; `audit_bundle.prune` skips pruning/archiving while held.
+
+### REST correctness
+
+- Supported methods: `GET`, `POST`, `PATCH`, `PUT`, `DELETE`, `HEAD`,
+  `OPTIONS`. A wrong method on an existing path returns `405` with an `Allow`
+  header (`method_not_allowed`); `OPTIONS` returns `204` with `Allow`.
+- Strong `ETag` on `/v1/instances`, `/v1/instances/{instance}`,
+  `.../menu`, `.../plugins`, `.../plugins/{plugin}`; `If-None-Match` returns
+  `304`. `HEAD` returns headers without a body.
+- Error bodies retain `ok`, `code`, `error`, `request_id` and add
+  RFC 7807-style `type`, `title`, `status`, `detail`. `401` adds
+  `WWW-Authenticate: Bearer`; `429` adds `Retry-After`. Responses carry
+  `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`,
+  `Cache-Control: no-store`.
+- Ask responses add `plugin_effects` (recorded middleware/transformer actions)
+  and `lineage` (probe, plugin version/digest, menu_version, code_hash, role,
+  tenant, effects). OpenAPI documents all new routes, schemas and codes.

@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
 from .api import PluginContext
+from .config import check_config, layered_config
 from .manifest import (PluginError, PluginManifest, load_manifest,
                        tree_digest, verify_signature)
 from .providers import fallback_from_provider, provider_from_spec
@@ -27,6 +28,7 @@ class PluginBundle:
     registry: Registry = field(default_factory=Registry)
     config: Dict[str, Any] = field(default_factory=dict)
     process_plugins: List[Any] = field(default_factory=list)
+    skipped: List[Dict[str, Any]] = field(default_factory=list)
 
     def probes(self):
         return self.registry.probes()
@@ -149,27 +151,125 @@ def _check_policy(instance_dir: str, manifest: PluginManifest) -> None:
     verify_signature(manifest)
 
 
+def _resolve_secret_refs(value: Any, manifest: PluginManifest) -> Any:
+    """Resolve explicit `{"$secret": "env:FOO"}` config references."""
+    if isinstance(value, dict):
+        if set(value.keys()) == {"$secret"} and isinstance(
+                value["$secret"], str):
+            ref = value["$secret"]
+            perms = manifest.permissions or {}
+            grant = perms.get("secrets")
+            allowed = (grant is True or grant == "*" or
+                       (isinstance(grant, (list, tuple)) and
+                        (ref in grant or "*" in grant)))
+            if not allowed:
+                raise PluginError(
+                    f"{manifest.name}: config secret {ref!r} requires "
+                    "permissions.secrets grant")
+            from ..apisources import resolve_secret
+            try:
+                resolved = resolve_secret(ref)
+            except SystemExit as exc:
+                raise PluginError(
+                    f"{manifest.name}: cannot resolve config secret "
+                    f"{ref!r}: {exc}") from exc
+            return resolved
+        return {k: _resolve_secret_refs(v, manifest) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_resolve_secret_refs(v, manifest) for v in value]
+    return value
+
+
+def _topo_order(prepared: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Order plugins by manifest `depends_on`, refusing missing/cycles."""
+    by_name = {}
+    for item in prepared:
+        name = item["manifest"].name
+        if name in by_name:
+            raise PluginError(f"duplicate enabled plugin name: {name}")
+        by_name[name] = item
+    for item in prepared:
+        manifest = item["manifest"]
+        for dep in manifest.depends_on:
+            if dep == manifest.name:
+                raise PluginError(f"{manifest.name}: plugin depends on itself")
+            if dep not in by_name:
+                raise PluginError(
+                    f"{manifest.name}: depends on {dep!r}, which is not "
+                    "enabled")
+    ordered: List[Dict[str, Any]] = []
+    state: Dict[str, int] = {}
+
+    def visit(name: str, stack: List[str]):
+        mark = state.get(name, 0)
+        if mark == 1:
+            raise PluginError("plugin dependency cycle: " +
+                              " -> ".join(stack + [name]))
+        if mark == 2:
+            return
+        state[name] = 1
+        for dep in by_name[name]["manifest"].depends_on:
+            visit(dep, stack + [name])
+        state[name] = 2
+        ordered.append(by_name[name])
+
+    for item in prepared:
+        visit(item["manifest"].name, [])
+    return ordered
+
+
 def load_bundle(instance_dir: str, read_only: bool = False,
                 plugin_dirs: Optional[List[str]] = None,
                 extra_entries: Optional[List[Dict]] = None) -> PluginBundle:
     config = plugin_config(instance_dir)
     entries: List[Dict[str, Any]] = []
+    disabled = set(config.get("disabled") or [])
     for raw in config.get("plugins") or []:
         entry = {"path": raw} if isinstance(raw, str) else dict(raw)
-        if entry.get("enabled", True):
-            entries.append(entry)
+        if not entry.get("enabled", True):
+            continue
+        if entry.get("quarantined"):
+            continue
+        if entry.get("name") and entry.get("name") in disabled:
+            continue
+        entries.append(entry)
     for directory in plugin_dirs or []:
         entries.append({"path": os.path.abspath(os.path.expanduser(directory))})
     entries.extend(extra_entries or [])
     bundle = PluginBundle(registry=Registry(), config=config)
+
+    # Load manifests first so dependency ordering and bundle filtering can be
+    # resolved before any plugin code executes.
+    prepared: List[Dict[str, Any]] = []
     for entry in entries:
         manifest = _entry_manifest(entry, instance_dir)
+        if manifest.name in disabled:
+            bundle.skipped.append({"name": manifest.name,
+                                   "reason": "disabled"})
+            continue
+        prepared.append({"entry": entry, "manifest": manifest})
+    profile = config.get("profile") or config.get("bundle")
+    bundles = config.get("bundles") or config.get("profiles") or {}
+    if profile:
+        if not isinstance(bundles, dict) or not isinstance(
+                bundles.get(str(profile)), list):
+            raise PluginError(f"unknown plugin bundle/profile: {profile!r}")
+        allowed = set(str(x) for x in bundles[str(profile)])
+        prepared = [item for item in prepared
+                    if item["manifest"].name in allowed]
+    prepared = _topo_order(prepared)
+
+    for item in prepared:
+        entry, manifest = item["entry"], item["manifest"]
+        layers = layered_config(config, manifest.name, entry)
+        effective = _resolve_secret_refs(layers, manifest)
+        check_config(effective, manifest.config_schema, manifest.name)
         if manifest.runtime == "process":
             if not manifest.path and entry.get("path"):
                 manifest.path = _entry_path(entry, instance_dir)
             _check_policy(instance_dir, manifest)
             from .host import ProcessPlugin
-            plugin = ProcessPlugin(manifest, config=entry.get("config") or {})
+            plugin = ProcessPlugin(manifest, config=effective)
             bundle.process_plugins.append(plugin)
             record = plugin.record
             bundle.registry.add(record)
@@ -178,9 +278,13 @@ def load_bundle(instance_dir: str, read_only: bool = False,
                                                 instance_dir)
         manifest.path = manifest.path or directory
         _check_policy(instance_dir, manifest)
-        ctx = PluginContext(manifest, instance_dir,
-                            config=entry.get("config") or {},
-                            read_only=read_only)
+        ctx = PluginContext(
+            manifest, instance_dir, config=effective,
+            read_only=read_only,
+            config_by_tenant=entry.get("config_by_tenant") or {},
+            config_by_role=entry.get("config_by_role") or {},
+            state_store=bundle.registry.state_store(),
+            registry=bundle.registry)
         try:
             if isinstance(register, type):
                 register().register(ctx)
@@ -195,6 +299,8 @@ def load_bundle(instance_dir: str, read_only: bool = False,
                 f"{manifest.name}: registration failed: "
                 f"{type(exc).__name__}: {exc}") from exc
         bundle.registry.add(ctx.record)
+        if ctx.state_store is None:
+            ctx.state_store = bundle.registry.state_store()
     return bundle
 
 
@@ -241,6 +347,22 @@ def apply_to_instance(inst, instance_dir: str, model_provider: Optional[str] = N
     inst.plugins = bundle
     inst.router.audit_sinks = bundle.registry.audit_sinks()
     inst.router.policy_hooks = bundle.registry.policy_hooks()
+    inst.router._plugin_audit_sinks = list(inst.router.audit_sinks)
+    inst.router._plugin_policy_hooks = list(inst.router.policy_hooks)
+    inst.router.plugin_registry = bundle.registry
+    inst.router.exporters = bundle.registry.exporters()
+    inst.router.notifiers = bundle.registry.notifiers()
+    inst.router.approval_channels = bundle.registry.approval_channels()
+    cache_store = bundle.registry.cache_store(
+        (bundle.config or {}).get("cache_store")
+        if isinstance((bundle.config or {}).get("cache_store"), str) else None)
+    if cache_store is not None:
+        inst.router.cache_store = cache_store
+    state_store = bundle.registry.state_store(
+        (bundle.config or {}).get("state_store")
+        if isinstance((bundle.config or {}).get("state_store"), str) else None)
+    if state_store is not None:
+        inst.router.state_store = state_store
     inst.plugin_provenance = {
         record.name: {"version": record.manifest.version,
                       "digest": record.digest}

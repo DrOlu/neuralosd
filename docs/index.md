@@ -1,5 +1,5 @@
 <div class="raft-hero" markdown="0">
-<p class="raft-eyebrow">Verified agent runtime &middot; v3.11.43</p>
+<p class="raft-eyebrow">Verified agent runtime &middot; v3.11.45</p>
 <h1>The model picks.<br>The runtime verifies.<br>The code answers.</h1>
 <p class="raft-lede">neuralOSd is an offline, on-device data-answering runtime that refuses
 what it cannot verify, accounts for what it excludes, and ships with its own tests.
@@ -163,6 +163,36 @@ conversation before every question. Before this, all questions joined one
 thread: on a 24-question check the shipped path picked the right probe 7
 times; with a reset it picked 18. macOS binaries are Arm-only from this
 release.
+
+## What's new in 3.11.45 — plugin API v2, enterprise capabilities and REST overhaul
+
+- **Plugin API v2 — malleable extension points:** 21 capability kinds
+  (transformer, validator, retriever, auth_provider, secret_provider,
+  cache_store, state_store, notifier, approval_channel, exporter,
+  tenant_resolver, widget, adapter, policy_engine, sandbox_runtime plus the
+  original six), ordered observe/transform/veto middleware, permission-checked
+  context (`secrets`, `state`), layered config with schema validation,
+  dependency ordering, bundles/profiles, quarantine kill switch, hot reload
+  and protocol v2 (health, reload_config, event, env_read grants).
+- **Plugin supply chain & lifecycle:** lockfile v2 with per-file hashes,
+  CycloneDX-style SBOM, `plugin verify`, `plugin conformance`, reload and
+  quarantine CLI/API/REST routes; `plugin new` scaffolds every kind.
+- **Enterprise building blocks:** auth providers (static/hashed/SSO trusted
+  headers), tenant resolver + tenant-scoped cache/audit attribution, JSON
+  policy-as-code engines applied to reads and writes, shared cache/state store
+  plugins, notifiers/approval channels, JSONL/WORM/HTTP audit exporters,
+  legal-hold retention lock, compliance evidence pack (`compliance` CLI/API),
+  rate limits (`--rate-limit`/`--rate-window`), lineage and `plugin_effects`
+  on answers.
+- **REST API overhaul:** PATCH/PUT/DELETE/HEAD/OPTIONS, `405` with `Allow`,
+  strong `ETag`/`If-None-Match` 304, RFC 7807-style error fields,
+  `WWW-Authenticate`/`Retry-After`/security headers, plugin management
+  endpoints, SBOM/compliance/legal-hold endpoints, OpenAPI updated.
+- **Docs & help:** all `--help` topics, `docs/plugins.md`, `docs/api.md`,
+  `docs/cli.md`, `docs/reference.md`, security/architecture docs and README
+  updated.
+
+See [Plugins](plugins.md), [API](api.md) and the [changelog](changelog.md).
 
 ## What's new in 3.11.43 — cache correctness, refresh, timeouts, timestamp hygiene, day grace, stale policy
 

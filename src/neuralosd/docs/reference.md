@@ -1766,3 +1766,44 @@ Every subcommand accepts standard flags. See `neuralosd <command> --help`.
   `--max-seconds`/`--case-timeout` on `golden`/`eval`, `--case-timeout` on
   `shapes`; OpenAPI adds `code_hash`, `stale_probe`, `grace_s`, `grace_until`,
   `refresh` and the `stale_data` refusal description.
+
+
+## Plugin API v2 and enterprise helpers (3.11.45)
+
+- Manifest v2 (`schema: neuralosd.plugin/2`, `plugin_api: "2"`): 21 kinds
+  (`probes`, `source`, `model_provider`, `backend`, `audit_sink`,
+  `policy_hook`, `transformer`, `validator`, `retriever`, `auth_provider`,
+  `secret_provider`, `cache_store`, `state_store`, `notifier`,
+  `approval_channel`, `exporter`, `tenant_resolver`, `widget`, `adapter`,
+  `policy_engine`, `sandbox_runtime`), `permissions`, `config_schema`,
+  `depends_on`, `scopes`, `tags`, `sandbox`.
+- `PluginContext` v2: `register_transformer`, `register_validator`,
+  `register_retriever`, `register_auth_provider`, `register_secret_provider`,
+  `register_cache_store`, `register_state_store`, `register_notifier`,
+  `register_approval_channel`, `register_exporter`,
+  `register_tenant_resolver`, `register_widget`, `register_adapter`,
+  `register_policy_engine`, `register_middleware(stage, fn, priority=...,
+  scope=..., mode=observe|transform|veto)`, `on(event, fn)`,
+  `has_permission`/`require_permission`, `config_for(tenant, role)`,
+  `resolve_secret`, `state_get/state_set`, `emit_event`.
+- `neuralosd.plugins.middleware.Pipeline` and `STAGES`
+  (`authenticate`, `resolve_tenant`, `retrieve`, `route`, `validate_args`,
+  `policy`, `execute`, `transform_result`, `verify`, `cache`, `audit`,
+  `respond`); envelope fields `plugin_effects` and `lineage`.
+- `neuralosd.plugins.config`: `validate_config`, `check_config`,
+  `merge_config`, `layered_config`.
+- `neuralosd.plugins.enterprise`: `StaticAuthProvider`,
+  `HashedKeyAuthProvider`, `TrustedHeaderAuthProvider`, `HeaderTenantResolver`,
+  `JsonPolicyEngine`, `EnvSecretProvider`, `MappingSecretProvider`,
+  `MemoryCacheStore`, `FileCacheStore`, `MemoryStateStore`, `FileStateStore`,
+  `RecordingNotifier`, `WebhookNotifier`, `ApprovalWebhookChannel`,
+  `JsonlExporter`, `WormExporter`, `HttpExporter`, `RedactTransformer`,
+  `RequiredFieldValidator`, `WeightedRetriever`.
+- `neuralosd.plugins.sbom`: `build_sbom`, `verify_instance_plugins`,
+  `conformance_report`; lockfile v2 `neuralosd.plugins.lock/2`.
+- `neuralosd.compliance`: `verify_ledger_chain`, `compliance_report`,
+  `set_legal_hold`, `legal_hold_active`.
+- REST: plugin routes (`/v1/plugins`, per-instance `/plugins` CRUD + reload +
+  health), `/sbom`, `/compliance`, `/legal-hold`; `serve --rate-limit`,
+  `--rate-window`; API methods PATCH/PUT/DELETE/HEAD/OPTIONS, ETag/304,
+  405+Allow, problem-style errors, `WWW-Authenticate`, `Retry-After`.

@@ -142,6 +142,26 @@ ROUTES = [
      "Pinned observation snapshots"),
     ("POST", "/v1/instances/{instance}/snapshot", "admin",
      "Pin a snapshot under a label"),
+    ("GET", "/v1/plugins", "plugins",
+     "Plugin inventory across loaded instances"),
+    ("GET", "/v1/instances/{instance}/plugins", "plugins",
+     "List plugins configured/loaded for an instance"),
+    ("GET", "/v1/instances/{instance}/plugins/{plugin}", "plugins",
+     "Inspect one plugin"),
+    ("GET", "/v1/instances/{instance}/plugins/{plugin}/health", "plugins",
+     "Plugin health"),
+    ("POST", "/v1/instances/{instance}/plugins/{plugin}/reload", "plugins",
+     "Reload plugins for an instance (mutating)"),
+    ("PATCH", "/v1/instances/{instance}/plugins/{plugin}", "plugins",
+     "Update plugin enabled/quarantined/config (mutating)"),
+    ("DELETE", "/v1/instances/{instance}/plugins/{plugin}", "plugins",
+     "Disable a plugin (mutating)"),
+    ("GET", "/v1/instances/{instance}/sbom", "plugins",
+     "Plugin supply-chain SBOM"),
+    ("GET", "/v1/instances/{instance}/compliance", "plugins",
+     "Compliance evidence pack"),
+    ("POST", "/v1/instances/{instance}/legal-hold", "plugins",
+     "Set/clear legal hold on audit retention (mutating)"),
     ("GET", "/v1/system/backends", "admin",
      "Available sandbox backends"),
     ("GET", "/v1/system/doors", "admin",
@@ -171,6 +191,7 @@ TAGS = [
     {"name": "plans", "description": "Proposed/applied/undone plan lifecycle."},
     {"name": "audit", "description": "Audit rows, chain verification, refusals."},
     {"name": "admin", "description": "Reload and operational metrics."},
+    {"name": "plugins", "description": "Plugin lifecycle, inventory, SBOM and compliance."},
 ]
 
 
@@ -275,7 +296,7 @@ def build_spec(host: str = "127.0.0.1", port: int = 9998) -> dict:
                  "schema": {"type": "string"}}
                 for name in _params(path)
             ]
-        if method == "POST":
+        if method in ("POST", "PATCH"):
             body_schema, example = _post_body(path)
             operation["requestBody"] = {
                 "required": False,
@@ -326,6 +347,12 @@ def _ok_schema(path):
         return "MenuList"
     if path.endswith("/instances"):
         return "InstanceList"
+    if path == "/v1/plugins" or path.endswith("/plugins"):
+        return "PluginList"
+    if path.endswith("/sbom"):
+        return "SBOM"
+    if path.endswith("/compliance"):
+        return "Compliance"
     if path.endswith("/metrics"):
         return "Metrics"
     if path.endswith("/docs"):
@@ -349,6 +376,12 @@ def _post_body(path):
                                 "dry_run": False}
     if path.endswith("/undo"):
         return "UndoRequest", {"reason": "rollback", "dry_run": False}
+    if "/plugins/" in path and path.endswith("}") and \
+            not path.endswith("/health"):
+        return "PluginPatchRequest", {"enabled": True, "config": {}}
+    if path.endswith("/legal-hold"):
+        return "LegalHoldRequest", {"enabled": True, "reason": "audit",
+                                    "by": "operator"}
     return "Generic", {}
 
 
@@ -399,6 +432,13 @@ def envelope_properties():
         "timeout": {"type": "boolean"},
         "warnings": {"type": "array", "items": {"type": "object"}},
         "suggestions": {"type": "array", "items": _ref("Suggestion")},
+        "plugin_effects": {"type": "array", "items": {"type": "object"},
+                           "description": "Recorded middleware/transformer "
+                                          "effects (plugin, stage, name, "
+                                          "action)"},
+        "lineage": {"type": "object", "additionalProperties": True,
+                    "description": "Probe/plugin/code provenance for the "
+                                   "answer"},
     }
 
 
@@ -446,10 +486,15 @@ def _schemas():
                 "ok": {"type": "boolean", "const": False},
                 "code": {"type": "string", "enum": [
                     "unauthorized", "forbidden", "not_found",
-                    "invalid_request", "refused", "conflict", "gone",
+                    "method_not_allowed", "invalid_request", "refused",
+                    "conflict", "gone", "length_required", "rate_limited",
                     "timeout", "internal"]},
                 "error": {"type": "string"},
                 "request_id": {"type": "string"},
+                "type": {"type": "string"},
+                "title": {"type": "string"},
+                "status": {"type": "integer"},
+                "detail": {"type": "string"},
                 "confirm_token": {"type": "string"},
             },
         },
@@ -518,6 +563,9 @@ def _schemas():
                 "ts_utc": {"type": "string"},
                 "warnings": {"type": "array", "items": {"type": "object"}},
                 "stale_probe": {"type": ["string", "null"]},
+                "plugin_effects": {"type": "array",
+                                   "items": {"type": "object"}},
+                "lineage": {"type": "object", "additionalProperties": True},
                 "suggestions": {"type": "array", "items": _ref("Suggestion")},
             },
         },
@@ -527,6 +575,60 @@ def _schemas():
             "additionalProperties": True,
             "properties": envelope_properties(),
         },
+        "Plugin": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string"},
+                "version": {"type": ["string", "null"]},
+                "path": {"type": ["string", "null"]},
+                "loaded": {"type": "boolean"},
+                "enabled": {"type": "boolean"},
+                "quarantined": {"type": "boolean"},
+                "plugin_api": {"type": ["string", "null"]},
+                "runtime": {"type": ["string", "null"]},
+                "sandbox": {"type": ["string", "null"]},
+                "kinds_declared": {"type": "array",
+                                   "items": {"type": "string"}},
+                "kinds_registered": {"type": "array",
+                                     "items": {"type": "string"}},
+                "permissions": {"type": "object"},
+                "depends_on": {"type": "array", "items": {"type": "string"}},
+                "signature": {"type": ["string", "null"]},
+                "digest": {"type": ["string", "null"]},
+                "capabilities": {"type": "object"},
+                "health": {"type": "object"},
+                "config_schema": {"type": "object"},
+                "source": {"type": "string"},
+                "instance": {"type": "string"},
+            },
+        },
+        "PluginList": {
+            "type": "object",
+            "properties": {
+                "ok": {"type": "boolean"},
+                "count": {"type": "integer"},
+                "plugins": {"type": "array", "items": _ref("Plugin")},
+            },
+        },
+        "PluginPatchRequest": {
+            "type": "object",
+            "properties": {
+                "enabled": {"type": "boolean"},
+                "quarantined": {"type": "boolean"},
+                "config": {"type": "object"},
+            },
+            "additionalProperties": False,
+        },
+        "LegalHoldRequest": {
+            "type": "object",
+            "required": ["enabled"],
+            "properties": {"enabled": {"type": "boolean"},
+                           "reason": {"type": "string"},
+                           "by": {"type": "string"}},
+            "additionalProperties": False,
+        },
+        "SBOM": {"type": "object", "additionalProperties": True},
+        "Compliance": {"type": "object", "additionalProperties": True},
         "Plan": {
             "type": "object",
             "properties": {

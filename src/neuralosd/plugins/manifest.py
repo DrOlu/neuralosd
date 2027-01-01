@@ -12,10 +12,16 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
 PLUGIN_SCHEMA = "neuralosd.plugin/1"
-PLUGIN_API = "1"
+SUPPORTED_SCHEMAS = ("neuralosd.plugin/1", "neuralosd.plugin/2")
+PLUGIN_API = "2"
+SUPPORTED_PLUGIN_APIS = ("1", "2")
 KINDS = ("probes", "source", "model_provider", "backend", "audit_sink",
-         "policy_hook")
+         "policy_hook", "transformer", "validator", "retriever",
+         "auth_provider", "secret_provider", "cache_store", "state_store",
+         "notifier", "approval_channel", "exporter", "tenant_resolver",
+         "widget", "adapter", "policy_engine", "sandbox_runtime")
 RUNTIMES = ("inprocess", "process")
+SANDBOXES = ("none", "process", "restricted")
 MANIFEST_NAME = "neuralosd-plugin.json"
 
 
@@ -46,10 +52,16 @@ class PluginManifest:
     public_key: Optional[str] = None
     path: Optional[str] = None
     config: Dict[str, Any] = field(default_factory=dict)
+    depends_on: List[str] = field(default_factory=list)
+    scopes: List[str] = field(default_factory=list)
+    tags: List[str] = field(default_factory=list)
+    sandbox: str = "none"
+    schema: str = PLUGIN_SCHEMA
+    protocol_version: str = "2"
 
     def to_dict(self) -> Dict[str, Any]:
         return {
-            "schema": PLUGIN_SCHEMA, "name": self.name,
+            "schema": self.schema, "name": self.name,
             "version": self.version, "plugin_api": self.plugin_api,
             "kinds": list(self.kinds), "entrypoint": self.entrypoint,
             "runtime": self.runtime, "command": list(self.command),
@@ -59,14 +71,19 @@ class PluginManifest:
             "integrity": self.integrity,
             "signature": self.signature,
             "public_key": self.public_key,
+            "depends_on": list(self.depends_on),
+            "scopes": list(self.scopes),
+            "tags": list(self.tags),
+            "sandbox": self.sandbox,
         }
 
 
 def validate_manifest(data: Dict[str, Any],
                       core_version: Optional[str] = None) -> PluginManifest:
     _req(data, dict, "root")
-    if data.get("schema") not in (PLUGIN_SCHEMA, None):
-        raise PluginError(f"unsupported manifest schema: {data.get('schema')!r}")
+    schema = data.get("schema") or PLUGIN_SCHEMA
+    if schema not in SUPPORTED_SCHEMAS:
+        raise PluginError(f"unsupported manifest schema: {schema!r}")
     name = data.get("name")
     version = data.get("version")
     if not isinstance(name, str) or not name.strip():
@@ -78,6 +95,10 @@ def validate_manifest(data: Dict[str, Any],
     if not isinstance(version, str) or not version.strip():
         raise PluginError("manifest version is required")
     api = str(data.get("plugin_api") or PLUGIN_API)
+    if api.split(".")[0] not in SUPPORTED_PLUGIN_APIS:
+        raise PluginError(
+            f"plugin API {api!r} is not supported (this runtime implements "
+            f"{PLUGIN_API}, and accepts {', '.join(SUPPORTED_PLUGIN_APIS)})")
     kinds = data.get("kinds") or []
     _req(kinds, list, "kinds")
     bad = [k for k in kinds if k not in KINDS]
@@ -92,11 +113,22 @@ def validate_manifest(data: Dict[str, Any],
         raise PluginError("a process plugin needs a command list")
     permissions = data.get("permissions") or {}
     _req(permissions, dict, "permissions")
+    _validate_permissions(permissions)
     config_schema = data.get("config_schema") or {}
     _req(config_schema, dict, "config_schema")
     entrypoint = data.get("entrypoint")
     if runtime == "inprocess" and not entrypoint:
         raise PluginError("an in-process plugin needs an entrypoint")
+    depends_on = data.get("depends_on") or []
+    _req(depends_on, list, "depends_on")
+    scopes = data.get("scopes") or []
+    _req(scopes, list, "scopes")
+    tags = data.get("tags") or []
+    _req(tags, list, "tags")
+    sandbox = str(data.get("sandbox") or
+                  ("process" if runtime == "process" else "none"))
+    if sandbox not in SANDBOXES:
+        raise PluginError(f"unknown sandbox tier: {sandbox!r}")
     manifest = PluginManifest(
         name=name.strip(), version=version.strip(), plugin_api=api,
         kinds=list(kinds), entrypoint=entrypoint, runtime=runtime,
@@ -107,7 +139,11 @@ def validate_manifest(data: Dict[str, Any],
         integrity=data.get("integrity"),
         signature=data.get("signature"),
         public_key=data.get("public_key"),
-        path=data.get("path"))
+        path=data.get("path"),
+        depends_on=[str(x) for x in depends_on],
+        scopes=[str(x) for x in scopes],
+        tags=[str(x) for x in tags],
+        sandbox=sandbox, schema=schema)
     if core_version:
         check_compatible(manifest, core_version)
     return manifest
@@ -132,11 +168,43 @@ def _parse_range(text: str):
     return clauses
 
 
+def _validate_permissions(permissions: Dict[str, Any]) -> None:
+    """Validate capability grants (additive; unknown keys are preserved)."""
+    if "timeout_seconds" in permissions:
+        try:
+            val = float(permissions["timeout_seconds"])
+        except (TypeError, ValueError):
+            raise PluginError("permissions.timeout_seconds must be a number")
+        if val < 0:
+            raise PluginError("permissions.timeout_seconds must be >= 0")
+    for key in ("fs_read", "fs_write", "net_connect", "env_read", "secrets",
+                "state", "spawn"):
+        if key in permissions:
+            val = permissions[key]
+            if key in ("spawn",) and isinstance(val, bool):
+                continue
+            if not isinstance(val, (list, tuple, bool, str)):
+                raise PluginError(
+                    f"permissions.{key} must be a list, string or bool")
+            if isinstance(val, (list, tuple)) and not all(
+                    isinstance(x, str) for x in val):
+                raise PluginError(f"permissions.{key} entries must be strings")
+    for key in ("max_memory_mb", "max_concurrency"):
+        if key in permissions:
+            try:
+                val = int(permissions[key])
+            except (TypeError, ValueError):
+                raise PluginError(f"permissions.{key} must be an integer")
+            if val < 0:
+                raise PluginError(f"permissions.{key} must be >= 0")
+
+
 def check_compatible(manifest: PluginManifest, core_version: str) -> None:
-    if manifest.plugin_api.split(".")[0] != PLUGIN_API:
+    if manifest.plugin_api.split(".")[0] not in SUPPORTED_PLUGIN_APIS:
         raise PluginError(
             f"{manifest.name}: plugin API {manifest.plugin_api!r} is not "
-            f"supported (this runtime implements {PLUGIN_API})")
+            f"supported (this runtime implements {PLUGIN_API}, and accepts "
+            f"{', '.join(SUPPORTED_PLUGIN_APIS)})")
     if not manifest.neuralosd:
         return
     from ..update import parse_version

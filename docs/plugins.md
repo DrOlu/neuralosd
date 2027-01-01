@@ -1,19 +1,32 @@
 # Plugins
 
-A plugin adds capabilities to neuralOSd without forking the core. Five kinds
-share one manifest and one registry:
+A plugin adds capabilities to neuralOSd without forking the core. Since
+**plugin API v2** (3.11.45) one manifest and one registry cover the original
+five kinds plus typed enterprise extension points:
 
 | Kind | What it adds |
 |---|---|
-| **Probe pack** | Questions the instance can answer |
+| **Probes** | Questions the instance can answer (namespaced by plugin) |
 | **Source** | A new `--source` type / connector |
 | **Model provider** | Routing fallback: on-device, Ollama, OpenAI-compatible, custom |
-| **Sandbox backend** | A new isolation tier alongside BoxLite/MSB |
-| **Audit sink / policy hook** | A destination for audit rows; a refusal-only gate hook |
+| **Backend / sandbox_runtime** | A new isolation tier alongside BoxLite/MSB |
+| **Audit sink / exporter** | A destination for audit rows (JSONL, WORM, HTTP/SIEM) |
+| **Policy hook / policy_engine** | Refusal-only gate hooks and declarative policy rules |
+| **Transformer** | Post-process results (redact, normalize, enrich, reshape) |
+| **Validator** | Pre-execution argument checks beyond the core gate |
+| **Retriever** | Rerank/filter retrieved candidates within the closed menu |
+| **Auth provider** | Token/OIDC-proxy/SSO identity resolution for the HTTP API |
+| **Tenant resolver** | Resolve tenant from identity or trusted proxy headers |
+| **Secret provider** | Resolve `resolve(ref)` secrets without baking them in config |
+| **Cache store / state store** | Shared ask-cache and key/value state backends |
+| **Notifier / approval_channel** | Alerts and approval requests on write events |
+| **Widget / adapter** | Catalog/UI metadata and declarative connector adapters |
+| **Middleware** | Ordered observe/transform/veto hooks at named pipeline stages |
 
 The core keeps ownership of the refusal gate, the signed envelope and the
 audit chain. A plugin can add a capability; it cannot remove a refusal or
-invent an answer.
+invent an answer. All v1 plugins and manifests keep working (`plugin_api:
+"1"` is still accepted alongside `"2"`).
 
 ## Quick start
 
@@ -412,3 +425,254 @@ neuralosd plugin install PLUGIN_DIR
 ```
 
 See [CLI reference](cli.md) for every flag and example.
+
+
+---
+
+## Plugin API v2 (3.11.45)
+
+### Manifest v2
+
+```json
+{
+  "schema": "neuralosd.plugin/2",
+  "name": "enterprise-suite",
+  "version": "1.0.0",
+  "plugin_api": "2",
+  "neuralosd": ">=3.11.43,<4",
+  "kinds": ["auth_provider", "tenant_resolver", "policy_engine",
+            "exporter", "transformer"],
+  "runtime": "inprocess",
+  "entrypoint": "plugin:register",
+  "permissions": {
+    "timeout_seconds": 30,
+    "secrets": ["env:ENTERPRISE_TOKEN"],
+    "env_read": ["ENTERPRISE_TOKEN"],
+    "fs_read": ["/var/lib/acme"], "fs_write": [],
+    "net_connect": ["vault.internal:8200"], "state": ["*"],
+    "spawn": false
+  },
+  "config_schema": {
+    "type": "object",
+    "required": ["tokens"],
+    "properties": {
+      "tokens": {"type": "object"},
+      "trusted_proxy": {"type": "boolean"}
+    },
+    "additionalProperties": false
+  },
+  "depends_on": ["base-auth"],
+  "scopes": ["instance", "tenant", "role"],
+  "tags": ["enterprise"],
+  "sandbox": "process"
+}
+```
+
+Additional manifest fields: `depends_on` (topologically ordered; missing
+dependencies and cycles fail loudly), `scopes`, `tags`, `sandbox`
+(`none|process|restricted`). `config_schema` is validated before registration
+using a stdlib JSON-Schema subset (`type`, `required`, `properties`, `enum`,
+`pattern`, `minimum`, `maximum`, `items`, `additionalProperties`), with clear
+`config.path: reason` errors.
+
+### Configuration layers
+
+`plugins.json` supports layered config (lowest → highest precedence):
+
+1. `plugin_defaults.config` (all plugins) and `plugin_defaults.<name>`
+2. the plugin entry's `config`
+3. environment `NEURALOSD_PLUGIN_<NAME>_<KEY>` (JSON/scalar parsed)
+4. per-tenant `config_by_tenant.<tenant>` and per-role `config_by_role.<role>`
+   via `ctx.config_for(tenant=..., role=...)`
+
+Explicit secret references in config are written `{"$secret": "env:TOKEN"}` or
+`{"$secret": "vault:path"}` and are resolved before schema validation only
+when the manifest grants `permissions.secrets` for that reference.
+
+`plugins.json` also supports:
+
+- `disabled`: list of plugin names skipped by the loader (kill switch).
+- `bundles` / `profiles`: named lists of plugin names; set `profile` (or
+  `bundle`) to load only that curated stack.
+- per-entry `quarantined: true`: skip without deleting configuration.
+- `cache_store` / `state_store`: select a named cache/state store plugin.
+
+### PluginContext v2 capabilities
+
+| Method | Adds |
+|---|---|
+| `register_transformer(name, fn_or_obj)` | `transform(value, context)` result post-processor |
+| `register_validator(name, fn_or_obj)` | `validate(question, probe, args, context)` → reason or None |
+| `register_retriever(name, fn_or_obj)` | `rerank(question, metas, k, context)` within the closed menu |
+| `register_auth_provider(name, obj)` | `authenticate(headers, token)` → identity dict or None |
+| `register_secret_provider(name, obj)` | `resolve(ref)` → value or None |
+| `register_cache_store(name, obj)` | `read()/write()` or `load()/store()` cache document |
+| `register_state_store(name, obj)` | `get/set/delete` key/value store |
+| `register_notifier(name, obj)` | `notify(event, payload)` |
+| `register_approval_channel(name, obj)` | `request(payload)` on write pending |
+| `register_exporter(name, obj)` | `export(row)` / `write(row)` for every audit row |
+| `register_tenant_resolver(name, obj)` | `resolve(headers, identity)` → tenant or None |
+| `register_widget(widget)` | catalog/UI widget metadata dict |
+| `register_adapter(name, obj)` | low-code connector adapter contract |
+| `register_policy_engine(name, obj)` | `evaluate(request)` → allow/deny decision |
+| `register_middleware(stage, fn, priority=100, scope="instance", mode="observe", name=None)` | middleware at a pipeline stage |
+| `on(event, fn)` | observe hook registered as `event:<event>` middleware |
+
+Context helpers: `ctx.permissions` / `has_permission(cap, target)` /
+`require_permission(...)`, `ctx.config_for(tenant, role)`,
+`ctx.resolve_secret(ref)` (permission-checked; consults plugin secret
+providers first, then core `env:`/`scrt:`/`op:` resolution),
+`ctx.state_get/state_set` (permission- and namespace-checked),
+`ctx.emit_event(event, payload)`.
+
+### Middleware pipeline and invariants
+
+Stages: `authenticate`, `resolve_tenant`, `retrieve`, `route`,
+`validate_args`, `policy`, `execute`, `transform_result`, `verify`, `cache`,
+`audit`, `respond` (and `event:<name>` for `ctx.on`).
+
+- Middleware is sorted by `priority` then name and has a mode: `observe`
+  (records effects), `transform` (returns a replacement of the same container
+  type), or `veto` (returns a refusal reason string/dict).
+- Transformers registered via `register_transformer` run at
+  `transform_result` before masking/caps; validators and policy engines run at
+  `validate_args`/`policy` before execution (including write probes before a
+  plan/confirmation is minted); retrievers can reorder or drop only candidates
+  already returned by core retrieval, never add a probe.
+- **Hard invariants:** a veto only ADDS a refusal; a transformer can never turn
+  a refusal into an answer, never create results from an empty/failed probe,
+  and cannot alter the core gate decision, discarded ledger, signed envelope
+  or audit hash chain. Every applied effect is recorded additively in
+  `plugin_effects` (`{plugin, stage, name, action}`) and summarized in
+  `lineage.effects`; `lineage` also carries probe, plugin version/digest,
+  menu_version, code_hash, role and tenant.
+
+### Out-of-process protocol v2
+
+`runtime: "process"` plugins use the same newline-delimited JSON-RPC transport
+with protocol negotiation:
+
+```json
+{"id":1,"method":"init","params":{"config":{},"permissions":{},"protocol":"2"}}
+{"id":1,"result":{"protocol":"2","probes":[...],"providers":[...],"capabilities":{}}}
+{"id":2,"method":"probe","params":{"probe":"hello","args":{}}}
+{"id":3,"method":"health"}
+{"id":4,"method":"reload_config","params":{"config":{...},"permissions":{...}}}
+{"id":5,"method":"event","params":{"event":"write_pending","payload":{...}}}
+{"id":6,"method":"shutdown"}
+```
+
+Requests are served under a per-plugin timeout; a plugin that exits, emits
+non-JSON or times out is marked failed and surfaces as an error, never a guess.
+`permissions.env_read` is the allowlist of host environment variables passed to
+the process (default remains a scrubbed environment). Protocol v1 plugins still
+work (they simply do not advertise protocol 2 and reload_config is local).
+
+### First-party enterprise helpers (`neuralosd.plugins.enterprise`)
+
+Stdlib-only implementations of the contracts, usable directly or composably:
+
+- `StaticAuthProvider`, `HashedKeyAuthProvider`, `TrustedHeaderAuthProvider`
+  (SSO gateway headers), `HeaderTenantResolver`
+- `JsonPolicyEngine` (rules: `effect`, `probe` glob, `role`, `tenant`,
+  `question_contains`, `args`, `kind`, `reason`, `default_deny`)
+- `EnvSecretProvider`, `MappingSecretProvider`
+- `MemoryCacheStore`, `FileCacheStore`, `MemoryStateStore`, `FileStateStore`
+- `RecordingNotifier`, `WebhookNotifier`, `ApprovalWebhookChannel`
+- `JsonlExporter`, `WormExporter` (write-once chmod-444 hash-chained files),
+  `HttpExporter` (SIEM/OTLP collector POST)
+- `RedactTransformer`, `RequiredFieldValidator`, `WeightedRetriever`
+
+`examples/plugins/enterprise-suite/` is a reference plugin combining auth,
+tenant resolution, policy-as-code, WORM audit export and redaction.
+
+### Lifecycle, lockfile v2, SBOM, verification and quarantine
+
+- `neuralosd plugin reload --instance-dir DIR` validates/reloads the bundle;
+  over HTTP use `POST /v1/instances/{instance}/reload` or
+  `POST /v1/instances/{instance}/plugins/{plugin}/reload`, or
+  `PATCH /v1/instances/{instance}/plugins/{plugin}` to update
+  `enabled`/`quarantined`/`config` (config schema validated) and reload.
+- `neuralosd plugin quarantine|unquarantine NAME --instance-dir DIR` toggles
+  the kill switch; `disable` sets `enabled: false`.
+- `neuralosd plugin lock` writes lockfile v2 (`neuralosd.plugins.lock/2`)
+  with version, tree integrity, plugin API, kinds, runtime, sandbox,
+  permissions, dependencies, manifest digest and per-file hashes. Old locks
+  still load.
+- `neuralosd plugin verify` checks manifests, lock version/integrity,
+  signatures, config schemas and dependency graph.
+- `neuralosd plugin sbom` emits a CycloneDX-style SBOM (components, hashes,
+  file inventory, properties, dependency edges).
+- `neuralosd plugin conformance` / `plugin test` verifies declared kinds
+  registered capabilities, probe namespacing, middleware stages and prints the
+  capability inventory.
+
+### Enterprise controls in core
+
+- **Auth & tenancy:** `auth_provider` plugins extend HTTP API authentication
+  (static keys still work; providers can authenticate with trusted proxy
+  headers without a bearer token). `tenant_resolver` plugins set the request
+  tenant; tenants scope ask/result cache keys and appear on audit rows along
+  with `subject` and `role`. Identity roles bind the existing RBAC/ABAC ACL.
+- **Policy:** JSON/policy engines and validators run on read and write probes;
+  policy hooks remain refusal-only.
+- **Quotas & rate limits:** `serve --rate-limit N --rate-window S` enforces
+  per-key/tenant sliding windows (`429 rate_limited`, `Retry-After`,
+  `X-RateLimit-Limit/Remaining`); `/healthz` stays open.
+- **Audit & compliance:** exporters receive every masked audit row after the
+  ledger append; `neuralosd compliance --instance-dir DIR [--json]` and
+  `GET /v1/instances/{instance}/compliance` report plugin verification, SBOM
+  summary, ask/API audit-chain integrity, retention archives, refusal stats
+  and legal-hold state. `POST /v1/instances/{instance}/legal-hold` (CLI
+  `compliance --legal-hold on|off`) sets a retention marker that makes
+  `audit_bundle.prune` skip pruning/archiving.
+- **Shared cache/state:** a plugin `cache_store` backs the Router ask cache
+  (`read/write` whole document) and a `state_store` backs `ctx.state_get/set`
+  and is exposed on the router.
+- **Notifiers/approval:** write probes emit `write_pending` to notifiers and
+  approval channels before confirmation, and `write_applied` after apply.
+
+### Plugin REST API
+
+- `GET /v1/plugins` — inventory across instances
+- `GET /v1/instances/{instance}/plugins[?kind=&enabled=]`
+- `GET /v1/instances/{instance}/plugins/{plugin}` and `/health`
+- `POST /v1/instances/{instance}/plugins/{plugin}/reload`
+- `PATCH /v1/instances/{instance}/plugins/{plugin}` — `enabled`, `quarantined`,
+  `config` (all mutating routes require non-read-only mode)
+- `DELETE /v1/instances/{instance}/plugins/{plugin}` — disable
+- `GET /v1/instances/{instance}/sbom` and `/compliance`
+- `POST /v1/instances/{instance}/legal-hold`
+
+### REST correctness improvements
+
+- Methods: GET, POST, PATCH, PUT, DELETE, HEAD, OPTIONS. Wrong method on an
+  existing path returns `405 method_not_allowed` with an `Allow` header;
+  `OPTIONS` returns `204` with `Allow`.
+- Strong `ETag` on `/v1/instances`, `/v1/instances/{instance}`, `/menu`,
+  `/plugins`, `/plugins/{plugin}` with `If-None-Match` → `304`. `HEAD`
+  returns headers without a body.
+- Uniform error bodies keep legacy `ok/code/error/request_id` and add
+  RFC 7807-style `type`, `title`, `status`, `detail`; `401` carries
+  `WWW-Authenticate: Bearer`, `429` carries `Retry-After`. Responses add
+  `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY` and
+  `Cache-Control: no-store`.
+- OpenAPI 3.1 documents all plugin routes, schemas (`Plugin`, `PluginList`,
+  `PluginPatchRequest`, `LegalHoldRequest`, `SBOM`, `Compliance`), new error
+  codes and envelope `plugin_effects`/`lineage` fields.
+
+### Security model (updated)
+
+- Plugins are code with the privileges of the runtime; enable only reviewed
+  plugins. Out-of-process plugins are the lighter-trust option; capability
+  grants are checked by every context API and `env_read` scopes the process
+  environment. Process-level isolation is not a VM — use a sandbox backend
+  for hostile code (WASM/container runtimes can wrap the process contract).
+- A provider cannot invent a probe or arguments; the results gate, masking and
+  audit still run. Transformers/vetoes are recorded and cannot bypass the gate,
+  refusal semantics, discarded ledger or audit chain.
+- Policy hooks/engines/validators are refusal-only: they can add a refusal,
+  never remove one.
+- `--read-only` serving refuses plugin PATCH/DELETE/reload and legal-hold
+  mutations.
+- The model is never in the action path.

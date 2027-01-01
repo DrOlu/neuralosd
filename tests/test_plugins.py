@@ -52,7 +52,9 @@ def test_version_compatibility():
     with pytest.raises(PluginError, match="requires neuralosd"):
         check_compatible(m, "4.0.0")
     with pytest.raises(PluginError, match="plugin API"):
-        validate_manifest(_manifest(plugin_api="2"), core_version="3.6.3")
+        validate_manifest(_manifest(plugin_api="3"), core_version="3.6.3")
+    assert validate_manifest(_manifest(plugin_api="2"),
+                             core_version="3.11.43").plugin_api == "2"
 
 
 def test_manifest_loads_from_a_directory(tmp_path):

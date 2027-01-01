@@ -1,3 +1,75 @@
+## 3.11.45 — plugin API v2, enterprise capabilities and REST overhaul
+
+- **Plugin API v2:** manifest schema `/2` (with `/1` compatibility) and
+  plugin_api `"2"` (accepting `"1"`); 21 kinds adding transformer, validator,
+  retriever, auth_provider, secret_provider, cache_store, state_store,
+  notifier, approval_channel, exporter, tenant_resolver, widget, adapter,
+  policy_engine and sandbox_runtime; permissions validation and capability
+  checks (`secrets`, `state`); `depends_on` topological ordering with
+  missing/cycle errors; `scopes`/`tags`/`sandbox`; layered config with
+  `config_schema` validation and `$secret` resolution; bundles/profiles;
+  disabled/quarantined skip; PluginContext v2 registration methods, middleware
+  and event hooks.
+- **Middleware pipeline:** ordered observe/transform/veto middleware at named
+  stages plus retriever/validator/policy-engine/transformer integration in
+  Router.ask; transformers run before masking/caps; validators and policy
+  engines veto reads and writes before plans are minted; every effect is
+  recorded in `plugin_effects` and `lineage` (probe, plugin version/digest,
+  menu_version, code_hash, role, tenant, effects). Hard invariants preserved:
+  vetoes only add refusals, transformers cannot create results or bypass the
+  gate/audit chain.
+- **Process protocol v2:** init negotiates `protocol: "2"` and capabilities;
+  `health`, `reload_config`, `event` and generic `call` methods; `env_read`
+  allowlist for process environment; protocol v1 plugins still work.
+- **Enterprise helpers (`neuralosd.plugins.enterprise`):** static/hashed/
+  trusted-proxy-header auth providers, header tenant resolver, JSON
+  policy-as-code engine, env/mapping secret providers, memory/file cache and
+  state stores, recording/webhook notifiers, approval webhook channel, JSONL/
+  WORM/HTTP audit exporters, redact transformer, required-field validator,
+  weighted retriever. `examples/plugins/enterprise-suite` reference plugin.
+- **Live enterprise controls:** API auth providers (including SSO headers
+  without bearer token), tenant resolver with tenant-scoped cache keys and
+  audit `tenant`/`subject`/`role`, per-key/tenant rate limits
+  (`serve --rate-limit/--rate-window`, 429 + Retry-After), exporter plugins
+  receiving masked audit rows, notifier/approval channel `write_pending` and
+  `write_applied` events, plugin cache_store backing Router ask cache,
+  state_store wired to context, legal hold blocking retention pruning and
+  compliance evidence pack (`compliance` CLI/API with ask/API audit chain
+  verification, SBOM summary, refusal and attribution stats). ContextVars now
+  propagate through timeout worker threads for attribution correctness.
+- **Lifecycle/supply chain:** lockfile v2 (`neuralosd.plugins.lock/2`) with
+  per-file hashes/kinds/runtime/permissions/dependencies; `plugin sbom`,
+  `plugin verify`, `plugin conformance`, `plugin reload`,
+  `plugin quarantine`/`unquarantine`; `plugin new` scaffolds every kind;
+  `plugin test` uses conformance checks; `plugin lock` JSON includes v2
+  metadata; hot reload preserves operator-attached hooks while swapping
+  plugin-derived hooks.
+- **REST overhaul:** methods GET/POST/PATCH/PUT/DELETE/HEAD/OPTIONS; 405
+  `method_not_allowed` with `Allow`; OPTIONS `204` + `Allow`; strong ETag on
+  instances/menu/plugins + `If-None-Match` 304; HEAD without body; additive
+  RFC 7807-style error fields (`type`, `title`, `status`, `detail`) and
+  `WWW-Authenticate`/`Retry-After`; security headers; plugin CRUD/reload/
+  health routes, `/v1/plugins`, `/sbom`, `/compliance`, `/legal-hold`;
+  OpenAPI schemas (`Plugin`, `PluginList`, `PluginPatchRequest`,
+  `LegalHoldRequest`, `SBOM`, `Compliance`, new error codes, envelope
+  `plugin_effects`/`lineage`).
+- **Tests:** new `tests/test_plugin_v2_enterprise.py` (27 tests) covering
+  manifest/config/registry v2, enterprise helpers, dependency/bundle/
+  quarantine lifecycle, plugin cache/state stores, transformer/validator/
+  middleware/policy/retriever pipeline, process protocol v2 + env grants,
+  lock v2/SBOM/verify/conformance/scaffolds, REST plugin lifecycle, ETag/
+  HEAD/OPTIONS/405/problem errors, auth/tenant/audit attribution, rate
+  limits, legal hold/pruning, compliance CLI and secret/SSO/write-policy
+  integrations; updated obsolete plugin_api compatibility assertion. Full
+  suite: 2490 passed, 3 skipped. See docs/plugins.md, docs/api.md and
+  docs/cli.md.
+
+## 3.11.44 — components update (boxlite)
+
+- Automated component snapshot release from the upstream auto-update workflow
+  (boxlite component drift); no runtime code changes. The plugin API v2 and
+  REST overhaul shipped in 3.11.45.
+
 ## 3.11.43 — cache correctness, refresh, timeouts, timestamp hygiene, day grace, stale policy
 
 - **T1 probe-source fingerprint:** Router computes `code_hash` (SHA-256 over

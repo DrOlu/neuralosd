@@ -9,6 +9,7 @@ it empty even on success); results are the only gate.
 """
 import base64
 import collections
+import contextvars
 import copy
 import datetime as _dt
 import hashlib
@@ -1210,6 +1211,13 @@ class Router:
         self.plugin_provenance = {}
         self.audit_sinks = []          # additive, never replace the ledger
         self.policy_hooks = []         # refusal-only
+        # Plugin API v2 runtime hooks (set by plugins.loader.apply_to_instance)
+        self.plugin_registry = None
+        self.cache_store = None
+        self.state_store = None
+        self.exporters = []
+        self.notifiers = []
+        self.approval_channels = []
         # When True, an answer that would have dropped a filter the user named
         # is refused instead of returned. Off by default so existing callers
         # keep working; the ledger is still always present in the envelope.
@@ -1921,6 +1929,13 @@ class Router:
         basis = normalized.lower() + "|" + self.menu_version
         if include_code:
             basis += "|" + self.code_hash
+        try:
+            from .identity import current_tenant
+            tenant = current_tenant()
+        except Exception:                                  # noqa: BLE001
+            tenant = None
+        if tenant:
+            basis += "|tenant:" + str(tenant)
         return hashlib.sha1(basis.encode()).hexdigest()
 
     # -- probe-result cache: same call, same answer ------------------------
@@ -1937,8 +1952,14 @@ class Router:
             blob = json.dumps(kwargs, sort_keys=True, default=str)
         except (TypeError, ValueError):
             return None
+        try:
+            from .identity import current_tenant
+            tenant = current_tenant()
+        except Exception:                                  # noqa: BLE001
+            tenant = None
         one = (f"{meta.name}|{blob}|{self.menu_version}|{self.code_hash}|"
-               f"{bool(self.pii_mask)}")
+               f"{bool(self.pii_mask)}" +
+               (f"|tenant:{tenant}" if tenant else ""))
         return hashlib.sha1(one.encode()).hexdigest()
 
     def _result_cache_get(self, key, ttl=None):
@@ -2017,6 +2038,38 @@ class Router:
                 self._inflight.pop(key, None)
             event.set()
 
+    def _cache_read_doc(self):
+        """Read the ask-cache document from the plugin store or cache_file."""
+        if self.cache_store is not None:
+            try:
+                if hasattr(self.cache_store, "read"):
+                    data = self.cache_store.read()
+                elif hasattr(self.cache_store, "load"):
+                    data = self.cache_store.load()
+                else:
+                    data = None
+                return data if isinstance(data, dict) else {}
+            except Exception:                              # noqa: BLE001
+                return {}
+        try:
+            with open(self.cache_file, encoding="utf-8") as fh:
+                c = json.load(fh)
+            return c if isinstance(c, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def _cache_write_doc(self, data):
+        if self.cache_store is not None:
+            if hasattr(self.cache_store, "write"):
+                self.cache_store.write(data)
+            elif hasattr(self.cache_store, "store"):
+                self.cache_store.store(data)
+            return
+        tmp = f"{self.cache_file}.{os.getpid()}.{threading.get_ident()}.tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        os.replace(tmp, self.cache_file)
+
     def _cache_load(self, key):
         """A cache hit must be a well-formed entry, or it is a miss.
 
@@ -2026,8 +2079,7 @@ class Router:
         ever cost a re-computation and never the answer.
         """
         try:
-            with open(self.cache_file, encoding="utf-8") as fh:
-                c = json.load(fh)
+            c = self._cache_read_doc()
             if not isinstance(c, dict):
                 return None
             e = c.get(key)
@@ -2094,10 +2146,9 @@ class Router:
                 return
             env = stored
             c = {}
-            if os.path.exists(self.cache_file):
+            if self.cache_store is not None or os.path.exists(self.cache_file):
                 try:
-                    with open(self.cache_file, encoding="utf-8") as fh:
-                        loaded = json.load(fh)
+                    loaded = self._cache_read_doc()
                     if isinstance(loaded, dict):
                         c = loaded
                 except Exception:
@@ -2154,10 +2205,7 @@ class Router:
                       "code_hash": current_code,
                       "freshness_contract": dict(freshness_contract or {}),
                       "payload": env}
-            tmp = f"{self.cache_file}.{os.getpid()}.{threading.get_ident()}.tmp"
-            with open(tmp, "w", encoding="utf-8") as fh:
-                json.dump(c, fh)
-            os.replace(tmp, self.cache_file)
+            self._cache_write_doc(c)
             tmp = None
         except Exception:
             pass
@@ -2332,6 +2380,14 @@ class Router:
         if isinstance(freshness_contract, dict) and freshness_contract:
             stored_input["freshness_contract"] = dict(freshness_contract)
         try:
+            from .identity import current_tenant, current_subject
+            if current_tenant() and not stored_input.get("tenant"):
+                stored_input["tenant"] = current_tenant()
+            if current_subject() and not stored_input.get("subject"):
+                stored_input["subject"] = current_subject()
+        except Exception:                                  # noqa: BLE001
+            pass
+        try:
             from . import metrics as _metrics
             _metrics.record(rec)
         except Exception:      # metrics cannot break an answer
@@ -2359,6 +2415,7 @@ class Router:
                 seq = int(state["seq"]) + 1
                 stored["seq"] = seq
                 prev = str(state.get("prev") or "00")
+                stored["prev"] = prev
                 canonical = json.dumps(
                     {k: v for k, v in stored.items() if k != "hash"},
                     sort_keys=True, separators=(",", ":"),
@@ -2385,12 +2442,21 @@ class Router:
                     (writer or sink)(dict(sink_row))
                 except Exception:
                     pass          # a sink cannot break an answer or the ledger
+            for _owner, _name, exporter in self.exporters:
+                try:
+                    writer = (getattr(exporter, "export", None)
+                              or getattr(exporter, "write", None) or exporter)
+                    writer(dict(sink_row))
+                except Exception:
+                    pass          # an exporter cannot break an answer/ledger
         except Exception:
             pass
 
     def policy_verdict(self, question: str, probe_name: str,
-                      args: Dict[str, Any]) -> Optional[str]:
-        """First refusal reason from the registered policy hooks, or None."""
+                      args: Dict[str, Any],
+                      kind: str = "ask",
+                      include_engines: bool = True) -> Optional[str]:
+        """First refusal reason from policy hooks/engines/validators, or None."""
         for hook in self.policy_hooks:
             try:
                 verdict = hook(question, probe_name, dict(args))
@@ -2398,7 +2464,103 @@ class Router:
                 continue
             if verdict:
                 return str(verdict)
+        if include_engines and self.plugin_registry is not None:
+            try:
+                from .plugins.middleware import Pipeline
+                from .identity import current_role, current_tenant
+                pipe = Pipeline(self.plugin_registry, {
+                    "instance": self.name, "question": question,
+                    "probe": probe_name, "args": dict(args),
+                    "role": current_role(), "tenant": current_tenant()})
+                req = {"kind": kind, "question": question,
+                       "probe": probe_name, "args": dict(args),
+                       "role": current_role(), "tenant": current_tenant()}
+                reason = pipe.run_policy_engines(req)
+                if reason:
+                    return reason
+            except Exception:                              # noqa: BLE001
+                pass
         return None
+
+    def _notify(self, event: str, payload: Dict[str, Any]) -> None:
+        """Best-effort notify plugin notifiers; never breaks an answer."""
+        for _owner, notifier in list(self.notifiers or []):
+            try:
+                fn = (getattr(notifier, "notify", None) or
+                      (notifier if callable(notifier) else None))
+                if fn:
+                    fn(event, dict(payload))
+            except Exception:                              # noqa: BLE001
+                pass
+
+    def _request_approval(self, payload: Dict[str, Any]) -> None:
+        """Best-effort request on approval-channel plugins; never breaks ask."""
+        for _owner, channel in list(self.approval_channels or []):
+            try:
+                fn = (getattr(channel, "request", None) or
+                      (channel if callable(channel) else None))
+                if fn:
+                    fn(dict(payload))
+            except Exception:                              # noqa: BLE001
+                pass
+
+    def _pipeline(self, question: str, normalized: str, extra=None):
+        if self.plugin_registry is None:
+            return None
+        from .plugins.middleware import Pipeline
+        from .identity import current_role, current_tenant
+        ctx = {"instance": self.name, "question": question,
+               "normalized": normalized, "role": current_role(),
+               "tenant": current_tenant()}
+        if extra:
+            ctx.update(extra)
+        return Pipeline(self.plugin_registry, ctx)
+
+    def _apply_retrievers(self, normalized: str, retrieved, k: int,
+                          pipeline):
+        """Let retriever plugins rerank/filter the retrieved candidate set.
+
+        The closed menu invariant is preserved: a retriever can only reorder
+        or drop items already returned by core retrieval, never add a meta.
+        """
+        if pipeline is None or not retrieved:
+            return retrieved
+        by_name = {meta.name: (meta, score) for meta, score in retrieved}
+        ctx = {"question": normalized, "k": k}
+        for owner, name, obj in pipeline.registry.retrievers():
+            try:
+                if hasattr(obj, "rerank"):
+                    out = obj.rerank(normalized, [m for m, _s in retrieved],
+                                     k, ctx)
+                elif callable(obj):
+                    try:
+                        out = obj(normalized, [m for m, _s in retrieved], k)
+                    except TypeError:
+                        out = obj(normalized, [m for m, _s in retrieved])
+                else:
+                    out = None
+                if not isinstance(out, (list, tuple)):
+                    continue
+                new = []
+                seen = set()
+                for item in out:
+                    meta = item if hasattr(item, "name") else by_name.get(
+                        str(item), (None, 0))[0]
+                    if meta is None or meta.name not in by_name:
+                        continue
+                    if meta.name in seen:
+                        continue
+                    seen.add(meta.name)
+                    new.append(by_name[meta.name])
+                if new:
+                    retrieved = new[:k] if k else new
+                    pipeline.effects.append({
+                        "plugin": owner, "stage": "retrieve", "name": name,
+                        "action": "transform",
+                        "detail": f"{len(new)} candidate(s) reranked"})
+            except Exception:                              # noqa: BLE001
+                pass
+        return retrieved
 
     def _execute_confirmed(self, meta, kwargs, question, normalized, ask_id):
         """Run a probe whose human confirmation just arrived.
@@ -2510,6 +2672,9 @@ class Router:
         results = jsonable(results)
         results, truncated = _cap_result_bytes(results, self.max_result_bytes,
                                                truncated)
+        self._notify("write_applied", {
+            "plan_id": out.get("plan_id") or plan_id, "probe": meta.name,
+            "risk_class": getattr(meta, "risk_class", None)})
         env = {"ask_id": ask_id, "ts": time.time(), "question": question,
                "normalized": normalized, "probe": meta.name,
                "menu_version": self.menu_version, "mode": "applied",
@@ -2691,6 +2856,7 @@ class Router:
         if moved:
             print("normalized:", normalized, flush=True)
         key = self._key(normalized)
+        pipeline = self._pipeline(question, normalized)
 
         # Destructive questions that score ZERO lexically ("delete all
         # invoices") must still get the SPECIFIC action_intent reason, not
@@ -2761,6 +2927,9 @@ class Router:
                     return cand
 
         retrieved = self._retrieve(normalized, k)
+        if pipeline is not None:
+            retrieved = self._apply_retrievers(normalized, retrieved, k,
+                                               pipeline)
 
         results, used_probe, mode, conf = None, None, "retrieval", None
         result_trunc: Dict[str, Any] = {}
@@ -2889,8 +3058,26 @@ class Router:
                 fn = self.by_name[_meta.name]
                 hook_reason = None
                 if not getattr(_meta, "write", False):
-                    hook_reason = self.policy_verdict(
-                        normalized, _meta.name, kwargs)
+                    if pipeline is not None:
+                        pctx = {"probe": _meta.name,
+                                "args": dict(kwargs)}
+                        pipeline.context.update(pctx)
+                        hook_reason = (pipeline.veto("validate_args", pctx)
+                                       or pipeline.veto("policy", pctx))
+                        if not hook_reason:
+                            hook_reason = pipeline.run_validators(
+                                normalized, _meta.name, kwargs)
+                        if not hook_reason:
+                            hook_reason = pipeline.run_policy_engines({
+                                "kind": "ask", "question": normalized,
+                                "probe": _meta.name, "args": dict(kwargs),
+                                "role": pipeline.context.get("role"),
+                                "tenant": pipeline.context.get("tenant"),
+                                "instance": self.name})
+                    if not hook_reason:
+                        hook_reason = self.policy_verdict(
+                            normalized, _meta.name, kwargs,
+                            include_engines=False)
                 if hook_reason:
                     self._refuse(ask_id, time.time(), question, normalized,
                                  hook_reason, retrieved)
@@ -2902,6 +3089,25 @@ class Router:
                 if getattr(_meta, "write", False):
                     from .hitl import ConfirmRequired
                     from . import writes as _writes
+                    if pipeline is not None:
+                        _wpctx = {"probe": _meta.name,
+                                  "args": dict(kwargs)}
+                        pipeline.context.update(_wpctx)
+                        _write_veto = (pipeline.veto("validate_args", _wpctx)
+                                       or pipeline.veto("policy", _wpctx))
+                        if not _write_veto:
+                            _write_veto = pipeline.run_validators(
+                                normalized, _meta.name, kwargs)
+                        if not _write_veto:
+                            _write_veto = pipeline.run_policy_engines({
+                                "kind": "write", "question": normalized,
+                                "probe": _meta.name, "args": dict(kwargs),
+                                "role": pipeline.context.get("role"),
+                                "tenant": pipeline.context.get("tenant"),
+                                "instance": self.name})
+                        if _write_veto:
+                            self._refuse(ask_id, time.time(), question,
+                                         normalized, _write_veto, retrieved)
                     try:
                         plan = _writes.plan(
                             _meta, dict(kwargs), self.state_dir,
@@ -2921,6 +3127,10 @@ class Router:
                             extra={"error": (f"plan {plan['plan_id']} is "
                                              f"already applied — undo it "
                                              f"before applying again")})
+                    _wp = {"plan_id": plan["plan_id"], "probe": _meta.name,
+                           "risk_class": getattr(_meta, "risk_class", None)}
+                    self._notify("write_pending", _wp)
+                    self._request_approval(_wp)
                     exc = ConfirmRequired(
                         _meta.name, dict(kwargs),
                         f"write probe {_meta.name} requires approval",
@@ -3094,6 +3304,13 @@ class Router:
         # to the envelope (never left in public results, never guessed).
         if results is not None:
             results, metadata = extract_reserved_metadata(results)
+        if pipeline is not None and results is not None:
+            pipeline.context.update({"probe": used_probe,
+                                     "args": dict(exec_kwargs)})
+            results, _plugin_changed = pipeline.transform(
+                "transform_result", results,
+                {"probe": used_probe, "args": dict(exec_kwargs)})
+            pipeline.observe("transform_result", {"probe": used_probe})
         used_meta = next((m for m in self.metas
                           if m.name == used_probe), None)
         if isinstance(getattr(used_meta, "freshness", None), dict):
@@ -3181,6 +3398,22 @@ class Router:
             env["probe_cached"] = True
         if discarded:
             env["discarded"] = discarded
+        plugin_effects = list(pipeline.effects) if pipeline is not None else []
+        if plugin_effects:
+            env["plugin_effects"] = plugin_effects
+        _prov = self.plugin_provenance.get(used_probe) or {}
+        lineage = {"probe": used_probe, "menu_version": self.menu_version,
+                   "code_hash": code_hash}
+        if _prov:
+            lineage.update(_prov)
+        for _lk in ("role", "tenant"):
+            if pipeline is not None and pipeline.context.get(_lk):
+                lineage[_lk] = pipeline.context.get(_lk)
+        if plugin_effects:
+            lineage["effects"] = [
+                {k: e.get(k) for k in ("plugin", "stage", "name", "action")}
+                for e in plugin_effects]
+        env["lineage"] = lineage
         if empty:
             env["error"] = "no results produced for this question"
             # Every refusal carries a BARE TOKEN, including the one produced by
@@ -3466,10 +3699,11 @@ def _call_probe_timeout(fn, kwargs, timeout_s, probe_name="probe"):
         return fn(**kwargs)
     box: Dict[str, Any] = {}
     done = threading.Event()
+    ctx = contextvars.copy_context()
 
     def runner():
         try:
-            box["value"] = fn(**kwargs)
+            box["value"] = ctx.run(lambda: fn(**kwargs))
         except BaseException as exc:              # noqa: BLE001
             box["error"] = exc
         finally:
