@@ -265,12 +265,19 @@ def tree_digest(directory: str) -> str:
     h = hashlib.sha256()
     base = os.path.abspath(directory)
     for root, dirs, files in os.walk(base):
+        for d in list(dirs):
+            if os.path.islink(os.path.join(root, d)):
+                raise PluginError(
+                    f"plugin tree contains a symlink: {os.path.join(root, d)}")
         dirs[:] = sorted(d for d in dirs
                          if d not in ("__pycache__", ".git", ".pytest_cache"))
         for name in sorted(files):
             if name in _DIGEST_SKIP or name.endswith(_DIGEST_SUFFIXES):
                 continue
             path = os.path.join(root, name)
+            if os.path.islink(path):
+                raise PluginError(
+                    f"plugin tree contains a symlink: {path}")
             rel = os.path.relpath(path, base)
             h.update(rel.encode("utf-8"))
             with open(path, "rb") as fh:

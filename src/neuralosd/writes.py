@@ -125,10 +125,11 @@ def plan_expires_at(rows: Iterable[Dict[str, Any]],
     ttl = plan_ttl()
     if not ttl:
         return None
+    expiry = None
     for row in rows:
         if row.get("plan_id") == plan_id and row.get("op") == "plan":
-            return float(row.get("ts") or 0) + ttl
-    return None
+            expiry = float(row.get("ts") or 0) + ttl
+    return expiry
 
 
 def is_frozen(instance_dir: str) -> bool:
@@ -143,7 +144,7 @@ def plan_id_for(probe_name: str, args: Dict[str, Any]) -> str:
     """Deterministic: the same request names the same plan, never a second."""
     blob = json.dumps({"probe": probe_name, "args": args}, sort_keys=True,
                       default=str, ensure_ascii=False)
-    return "plan-" + hashlib.sha1(blob.encode("utf-8")).hexdigest()[:12]
+    return "plan-" + hashlib.sha1(blob.encode("utf-8"), usedforsecurity=False).hexdigest()[:12]
 
 
 def _mask(value: Any) -> Any:
@@ -331,8 +332,8 @@ def _policy(question: str, probe_name: str, args: Dict[str, Any],
     for hook in hooks or ():
         try:
             verdict = hook(question, probe_name, dict(args))
-        except Exception:      # a broken hook cannot break a write
-            continue
+        except Exception:      # fail CLOSED: a broken hook refuses the write
+            return "policy_error"
         if verdict:
             return str(verdict)
     return None
@@ -384,11 +385,27 @@ def ack_exception(instance_dir: str, plan_id: str, by: str = "",
 
 
 def open_exceptions(instance_dir: str) -> List[Dict[str, Any]]:
-    """Unacknowledged exception rows: what a team still has to handle."""
+    """Unacknowledged exception rows: what a team still has to handle.
+
+    An ack only covers exceptions recorded up to the ack's timestamp, so a
+    later refusal for the same plan_id reopens the queue instead of being
+    hidden by an old acknowledgement.
+    """
     rows = exceptions(instance_dir)
-    acked = {r.get("plan_id") for r in rows if r.get("op") == "ack"}
-    return [r for r in rows
-            if r.get("op") != "ack" and r.get("plan_id") not in acked]
+    acked: Dict[str, float] = {}
+    for r in rows:
+        if r.get("op") == "ack":
+            pid = r.get("plan_id")
+            acked[pid] = max(acked.get(pid, 0.0), float(r.get("ts") or 0.0))
+    out = []
+    for r in rows:
+        if r.get("op") == "ack":
+            continue
+        pid = r.get("plan_id")
+        if pid in acked and float(r.get("ts") or 0.0) <= acked[pid]:
+            continue
+        out.append(r)
+    return out
 
 
 def gc_plans(instance_dir: str, now: Optional[float] = None) -> int:
@@ -409,7 +426,7 @@ def gc_plans(instance_dir: str, now: Optional[float] = None) -> int:
                 if r.get("plan_id") != plan_id:
                     continue
                 last_op = r.get("op")
-                if r.get("op") == "plan" and plan is None:
+                if r.get("op") == "plan":
                     plan = r
             # Already journalled as expired: emitting another expire row on
             # every gc call duplicated the transition forever.
@@ -426,9 +443,10 @@ def gc_plans(instance_dir: str, now: Optional[float] = None) -> int:
 def plan_diff(instance_dir: str, plan_id: str) -> Dict[str, Any]:
     """One plan's risk class, amount, checks and masked before/after."""
     rows = read_journal(instance_dir)
-    plan = next((r for r in rows
-                  if r.get("plan_id") == plan_id and r.get("op") == "plan"),
-                 None)
+    plan = None
+    for r in rows:
+        if r.get("plan_id") == plan_id and r.get("op") == "plan":
+            plan = r
     if plan is None:
         raise WriteRefused(f"no plan {plan_id!r}", "write_unplanned")
     return {"plan_id": plan_id, "probe": plan.get("probe"),
@@ -473,9 +491,10 @@ def plan(meta, args: Dict[str, Any], instance_dir: str, question: str = "",
         if state in ("planned", "applied", "undone"):
             # Re-minting an existing plan must return the SAME risk metadata;
             # an early return without it made a re-plan look unclassified.
-            row = next((r for r in rows
-                        if r.get("plan_id") == plan_id
-                        and r.get("op") == "plan"), {})
+            row = {}
+            for r in rows:
+                if r.get("plan_id") == plan_id and r.get("op") == "plan":
+                    row = r
             return {"plan_id": plan_id, "state": state, "probe": meta.name,
                     "args": masked,
                     "risk_class": row.get("risk_class"),
@@ -636,7 +655,8 @@ def apply(meta, args: Dict[str, Any], instance_dir: str,
         target = result.get("_target") if isinstance(result, dict) else None
         _append(journal_path(instance_dir),
                 {"op": "apply", "plan_id": plan_id, "probe": meta.name,
-                 "target": target, "result": _mask(result),
+                 "target": target, "args": _mask(dict(args)),
+                 "result": _mask(result),
                  "operator": operator, "ts": time.time(),
                  "day": date.today().isoformat(),
                  "risk_class": getattr(meta, "risk_class", None),
@@ -681,15 +701,28 @@ def undo(meta, instance_dir: str, plan_id: str, reason: str = "",
                 f"plan {plan_id!r} recorded no target — nothing to reverse",
                 "write_no_target")
 
-        undo_fn(target, reason)
+        undo_args = dict(applied.get("args") or {})
+        if not undo_args:
+            for row in rows:
+                if row.get("plan_id") == plan_id and row.get("op") == "plan":
+                    undo_args = dict(row.get("args") or {})
+        try:
+            undo_fn(target, reason)
+        except Exception as exc:  # noqa: BLE001 — journaled, state stays applied
+            _append(journal_path(instance_dir),
+                    {"op": "error", "phase": "undo", "plan_id": plan_id,
+                     "probe": meta.name,
+                     "error": f"{type(exc).__name__}: {str(exc)[:200]}",
+                     "ts": time.time()})
+            return {"error": f"{type(exc).__name__}: {str(exc)[:200]}",
+                    "undone": False, "plan_id": plan_id, "state": state,
+                    "probe": meta.name}
         _append(journal_path(instance_dir),
                 {"op": "undo", "plan_id": plan_id, "probe": meta.name,
                  "target": target, "reason": reason, "operator": operator,
                  "ts": time.time()})
-        verification = _verify_outcome(
-            meta, dict(applied.get("args") or {}), target, None, "undo")
-        _record_verification(instance_dir, plan_id, meta,
-                             dict(applied.get("args") or {}), target,
+        verification = _verify_outcome(meta, undo_args, target, None, "undo")
+        _record_verification(instance_dir, plan_id, meta, undo_args, target,
                              "undo", verification)
         # A human override is a bank candidate with the before/after. It is
         # captured, never promoted here: `feedback --apply` still reviews it.
@@ -729,6 +762,10 @@ def list_plans(instance_dir: str) -> List[Dict[str, Any]]:
             entry["risk_class"] = row["risk_class"]
         if row.get("amount") is not None:
             entry["amount"] = row["amount"]
+    # Reflect TTL expiry exactly as state_of/apply do, rather than showing
+    # a stale "planned" for a plan that can no longer be applied.
+    for plan_id, entry in out.items():
+        entry["state"] = state_of(rows, plan_id)
     return list(out.values())
 
 

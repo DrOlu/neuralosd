@@ -1,3 +1,57 @@
+## 3.12.0 — security and state-machine hardening review
+
+Overall code review and security pass across plugins, writes, agent loops, the
+HTTP API and URL handling. Fail-closed by default; every fix has a regression
+test.
+
+- **Plugins fail closed:** middleware `veto` errors refuse with
+  `plugin_error:<stage>`; validator exceptions refuse with
+  `plugin_validator_error`; policy-engine exceptions refuse with
+  `policy_engine_error`; policy-hook exceptions refuse reads and writes with
+  `policy_error`; result-transformer exceptions refuse the answer with
+  `plugin_transform_failed` instead of serving untransformed (potentially
+  unredacted) data. `plugin_effects` records the failing plugin.
+- **Plugin cache correctness:** a plugin fingerprint now covers manifest
+  identity/kinds, code tree digest and effective resolved config. It is mixed
+  into ask/result cache keys, stored in cache entries and checked on load, so
+  a tightened policy/redaction/config can never be bypassed by an older
+  cached answer. Editing a plugin's code or config invalidates old entries.
+- **Plugin loading security:** `tree_digest` rejects symlinks anywhere in a
+  plugin tree; plugin modules compile the current source instead of trusting
+  stale `__pycache__`; a failed registration rolls back registry mutations and
+  shuts down any already-started process plugins; `Registry.add` is
+  transactional; the widget validation error no longer raises `NameError`.
+- **Process plugins:** `env_read` accepts a single string as well as a list or
+  `*`; init `probes`/`providers`/`capabilities` types are validated and a bad
+  registration kills the child process; webhook/exporter plugins validate
+  `http(s)` URLs and reject CRLF/NUL headers.
+- **Writes state machine:** `undo` now receives the stored masked apply args
+  for outcome verification, and an `undo` callable exception is journaled and
+  returned as an error while the plan stays applied. TTL expiry uses the
+  latest plan row (`plan_expires_at`, `plan_diff`, `gc_plans`, re-plan);
+  `list_plans` reports `expired`; an exception acknowledgement only covers
+  rows recorded up to the ack timestamp so later exceptions stay open.
+- **Agent loop state machine:** `decide_approval` is serialized, atomic and
+  refuses to resume a run that is no longer `waiting_approval` (cancelled or
+  terminal runs can never be resurrected); `_spawn` prevents duplicate
+  concurrent execution; `_execute` ignores terminal/running runs.
+  `upsert_step` rejects unknown field names before SQL construction (no SQL
+  injection via kwargs); malformed `depends_on` entries produce a validation
+  error instead of an uncaught `ValueError`; approval callbacks use
+  `require_http_url`.
+- **HTTP API:** plugin PATCH/DELETE configuration updates are transactional —
+  a reload failure restores the previous `plugins.json` and reloads the old
+  configuration, returning 400; unexpected 500s log details server-side and
+  return a generic message; unread request bodies are drained or the
+  connection closed (keep-alive desync fix); broken-pipe writes no longer
+  raise; tenant identifiers and legal-hold fields are validated; rate-limit
+  bucket map is pruned.
+- **URL and hygiene:** remaining URL entry points (synapse gateway, update
+  fetcher, boxlite REST) validate `http(s)` URLs; SHA-1 usages are marked
+  `usedforsecurity=False`; dead variables and duplicate imports removed.
+- **Tests:** new `tests/test_3_12_0_review.py` covers every fix above
+  (16 tests); full suite 2522 passed, 3 skipped.
+
 ## 3.11.45 — plugin API v2, enterprise capabilities and REST overhaul
 
 - **Plugin API v2:** manifest schema `/2` (with `/1` compatibility) and

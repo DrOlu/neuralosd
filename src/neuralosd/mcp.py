@@ -674,7 +674,7 @@ def tools():
 
 def _tool_version(entry):
     blob = json.dumps(entry, sort_keys=True, default=str).encode()
-    return hashlib.sha1(blob).hexdigest()[:12]
+    return hashlib.sha1(blob, usedforsecurity=False).hexdigest()[:12]
 
 
 def _catalog_text(inst):

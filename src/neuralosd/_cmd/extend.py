@@ -317,7 +317,6 @@ def promote_golden(instance_dir, proposals_path):
     from ._common import load_instance
 
     blob = verify_proposals(instance_dir, proposals_path)
-    inst = load_instance(instance_dir)
     golden_path = os.path.join(instance_dir, "golden.json")
     existing = set()
     if os.path.isfile(golden_path):

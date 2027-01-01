@@ -5,10 +5,12 @@ caller passes `--plugin-dir`). Nothing is auto-loaded from the network, and a
 plugin that is enabled but broken fails loudly rather than silently changing
 the menu.
 """
+import hashlib
 import importlib
 import importlib.util
 import json
 import os
+import sys
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
@@ -29,6 +31,7 @@ class PluginBundle:
     config: Dict[str, Any] = field(default_factory=dict)
     process_plugins: List[Any] = field(default_factory=list)
     skipped: List[Dict[str, Any]] = field(default_factory=list)
+    fingerprint: str = ""
 
     def probes(self):
         return self.registry.probes()
@@ -54,12 +57,25 @@ def _load_module_from_dir(directory: str, name: str):
     path = os.path.join(directory, "plugin.py")
     if not os.path.isfile(path):
         raise PluginError(f"plugin module not found: {path}")
-    spec = importlib.util.spec_from_file_location(
-        f"neuralosd_plugin_{name.replace('.', '_')}", path)
+    modname = f"neuralosd_plugin_{name.replace('.', '_')}"
+    spec = importlib.util.spec_from_file_location(modname, path)
     if spec is None or spec.loader is None:
         raise PluginError(f"cannot import plugin module: {path}")
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    sys.modules[modname] = module
+    # Compile the CURRENT source directly instead of SourceFileLoader's
+    # bytecode cache: a same-second same-size edit would otherwise execute a
+    # stale __pycache__ copy while the reported digest says the code changed.
+    try:
+        with open(path, "rb") as fh:
+            source = importlib.util.decode_source(fh.read())
+        exec(compile(source, path, "exec"), module.__dict__)
+    except Exception as exc:
+        raise PluginError(
+            f"cannot import plugin module {path}: "
+            f"{type(exc).__name__}: {exc}") from exc
+    finally:
+        sys.modules.pop(modname, None)
     return module
 
 
@@ -71,6 +87,33 @@ def _entry_path(entry: Dict[str, Any], instance_dir: Optional[str] = None):
     if not os.path.isabs(path) and instance_dir:
         path = os.path.join(instance_dir, path)
     return os.path.abspath(path)
+
+
+def _plugin_fingerprint(manifest: PluginManifest, effective_config: Any,
+                        record_digest: str = "") -> str:
+    """Stable digest of plugin identity + code + effective config.
+
+    Any change to a plugin's code, manifest, effective config or declared
+    capabilities changes this value, which is mixed into the router cache
+    keys so a cached answer can never bypass a tightened policy/transformer.
+    """
+    h = hashlib.sha256()
+    payload = {
+        "name": manifest.name,
+        "version": manifest.version,
+        "schema": getattr(manifest, "schema", ""),
+        "plugin_api": getattr(manifest, "plugin_api", ""),
+        "kinds": sorted(getattr(manifest, "kinds", []) or []),
+        "config": effective_config,
+        "digest": record_digest,
+    }
+    if manifest.path and os.path.isdir(manifest.path):
+        try:
+            payload["tree_digest"] = tree_digest(manifest.path)
+        except Exception:                                  # noqa: BLE001
+            payload["tree_digest"] = "unavailable"
+    h.update(json.dumps(payload, sort_keys=True, default=str).encode("utf-8"))
+    return h.hexdigest()[:32]
 
 
 def _resolve_register(entry: Dict[str, Any], manifest: PluginManifest,
@@ -259,48 +302,69 @@ def load_bundle(instance_dir: str, read_only: bool = False,
                     if item["manifest"].name in allowed]
     prepared = _topo_order(prepared)
 
-    for item in prepared:
-        entry, manifest = item["entry"], item["manifest"]
-        layers = layered_config(config, manifest.name, entry)
-        effective = _resolve_secret_refs(layers, manifest)
-        check_config(effective, manifest.config_schema, manifest.name)
-        if manifest.runtime == "process":
-            if not manifest.path and entry.get("path"):
-                manifest.path = _entry_path(entry, instance_dir)
+    fingerprints: Dict[str, str] = {}
+    try:
+        for item in prepared:
+            entry, manifest = item["entry"], item["manifest"]
+            layers = layered_config(config, manifest.name, entry)
+            effective = _resolve_secret_refs(layers, manifest)
+            check_config(effective, manifest.config_schema, manifest.name)
+            if manifest.runtime == "process":
+                if not manifest.path and entry.get("path"):
+                    manifest.path = _entry_path(entry, instance_dir)
+                _check_policy(instance_dir, manifest)
+                from .host import ProcessPlugin
+                plugin = ProcessPlugin(manifest, config=effective)
+                bundle.process_plugins.append(plugin)
+                record = plugin.record
+                try:
+                    bundle.registry.add(record)
+                except Exception:
+                    bundle.process_plugins.pop()
+                    try:
+                        plugin.shutdown()
+                    except Exception:                      # noqa: BLE001
+                        pass
+                    raise
+                fingerprints[manifest.name] = _plugin_fingerprint(
+                    manifest, effective, getattr(record, "digest", ""))
+                continue
+            register, directory = _resolve_register(entry, manifest,
+                                                    instance_dir)
+            manifest.path = manifest.path or directory
             _check_policy(instance_dir, manifest)
-            from .host import ProcessPlugin
-            plugin = ProcessPlugin(manifest, config=effective)
-            bundle.process_plugins.append(plugin)
-            record = plugin.record
-            bundle.registry.add(record)
-            continue
-        register, directory = _resolve_register(entry, manifest,
-                                                instance_dir)
-        manifest.path = manifest.path or directory
-        _check_policy(instance_dir, manifest)
-        ctx = PluginContext(
-            manifest, instance_dir, config=effective,
-            read_only=read_only,
-            config_by_tenant=entry.get("config_by_tenant") or {},
-            config_by_role=entry.get("config_by_role") or {},
-            state_store=bundle.registry.state_store(),
-            registry=bundle.registry)
-        try:
-            if isinstance(register, type):
-                register().register(ctx)
-            elif hasattr(register, "register") and not callable(register):
-                register.register(ctx)
-            else:
-                register(ctx)
-        except PluginError:
-            raise
-        except Exception as exc:  # noqa: BLE001
-            raise PluginError(
-                f"{manifest.name}: registration failed: "
-                f"{type(exc).__name__}: {exc}") from exc
-        bundle.registry.add(ctx.record)
-        if ctx.state_store is None:
-            ctx.state_store = bundle.registry.state_store()
+            ctx = PluginContext(
+                manifest, instance_dir, config=effective,
+                read_only=read_only,
+                config_by_tenant=entry.get("config_by_tenant") or {},
+                config_by_role=entry.get("config_by_role") or {},
+                state_store=bundle.registry.state_store(),
+                registry=bundle.registry)
+            try:
+                if isinstance(register, type):
+                    register().register(ctx)
+                elif hasattr(register, "register") and not callable(register):
+                    register.register(ctx)
+                else:
+                    register(ctx)
+            except PluginError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                raise PluginError(
+                    f"{manifest.name}: registration failed: "
+                    f"{type(exc).__name__}: {exc}") from exc
+            bundle.registry.add(ctx.record)
+            if ctx.state_store is None:
+                ctx.state_store = bundle.registry.state_store()
+            fingerprints[manifest.name] = _plugin_fingerprint(
+                manifest, effective, getattr(ctx.record, "digest", ""))
+    except Exception:
+        close_bundle(bundle)
+        raise
+    if fingerprints:
+        h = hashlib.sha256()
+        h.update(json.dumps(fingerprints, sort_keys=True).encode("utf-8"))
+        bundle.fingerprint = h.hexdigest()[:32]
     return bundle
 
 
@@ -350,6 +414,7 @@ def apply_to_instance(inst, instance_dir: str, model_provider: Optional[str] = N
     inst.router._plugin_audit_sinks = list(inst.router.audit_sinks)
     inst.router._plugin_policy_hooks = list(inst.router.policy_hooks)
     inst.router.plugin_registry = bundle.registry
+    inst.router.plugin_fingerprint = bundle.fingerprint
     inst.router.exporters = bundle.registry.exporters()
     inst.router.notifiers = bundle.registry.notifiers()
     inst.router.approval_channels = bundle.registry.approval_channels()

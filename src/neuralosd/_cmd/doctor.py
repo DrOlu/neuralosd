@@ -37,7 +37,6 @@ def _checks(instance_dir):
         out["pi_durable"] = {"ok": True, "detail": "node + package ready"}
 
     # agent-browser
-    ab = websources._execute if False else None
     import shutil
     out["agent_browser"] = {
         "ok": shutil.which("agent-browser") is not None,

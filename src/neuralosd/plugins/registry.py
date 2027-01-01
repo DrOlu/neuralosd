@@ -125,6 +125,21 @@ class Registry:
     def add(self, record: PluginRecord) -> PluginRecord:
         if record.name in self.records:
             raise PluginError(f"plugin already registered: {record.name}")
+        # Transactional: a failure halfway through registration must leave the
+        # registry exactly as it was, never a half-added plugin.
+        snapshot = {
+            k: (dict(v) if isinstance(v, dict) else list(v))
+            for k, v in self.__dict__.items()
+            if isinstance(v, (dict, list))}
+        try:
+            self._add_unchecked(record)
+        except Exception:
+            for k, v in snapshot.items():
+                setattr(self, k, v)
+            raise
+        return record
+
+    def _add_unchecked(self, record: PluginRecord) -> PluginRecord:
         self.records[record.name] = record
         for fn in record.probes:
             self.register_probe(record, fn)
@@ -288,7 +303,8 @@ class Registry:
 
     def register_widget(self, record, widget):
         if not isinstance(widget, dict) or not widget.get("name"):
-            raise PluginError(f"{record.name}: widget needs {name, title, ...}")
+            raise PluginError(
+                f"{record.name}: widget needs a dict with a name")
         record.widgets.append(dict(widget))
         self._widgets.append((record.name, dict(widget)))
 

@@ -510,6 +510,11 @@ REFUSAL_REASONS = frozenset({
     "write_no_target", "write_journal_corrupt", "write_expired",
     "write_amount", "write_rate_limited", "preflight_failed",
     "write_failed", "write_ticket_required",
+    # 3.12.0 fail-closed plugin controls: a broken plugin refuses rather than
+    # silently allowing the request through.
+    "plugin_error", "plugin_error:policy", "plugin_error:validate_args",
+    "plugin_validator_error", "policy_error", "policy_engine_error",
+    "plugin_transform_failed",
 })
 
 # ── audit provenance ──────────────────────────────────────────────────────────
@@ -1213,6 +1218,7 @@ class Router:
         self.policy_hooks = []         # refusal-only
         # Plugin API v2 runtime hooks (set by plugins.loader.apply_to_instance)
         self.plugin_registry = None
+        self.plugin_fingerprint = ""
         self.cache_store = None
         self.state_store = None
         self.exporters = []
@@ -1491,7 +1497,7 @@ class Router:
         blob = json.dumps([{"n": m.name, "t": m.triggers, "d": m.description,
                             "a": m.args} for m in self.metas],
                           sort_keys=True, default=str).encode()
-        return hashlib.sha1(blob).hexdigest()[:12]
+        return hashlib.sha1(blob, usedforsecurity=False).hexdigest()[:12]
 
     def menu(self):
         out = []
@@ -1936,7 +1942,9 @@ class Router:
             tenant = None
         if tenant:
             basis += "|tenant:" + str(tenant)
-        return hashlib.sha1(basis.encode()).hexdigest()
+        if getattr(self, "plugin_fingerprint", ""):
+            basis += "|plugins:" + str(self.plugin_fingerprint)
+        return hashlib.sha1(basis.encode(), usedforsecurity=False).hexdigest()
 
     # -- probe-result cache: same call, same answer ------------------------
     def _result_key(self, meta, kwargs):
@@ -1959,8 +1967,10 @@ class Router:
             tenant = None
         one = (f"{meta.name}|{blob}|{self.menu_version}|{self.code_hash}|"
                f"{bool(self.pii_mask)}" +
-               (f"|tenant:{tenant}" if tenant else ""))
-        return hashlib.sha1(one.encode()).hexdigest()
+               (f"|tenant:{tenant}" if tenant else "") +
+               (f"|plugins:{self.plugin_fingerprint}"
+                if getattr(self, "plugin_fingerprint", "") else ""))
+        return hashlib.sha1(one.encode(), usedforsecurity=False).hexdigest()
 
     def _result_cache_get(self, key, ttl=None):
         if not key or not self._result_cache_max:
@@ -2100,6 +2110,10 @@ class Router:
             if e.get("code_hash") is not None and \
                     e.get("code_hash") != self.code_hash:
                 return None
+            cur_pf = getattr(self, "plugin_fingerprint", "") or ""
+            if cur_pf or e.get("plugin_fingerprint"):
+                if (e.get("plugin_fingerprint") or "") != cur_pf:
+                    return None
             if not isinstance(e.get("payload"), dict):
                 return None
             payload = e.get("payload") or {}
@@ -2177,6 +2191,10 @@ class Router:
                 if v.get("code_hash") is not None and \
                         v.get("code_hash") != current_code:
                     continue
+                cur_pf = getattr(self, "plugin_fingerprint", "") or ""
+                if cur_pf or v.get("plugin_fingerprint"):
+                    if (v.get("plugin_fingerprint") or "") != cur_pf:
+                        continue
                 try:
                     v_probe = ((v.get("payload") or {}).get("probe")
                                if isinstance(v.get("payload"), dict) else None)
@@ -2203,6 +2221,8 @@ class Router:
                       "host": identity["host"],
                       "instance_path_hash": identity["instance_path_hash"],
                       "code_hash": current_code,
+                      "plugin_fingerprint":
+                          getattr(self, "plugin_fingerprint", "") or "",
                       "freshness_contract": dict(freshness_contract or {}),
                       "payload": env}
             self._cache_write_doc(c)
@@ -2460,8 +2480,8 @@ class Router:
         for hook in self.policy_hooks:
             try:
                 verdict = hook(question, probe_name, dict(args))
-            except Exception:
-                continue
+            except Exception:                              # noqa: BLE001
+                return "policy_error"
             if verdict:
                 return str(verdict)
         if include_engines and self.plugin_registry is not None:
@@ -2479,7 +2499,7 @@ class Router:
                 if reason:
                     return reason
             except Exception:                              # noqa: BLE001
-                pass
+                return "policy_engine_error"
         return None
 
     def _notify(self, event: str, payload: Dict[str, Any]) -> None:
@@ -3307,9 +3327,13 @@ class Router:
         if pipeline is not None and results is not None:
             pipeline.context.update({"probe": used_probe,
                                      "args": dict(exec_kwargs)})
-            results, _plugin_changed = pipeline.transform(
-                "transform_result", results,
-                {"probe": used_probe, "args": dict(exec_kwargs)})
+            try:
+                results, _plugin_changed = pipeline.transform(
+                    "transform_result", results,
+                    {"probe": used_probe, "args": dict(exec_kwargs)})
+            except Exception:                              # noqa: BLE001
+                self._refuse(ask_id, time.time(), question, normalized,
+                             "plugin_transform_failed", retrieved)
             pipeline.observe("transform_result", {"probe": used_probe})
         used_meta = next((m for m in self.metas
                           if m.name == used_probe), None)

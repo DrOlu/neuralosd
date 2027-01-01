@@ -24,7 +24,7 @@ def safe_name(value, limit: int = 60) -> str:
     """A filesystem-safe, collision-resistant name for a caller-supplied id."""
     raw = str(value)
     cleaned = re.sub(r"[^A-Za-z0-9_.-]", "_", raw)[:limit] or "item"
-    digest = hashlib.sha1(raw.encode("utf-8")).hexdigest()[:8]
+    digest = hashlib.sha1(raw.encode("utf-8"), usedforsecurity=False).hexdigest()[:8]
     return f"{cleaned}-{digest}"
 
 
@@ -36,7 +36,7 @@ def lexical_embed(text: str, dim: int = 64):
     """
     vec = [0.0] * dim
     for tok in re.findall(r"[a-z0-9]+", (text or "").lower()):
-        digest = hashlib.sha1(tok.encode("utf-8")).digest()
+        digest = hashlib.sha1(tok.encode("utf-8"), usedforsecurity=False).digest()
         bucket = int.from_bytes(digest[:4], "big") % dim
         vec[bucket] += 1.0
     norm = math.sqrt(sum(x * x for x in vec)) or 1.0

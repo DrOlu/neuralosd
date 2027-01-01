@@ -179,6 +179,8 @@ def _pip_available():
 # ── network ──────────────────────────────────────────────────────────────
 
 def _get(url, timeout=15):
+    from .urls import require_http_url
+    url = require_http_url(url, "update URL")
     req = urllib.request.Request(url, headers={
         "User-Agent": USER_AGENT, "Accept": "application/json"})
     with urllib.request.urlopen(req, timeout=timeout) as resp:

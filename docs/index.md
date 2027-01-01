@@ -1,5 +1,5 @@
 <div class="raft-hero" markdown="0">
-<p class="raft-eyebrow">Verified agent runtime &middot; v3.11.45</p>
+<p class="raft-eyebrow">Verified agent runtime &middot; v3.12.0</p>
 <h1>The model picks.<br>The runtime verifies.<br>The code answers.</h1>
 <p class="raft-lede">neuralOSd is an offline, on-device data-answering runtime that refuses
 what it cannot verify, accounts for what it excludes, and ships with its own tests.
@@ -163,6 +163,28 @@ conversation before every question. Before this, all questions joined one
 thread: on a 24-question check the shipped path picked the right probe 7
 times; with a reset it picked 18. macOS binaries are Arm-only from this
 release.
+
+## What's new in 3.12.0 — security and state-machine hardening
+
+- **Fail-closed plugin enforcement:** exceptions in veto middleware,
+  validators, policy hooks/engines now refuse the request with explicit
+  reasons (`plugin_error`, `plugin_validator_error`, `policy_error`,
+  `policy_engine_error`); failing result transformers refuse with
+  `plugin_transform_failed` rather than returning unredacted data.
+- **Plugin fingerprint in cache keys:** manifest, tree digest and effective
+  config changes invalidate cached answers; symlinks in plugin trees are
+  rejected and plugin code is compiled from source (no stale bytecode).
+- **Atomic plugin lifecycle:** transactional registry registration, rollback
+  and old-config restore when a REST plugin PATCH/DELETE fails to reload;
+  started process plugins are cleaned up on failure.
+- **Write and agent-loop state machines:** undo receives stored apply args
+  and journals undo errors; TTL expiry and exception acks track the latest
+  plan/timestamp correctly; approvals cannot resurrect cancelled runs or
+  double-spawn, unknown step fields are rejected, malformed `depends_on` is a
+  validation error.
+- **API hardening:** generic 500 bodies (details logged), unread-body drain
+  for keep-alive, broken-pipe tolerance, validated tenant/legal-hold input,
+  bounded rate-limit state, and URL validation across remaining fetchers.
 
 ## What's new in 3.11.45 — plugin API v2, enterprise capabilities and REST overhaul
 

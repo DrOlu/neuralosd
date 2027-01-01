@@ -143,7 +143,9 @@ def _rest_url():
     if not url:
         return None
     import urllib.request
+    from ..urls import require_http_url
     try:
+        url = require_http_url(url, "NEURALOSD_BOXLITE_URL")
         req = urllib.request.Request(url.rstrip("/") + "/v1/boxes")
         key = os.environ.get("NEURALOSD_BOXLITE_API_KEY")
         if key:
@@ -175,6 +177,8 @@ def _rest_forward(rest_url: str, sandbox: str, vm_port: int,
     """One REST exec inside the box replays the request at the inner door."""
     import base64 as _b64
     import urllib.request
+    from ..urls import require_http_url
+    rest_url = require_http_url(rest_url, "boxlite REST URL")
     inner_code = _INNER_ONE_SHOT.format(port=vm_port)
     payload = base64.b64encode(request).decode("ascii")
     body = json.dumps({"command": inner_code,
@@ -321,7 +325,7 @@ def proxy(msb_bin: str, sandbox: str, host: str, host_port: int, vm_port: int,
                             return
                         conn.sendall(_forward_request(
                             sb, vp, request, box_dir=f"/app/{sb}"))
-                    except Exception as exc:          # noqa: BLE001
+                    except Exception:                 # noqa: BLE001
                         try:
                             conn.sendall(
                                 b"HTTP/1.1 502 Bad Gateway\r\n\r\n"

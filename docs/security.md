@@ -330,3 +330,26 @@ result payloads) and optional.
   method enforcement (405 + Allow), ETag/If-None-Match 304, HEAD/OPTIONS,
   security headers and uniform problem-style errors without breaking legacy
   response fields.
+
+## 3.12.0 security and state-machine hardening
+
+- **Fail-closed plugin hooks:** exceptions in veto middleware, validators,
+  policy hooks, policy engines and result transformers now refuse the request
+  (`plugin_error:<stage>`, `plugin_validator_error`, `policy_error`,
+  `policy_engine_error`, `plugin_transform_failed`) rather than continuing.
+  A broken redaction transformer can no longer leak the untransformed result.
+- **Cache cannot bypass plugin controls:** a fingerprint of each plugin's
+  manifest, code tree digest and effective config is part of the ask/result
+  cache key and every cache entry; old entries are rejected/evicted on change.
+- **Supply-chain integrity:** plugin tree digests reject symlinks; plugin
+  modules are compiled from current source; registry registration is
+  transactional with process-plugin cleanup on failure; process plugins get
+  only explicitly granted env vars (string or list) and validated init types.
+- **Transactional API mutations:** plugin PATCH/DELETE restores the previous
+  `plugins.json` and reloads the old configuration if the new one fails;
+  HTTP 500 responses no longer echo exception text; unread bodies are drained
+  or the connection closed; broken pipes are tolerated; tenant identifiers
+  and legal-hold metadata are validated; rate-limit state is pruned.
+- **URL validation:** outbound webhooks, exporters, callbacks, synapse/update
+  and boxlite REST URLs require `http(s)` without embedded credentials or
+  control characters.

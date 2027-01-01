@@ -167,7 +167,6 @@ def run_cycle(instance_dir, sources, rules=None, once=True, cap=10000,
     {ingested, buffer, alerts, notifications}.
     """
     instance_dir = os.path.abspath(instance_dir)
-    own_state = state is None
     state = state if state is not None else {}
     state_path = os.path.join(instance_dir, "watch_state.json")
     if not state and os.path.isfile(state_path):

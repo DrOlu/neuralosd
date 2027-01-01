@@ -221,7 +221,8 @@ class OllamaMapper:
         import hashlib as _hl
         key = _hl.sha1(json.dumps(
             [self.model, question.strip().lower(), served,
-             sorted(q.id for q in inventory)]).encode()).hexdigest()
+             sorted(q.id for q in inventory)]).encode(),
+            usedforsecurity=False).hexdigest()
         if self.cache and key in _VERDICT_CACHE:
             self.last_latency = 0.0
             return dict(_VERDICT_CACHE[key])

@@ -16,7 +16,18 @@ import threading
 import urllib.request
 from typing import Any, Dict, List, Optional
 
+from ..urls import require_http_url
 from .manifest import PluginError
+
+
+def _validated_headers(headers: Optional[Dict[str, str]]) -> Dict[str, str]:
+    out = {}
+    for key, value in dict(headers or {}).items():
+        k, v = str(key), str(value)
+        if not k or any(ch in k + v for ch in ("\r", "\n", "\x00")):
+            raise PluginError("invalid HTTP header")
+        out[k] = v
+    return out
 
 
 # ── identity / tenancy ─────────────────────────────────────────────────────
@@ -345,8 +356,8 @@ class RecordingNotifier:
 class WebhookNotifier:
     def __init__(self, url: str, headers: Optional[Dict[str, str]] = None,
                  timeout: float = 5.0):
-        self.url = str(url)
-        self.headers = dict(headers or {})
+        self.url = require_http_url(url, "webhook URL")
+        self.headers = _validated_headers(headers)
         self.timeout = float(timeout)
 
     def notify(self, event: str, payload: Dict[str, Any]) -> None:
@@ -432,8 +443,8 @@ class HttpExporter:
 
     def __init__(self, url: str, headers: Optional[Dict[str, str]] = None,
                  timeout: float = 5.0):
-        self.url = str(url)
-        self.headers = dict(headers or {})
+        self.url = require_http_url(url, "exporter URL")
+        self.headers = _validated_headers(headers)
         self.timeout = float(timeout)
 
     def export(self, row: Dict[str, Any]) -> None:

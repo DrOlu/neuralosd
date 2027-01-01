@@ -388,6 +388,10 @@ class AgentLoopStore:
         allowed = {"kind", "name", "status", "input", "output", "error",
                    "started", "finished", "attempt", "digest",
                    "approval_token"}
+        unknown = [key for key in fields if key not in allowed]
+        if unknown:
+            raise LoopError("invalid_request",
+                            f"unknown step field: {unknown[0]!r}")
         with self._lock, self._conn:
             row = self._conn.execute(
                 "SELECT * FROM steps WHERE run_id=? AND idx=?",
@@ -413,6 +417,10 @@ class AgentLoopStore:
             else:
                 sets, vals = [], []
                 for key, value in fields.items():
+                    if key not in allowed:
+                        raise LoopError(
+                            "invalid_request",
+                            f"unknown step field: {key!r}")
                     if key in ("input", "output"):
                         value = _j(value)
                     sets.append(f"{key}=?")
@@ -545,7 +553,7 @@ class AgentLoopStore:
                 new_status = "approved" if approved else "rejected"
                 self._conn.execute(
                     "UPDATE approvals SET status=?, decided_by=?, "
-                    "decided_at=?, note=? WHERE token=?",
+                    "decided_at=?, note=? WHERE token=? AND status='pending'",
                     (new_status, str(by or "operator")[:120], now,
                      str(note or "")[:500], token))
         return self.get_approval(token)
@@ -1072,10 +1080,27 @@ def normalize_plan(inst, spec: Any) -> Dict[str, Any]:
         raise LoopError("invalid_request", "too many steps (max 50)")
     steps = []
     for i, raw in enumerate(raw_steps):
-        before = len(errors)
         step = _normalize_step(inst, raw, errors, risks, missing)
-        if raw.get("depends_on") and isinstance(raw["depends_on"], list):
-            step["depends_on"] = [int(x) for x in raw["depends_on"]]
+        raw_deps = raw.get("depends_on") if isinstance(raw, dict) else None
+        if raw_deps is not None:
+            if not isinstance(raw_deps, list):
+                errors.append(f"step {i}: depends_on must be a list")
+                step["depends_on"] = []
+            else:
+                parsed_deps = []
+                for x in raw_deps:
+                    if isinstance(x, bool):
+                        errors.append(
+                            f"step {i}: depends_on entry {x!r} must be an "
+                            "integer")
+                        continue
+                    try:
+                        parsed_deps.append(int(x))
+                    except (TypeError, ValueError):
+                        errors.append(
+                            f"step {i}: depends_on entry {x!r} must be an "
+                            "integer")
+                step["depends_on"] = parsed_deps
         elif step.get("kind") != "invalid":
             # Template keys are names like step_0 / step_0.field; the
             # dependency index is the integer suffix.
@@ -1407,17 +1432,21 @@ class AgentLoop:
         return out
 
     def _spawn(self, run_id: str):
-        def worker():
-            try:
-                self._execute(run_id)
-            finally:
-                with self._lock:
-                    self._threads.pop(run_id, None)
-        th = threading.Thread(target=worker, daemon=True,
-                              name=f"neuralosd-agent-run-{run_id}")
         with self._lock:
+            existing = self._threads.get(run_id)
+            if existing is not None and existing.is_alive():
+                return False
+            def worker():
+                try:
+                    self._execute(run_id)
+                finally:
+                    with self._lock:
+                        self._threads.pop(run_id, None)
+            th = threading.Thread(target=worker, daemon=True,
+                                  name=f"neuralosd-agent-run-{run_id}")
             self._threads[run_id] = th
         th.start()
+        return True
 
     def _context_from_checkpoint(self, cp: Dict[str, Any],
                                  steps: List[Dict[str, Any]]):
@@ -1442,7 +1471,7 @@ class AgentLoop:
         run = self.store.get_run(run_id)
         if run is None:
             return
-        if run["status"] == "cancelled":
+        if run["status"] in ("cancelled", "running", "done", "failed"):
             return
         plan = run.get("spec") or {}
         steps = plan.get("steps") or []
@@ -2360,49 +2389,76 @@ class AgentLoop:
 
     def decide_approval(self, token: str, approved: bool, by: str = "",
                         note: str = "") -> Dict[str, Any]:
-        approval = self.store.get_approval(token)
-        if approval is None:
-            raise LoopError("not_found", "unknown approval token",
-                            status=404)
-        if approval["status"] != "pending":
-            raise LoopError("conflict",
-                            f"approval is already {approval['status']}",
-                            status=409,
-                            extra={"approval": public_approval(approval)})
-        row = self.store.decide_approval(token, approved, by=by, note=note)
-        run_id = row["run_id"]
-        public = public_approval(row)
+        # Serialise decisions so two concurrent approvals can never both
+        # observe "pending" and spawn the same run twice.
+        with self._lock:
+            approval = self.store.get_approval(token)
+            if approval is None:
+                raise LoopError("not_found", "unknown approval token",
+                                status=404)
+            if approval["status"] != "pending":
+                raise LoopError("conflict",
+                                f"approval is already {approval['status']}",
+                                status=409,
+                                extra={"approval": public_approval(approval)})
+            run_id = approval.get("run_id")
+            run = self.store.get_run(run_id) if run_id else None
+            if approved and run_id:
+                if run is None:
+                    raise LoopError(
+                        "conflict",
+                        "approval has no live run to resume", status=409)
+                if run["status"] != "waiting_approval":
+                    raise LoopError(
+                        "conflict",
+                        f"run is {run['status']} and no longer waiting for "
+                        "approval", status=409,
+                        extra={"run_id": run_id, "status": run["status"]})
+            row = self.store.decide_approval(token, approved, by=by,
+                                             note=note)
+            expected = "approved" if approved else "rejected"
+            if row["status"] != expected:
+                raise LoopError(
+                    "conflict", f"approval is already {row['status']}",
+                    status=409, extra={"approval": public_approval(row)})
+            public = public_approval(row)
+            if approved:
+                if run_id:
+                    self.store.update_run(run_id, status="queued",
+                                          updated=time.time())
+            else:
+                if run_id and run is not None and \
+                        run["status"] == "waiting_approval":
+                    idx = row.get("step_index")
+                    if idx is not None:
+                        self.store.upsert_step(
+                            run_id, int(idx), status="rejected",
+                            error="approval rejected", finished=time.time())
+                    self.store.update_run(
+                        run_id, status="failed",
+                        stop_reason="approval_rejected",
+                        error="approval rejected", finished=time.time(),
+                        updated=time.time())
+                    self.store.append_event(run_id, "approval_rejected", {
+                        "token": token, "by": by})
         if approved:
-            # Resume asynchronously; the pending step executes under the
-            # same process/journal and then the remaining steps continue.
-            if run_id:
-                self.store.update_run(run_id, status="queued",
-                                      updated=time.time())
             self._fire_callback(row.get("callback_url"), {
                 "event": "approval_approved", "approval": public})
             if run_id:
                 self._spawn(run_id)
         else:
-            if run_id:
-                idx = row.get("step_index")
-                if idx is not None:
-                    self.store.upsert_step(
-                        run_id, int(idx), status="rejected",
-                        error="approval rejected", finished=time.time())
-                self.store.update_run(
-                    run_id, status="failed", stop_reason="approval_rejected",
-                    error="approval rejected", finished=time.time(),
-                    updated=time.time())
-                self.store.append_event(run_id, "approval_rejected", {
-                    "token": token, "by": by})
             self._fire_callback(row.get("callback_url"), {
                 "event": "approval_rejected", "approval": public})
         return {"ok": True, "approval": public}
 
     @staticmethod
     def _fire_callback(url: Optional[str], payload: Dict[str, Any]):
-        if not url or not isinstance(url, str) or \
-                not url.startswith(("http://", "https://")):
+        if not url or not isinstance(url, str):
+            return
+        try:
+            from .urls import require_http_url
+            url = require_http_url(url, "callback_url")
+        except ValueError:
             return
 
         def run():

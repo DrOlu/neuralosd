@@ -176,7 +176,6 @@ def make_handler(server: MultiInstanceServer, auth_token: str = None):
     dropped it here, serving every instance with no auth and no warning.
     """
     from .service import _token_ok
-    from http.server import BaseHTTPRequestHandler
 
     class Handler(BaseHTTPRequestHandler):
         # slowloris: a stalled connection must not pin a worker thread.

@@ -130,6 +130,8 @@ def _error_code(status: Optional[int]) -> str:
 def _http(url, headers=None, data=None, timeout=30.0, method=None):
     """The raw HTTP call. Module-level so tests (and exotic deployments)
     can inject it without touching the client."""
+    from .urls import require_http_url
+    url = require_http_url(url, "synapse gateway URL")
     req = urllib.request.Request(url, data=data, headers=headers or {},
                                  method=method)
     try:

@@ -15,6 +15,7 @@ import hashlib
 import hmac
 import io
 import json
+import logging
 import os
 import re
 import socket
@@ -39,6 +40,8 @@ from .probe import iso8601_timestamp, normalize_args, validate_args
 from .router import (GATE_VERSION, NoResults, REFUSAL_REASONS,
                      _cap_result_bytes, _cap_result_rows, audit_fields,
                      audit_source, jsonable, mask_pii)
+
+LOG = logging.getLogger("neuralosd.api")
 
 MAX_BODY = 1 << 20          # 1 MiB
 MAX_OUTPUT = 8 << 20        # 8 MiB
@@ -297,8 +300,12 @@ class Api:
         now = time.time()
         bucket = (key_id or "anon", tenant or "-")
         with self._rate_lock:
-            q = self._rate_events[bucket]
             cutoff = now - self.rate_window
+            if len(self._rate_events) > 256:
+                for key in [k for k, dq in self._rate_events.items()
+                            if not dq or dq[-1] <= cutoff]:
+                    self._rate_events.pop(key, None)
+            q = self._rate_events[bucket]
             while q and q[0] <= cutoff:
                 q.popleft()
             if len(q) >= self.rate_limit:
@@ -356,18 +363,21 @@ class Handler(BaseHTTPRequestHandler):
                 "error": "response exceeds the output cap",
                 "request_id": request_id}).encode()
             content_type = "application/json"
-        self.send_response(status)
-        self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("X-Request-Id", request_id)
-        self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("X-Frame-Options", "DENY")
-        self.send_header("Cache-Control", "no-store")
-        for key, value in (extra or {}).items():
-            self.send_header(key, value)
-        self.end_headers()
-        if not getattr(self, "_head_only", False):
-            self.wfile.write(body)
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("X-Request-Id", request_id)
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Cache-Control", "no-store")
+            for key, value in (extra or {}).items():
+                self.send_header(key, value)
+            self.end_headers()
+            if not getattr(self, "_head_only", False):
+                self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            self.close_connection = True
 
     def _error(self, status, code, message, request_id, headers=None):
         self._send(status, _problem(status, code, message, request_id),
@@ -463,6 +473,33 @@ class Handler(BaseHTTPRequestHandler):
             raise _HttpError(400, "invalid_request",
                              "body must be a JSON object")
         return payload
+
+    def _drain_request_body(self):
+        """Consume a small unread body; otherwise close the connection.
+
+        Leaving a GET/DELETE body on the socket made the next keep-alive
+        request parse its bytes off the front of the request line.
+        """
+        if self.headers.get("Transfer-Encoding"):
+            self.close_connection = True
+            return
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except (TypeError, ValueError):
+            self.close_connection = True
+            return
+        if n <= 0:
+            return
+        if n > 65536:
+            self.close_connection = True
+            return
+        remaining = n
+        while remaining > 0:
+            chunk = self.rfile.read(min(65536, remaining))
+            if not chunk:
+                self.close_connection = True
+                break
+            remaining -= len(chunk)
 
     def _call(self, fn, timeout):
         # A daemon thread, not a ThreadPoolExecutor: a timed-out worker cannot
@@ -598,6 +635,13 @@ class Handler(BaseHTTPRequestHandler):
                             f"tenant resolution failed: {exc}")
                     if resolved:
                         tenant = str(resolved)
+                if tenant is not None:
+                    tenant_s = str(tenant)
+                    if (not tenant_s.strip() or len(tenant_s) > 128 or
+                            any(ord(ch) < 32 or ord(ch) == 127
+                                for ch in tenant_s)):
+                        raise _HttpError(400, "invalid_request",
+                                         "invalid tenant identifier")
                 self.tenant = str(tenant) if tenant else None
                 opened["tenant"] = self.tenant
                 self.role = (self.headers.get("X-NeuralOS-Role")
@@ -621,9 +665,10 @@ class Handler(BaseHTTPRequestHandler):
             handler = self._ops().get((lookup_method, template))
             if handler is None:
                 raise _HttpError(404, "not_found", "not found")
-            body = self._read_body() if lookup_method in (
-                "POST", "PATCH", "PUT") else {}
-            body_read = True
+            body = {}
+            if lookup_method in ("POST", "PATCH", "PUT"):
+                body = self._read_body()
+                body_read = True
             from . import identity as _identity
             with _identity.tenant_scope(self.tenant), \
                     _identity.subject_scope(getattr(self, "subject", None)), \
@@ -651,16 +696,20 @@ class Handler(BaseHTTPRequestHandler):
             # with no JSON error at all.
             if original_method in ("POST", "PATCH", "PUT") and not body_read:
                 self.close_connection = True
+            LOG.warning("instance exit while handling %s %s: %s",
+                        original_method, path, exc)
             status = 500
-            payload = _problem(500, "internal",
-                               (str(exc) or "instance exited")[:300],
+            payload = _problem(500, "internal", "internal server error",
                                request_id)
             meta = {}
-        except Exception as exc:  # noqa: BLE001 — the surface must not crash
+        except Exception:  # noqa: BLE001 — the surface must not crash
             if original_method in ("POST", "PATCH", "PUT") and not body_read:
                 self.close_connection = True
+            LOG.exception("unhandled API error for %s %s (request_id=%s)",
+                          original_method, path, request_id)
             status = 500
-            payload = _problem(500, "internal", str(exc)[:300], request_id)
+            payload = _problem(500, "internal", "internal server error",
+                               request_id)
             meta = {}
         duration = (time.time() - start) * 1000.0
         if isinstance(payload, dict) and not meta.get("no_request_id"):
@@ -725,6 +774,11 @@ class Handler(BaseHTTPRequestHandler):
                 self._audit_append(state, row)
         except Exception:
             pass
+        if not body_read:
+            if lookup_method in ("POST", "PATCH", "PUT"):
+                self.close_connection = True
+            else:
+                self._drain_request_body()
         self._send(status, payload, request_id,
                    content_type=meta.get("content_type", "application/json"),
                    extra=headers_extra)
@@ -1992,8 +2046,8 @@ class Handler(BaseHTTPRequestHandler):
         for idx, raw in enumerate(cfg.get("plugins") or []):
             entry = {"path": raw} if isinstance(raw, str) else dict(raw)
             path = entry.get("path") or ""
-            ename = entry.get("name") or os.path.basename(
-                str(path).rstrip("/")) if path else entry.get("name")
+            ename = entry.get("name") or (
+                os.path.basename(str(path).rstrip("/")) if path else None)
             if ename == name or entry.get("name") == name:
                 return cfg, idx, entry
         return cfg, None, None
@@ -2006,6 +2060,44 @@ class Handler(BaseHTTPRequestHandler):
             json.dump(cfg, fh, indent=2, sort_keys=True)
             fh.write("\n")
         os.replace(tmp, path)
+
+    def _apply_plugin_config(self, s, cfg):
+        """Persist plugins.json and reload; roll back atomically on failure."""
+        path = os.path.join(s.path, "plugins.json")
+        old_bytes = None
+        existed = os.path.exists(path)
+        if existed:
+            try:
+                with open(path, "rb") as fh:
+                    old_bytes = fh.read()
+            except OSError as exc:
+                raise _HttpError(500, "internal",
+                                 "cannot read plugin config") from exc
+        self._save_plugin_config(s, cfg)
+        try:
+            self._reload_state(s)
+        except Exception:                                  # noqa: BLE001
+            LOG.warning("plugin config reload failed for %s; rolling back",
+                        s.name, exc_info=True)
+            try:
+                if existed and old_bytes is not None:
+                    tmp = path + ".rollback.tmp"
+                    with open(tmp, "wb") as fh:
+                        fh.write(old_bytes)
+                    os.replace(tmp, path)
+                elif not existed and os.path.exists(path):
+                    os.unlink(path)
+            except OSError:
+                LOG.exception("could not restore plugins.json for %s", s.name)
+            try:
+                self._reload_state(s)
+            except Exception:                              # noqa: BLE001
+                LOG.exception("could not reload previous plugin config for %s",
+                              s.name)
+            raise _HttpError(
+                400, "invalid_request",
+                "plugin configuration failed to load; previous configuration "
+                "restored")
 
     @staticmethod
     def _plugin_row(s, name, entry=None, manifest=None, record=None):
@@ -2245,8 +2337,7 @@ class Handler(BaseHTTPRequestHandler):
             if errors:
                 raise _HttpError(400, "invalid_request", "; ".join(errors))
             entry["config"] = new_cfg
-        self._save_plugin_config(s, cfg)
-        self._reload_state(s)
+        self._apply_plugin_config(s, cfg)
         new_row = next((r for r in self._plugin_rows(s)
                         if r["name"] == name), None)
         return 200, {"ok": True, "instance": s.name, "plugin": new_row}, {
@@ -2262,8 +2353,7 @@ class Handler(BaseHTTPRequestHandler):
         entry = dict(entry)
         entry["enabled"] = False
         cfg["plugins"][idx] = entry
-        self._save_plugin_config(s, cfg)
-        self._reload_state(s)
+        self._apply_plugin_config(s, cfg)
         row = next((r for r in self._plugin_rows(s) if r["name"] == name),
                    None)
         return 200, {"ok": True, "instance": s.name, "disabled": name,
@@ -2287,10 +2377,18 @@ class Handler(BaseHTTPRequestHandler):
         if "enabled" not in body or not isinstance(body["enabled"], bool):
             raise _HttpError(400, "invalid_request",
                              "enabled must be a boolean")
+        reason = body.get("reason")
+        by = body.get("by")
+        if reason is not None and (not isinstance(reason, str)
+                                   or len(reason) > 1000):
+            raise _HttpError(400, "invalid_request",
+                             "reason must be a string of at most 1000 chars")
+        if by is not None and (not isinstance(by, str) or len(by) > 200):
+            raise _HttpError(400, "invalid_request",
+                             "by must be a string of at most 200 chars")
         from .compliance import set_legal_hold
         marker = set_legal_hold(
-            s.path, body["enabled"], reason=body.get("reason"),
-            by=body.get("by"))
+            s.path, body["enabled"], reason=reason, by=by)
         return 200, {"ok": True, "instance": s.name,
                      "legal_hold": marker}, {"instance": s.name}
 

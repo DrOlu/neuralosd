@@ -305,7 +305,7 @@ def run(a):
                       file=sys.stderr)
         print("\npress Ctrl+C to stop ...")
         try:
-            beats = agent.heartbeat_loop(
+            agent.heartbeat_loop(
                 interval=float(getattr(a, "heartbeat", 30.0)),
                 publish=getattr(a, "publish", False))
         except KeyboardInterrupt:

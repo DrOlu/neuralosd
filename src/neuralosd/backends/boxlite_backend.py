@@ -118,15 +118,13 @@ class BoxLiteBackend:
         """
         self._require()
         deadline = asyncio.get_event_loop().time() + timeout
-        last = ""
         while asyncio.get_event_loop().time() < deadline:
             try:
                 res = await self.exec(name, "true", [])
                 if res.get("exit") == 0:
                     return True
-                last = res.get("stderr", "")[:90]
-            except Exception as e:                    # noqa: BLE001
-                last = str(e)[:90]
+            except Exception:                         # noqa: BLE001
+                pass
             await asyncio.sleep(2)
         return False
 

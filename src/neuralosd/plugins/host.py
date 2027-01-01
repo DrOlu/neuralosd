@@ -66,6 +66,9 @@ class ProcessPlugin:
         env_grant = (manifest.permissions or {}).get("env_read")
         if env_grant is True or env_grant == "*":
             env.update(os.environ)
+        elif isinstance(env_grant, str):
+            if env_grant and env_grant in os.environ:
+                env[env_grant] = os.environ[env_grant]
         elif isinstance(env_grant, (list, tuple)):
             for key in env_grant:
                 if isinstance(key, str) and key in os.environ:
@@ -92,7 +95,19 @@ class ProcessPlugin:
             if not isinstance(init, dict):
                 raise PluginError(f"{manifest.name}: init returned no object")
             self.protocol = str(init.get("protocol") or "1")
-            self.capabilities = init.get("capabilities") or {}
+            caps = init.get("capabilities")
+            if caps is not None and not isinstance(caps, dict):
+                raise PluginError(
+                    f"{manifest.name}: init capabilities must be an object")
+            self.capabilities = caps or {}
+            probes = init.get("probes")
+            providers = init.get("providers")
+            if probes is not None and not isinstance(probes, list):
+                raise PluginError(
+                    f"{manifest.name}: init probes must be a list")
+            if providers is not None and not isinstance(providers, list):
+                raise PluginError(
+                    f"{manifest.name}: init providers must be a list")
         except BaseException:
             try:
                 self.proc.kill()
@@ -101,12 +116,25 @@ class ProcessPlugin:
                 pass
             raise
         prefix = _slug(manifest.name)
-        for spec in init.get("probes") or []:
-            self._add_probe(spec, prefix)
-        for spec in init.get("providers") or []:
-            name = spec.get("name") if isinstance(spec, dict) else str(spec)
-            if name:
-                self.record.providers[name] = _ProcessProvider(self, name)
+        try:
+            for spec in probes or []:
+                self._add_probe(spec, prefix)
+            for spec in providers or []:
+                name = (spec.get("name") if isinstance(spec, dict)
+                        else str(spec))
+                if name:
+                    self.record.providers[name] = _ProcessProvider(self, name)
+        except Exception as exc:
+            try:
+                self.proc.kill()
+                self.proc.wait(timeout=5)
+            except Exception:                              # noqa: BLE001
+                pass
+            if isinstance(exc, PluginError):
+                raise
+            raise PluginError(
+                f"{manifest.name}: bad init registration: "
+                f"{type(exc).__name__}: {exc}") from exc
         atexit.register(self.shutdown)
 
     # -- transport --------------------------------------------------------

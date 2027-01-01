@@ -16,6 +16,16 @@ STAGES = (
 )
 
 
+class PluginTransformError(RuntimeError):
+    """A result transformer failed; the answer must fail CLOSED."""
+
+    def __init__(self, owner: str, name: str, detail: str = ""):
+        self.owner = owner
+        self.name = name
+        self.detail = detail
+        super().__init__(f"{owner}/{name}: transformer failed: {detail}")
+
+
 def _call(obj, method: str, *args, **kwargs):
     fn = getattr(obj, method, None) if not callable(obj) else None
     if fn is None and callable(obj):
@@ -107,9 +117,15 @@ class Pipeline:
                         "name": mw.get("name"), "action": "veto",
                         "detail": str(reason)[:120]})
                     return str(reason)
-            except Exception:                              # noqa: BLE001
+            except Exception as exc:                       # noqa: BLE001
                 LOG.warning("middleware veto failed: %s/%s", owner, stage,
                             exc_info=True)
+                reason = f"plugin_error:{stage}"
+                self.effects.append({
+                    "plugin": owner, "stage": stage,
+                    "name": mw.get("name"), "action": "veto",
+                    "detail": f"fail-closed: {type(exc).__name__}"})
+                return reason
         return None
 
     def transform(self, stage: str, value: Any,
@@ -134,11 +150,15 @@ class Pipeline:
                         new = None
                     if new is not None and isinstance(new, type(value)):
                         value = new
-                except Exception:                          # noqa: BLE001
+                except Exception as exc:                   # noqa: BLE001
                     LOG.warning("transformer failed: %s/%s", owner, name,
                                 exc_info=True)
-                    value = before
-                    continue
+                    self.effects.append({
+                        "plugin": owner, "stage": stage,
+                        "name": name, "action": "veto",
+                        "detail": f"fail-closed: {type(exc).__name__}"})
+                    raise PluginTransformError(
+                        owner, str(name), type(exc).__name__) from exc
                 if value != before:
                     effect = {"plugin": owner, "stage": stage,
                               "name": name, "action": "transform"}
@@ -161,11 +181,16 @@ class Pipeline:
                     new = None
                 if new is not None and isinstance(new, type(value)):
                     value = new
-            except Exception:                              # noqa: BLE001
+            except Exception as exc:                       # noqa: BLE001
                 LOG.warning("middleware transform failed: %s/%s", owner,
                             stage, exc_info=True)
-                value = before
-                continue
+                self.effects.append({
+                    "plugin": owner, "stage": stage,
+                    "name": mw.get("name"), "action": "veto",
+                    "detail": f"fail-closed: {type(exc).__name__}"})
+                raise PluginTransformError(
+                    owner, str(mw.get("name")),
+                    type(exc).__name__) from exc
             if value != before:
                 effect = {"plugin": owner, "stage": stage,
                           "name": mw.get("name"), "action": "transform"}
@@ -200,9 +225,15 @@ class Pipeline:
                         "name": name, "action": "veto",
                         "detail": str(reason)[:120]})
                     return str(reason)
-            except Exception:                              # noqa: BLE001
+            except Exception as exc:                       # noqa: BLE001
                 LOG.warning("validator failed: %s/%s", owner, name,
                             exc_info=True)
+                reason = "plugin_validator_error"
+                self.effects.append({
+                    "plugin": owner, "stage": "validate_args",
+                    "name": name, "action": "veto",
+                    "detail": f"fail-closed: {type(exc).__name__}"})
+                return reason
         return None
 
     def run_policy_engines(self, request: Dict[str, Any]):
@@ -233,7 +264,13 @@ class Pipeline:
                         "name": name, "action": "veto",
                         "detail": str(reason)[:120]})
                     return str(reason)
-            except Exception:                              # noqa: BLE001
+            except Exception as exc:                       # noqa: BLE001
                 LOG.warning("policy engine failed: %s/%s", owner, name,
                             exc_info=True)
+                reason = "policy_engine_error"
+                self.effects.append({
+                    "plugin": owner, "stage": "policy",
+                    "name": name, "action": "veto",
+                    "detail": f"fail-closed: {type(exc).__name__}"})
+                return reason
         return None
