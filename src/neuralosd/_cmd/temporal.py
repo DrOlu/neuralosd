@@ -24,10 +24,10 @@ def run(a):
             return 1
         print(json.dumps(report, indent=2))
         print("\nready — run the loop durably:\n"
-              f"  neuralosd temporal worker --instance-dir . "
-              f"--task-queue neuralos\n"
-              f"  neuralosd temporal schedule-create --cron '0 2 * * *' "
-              f"--task-queue neuralos --schedule-id neuralos-nightly")
+              "  neuralosd temporal worker --instance-dir . "
+              "--task-queue neuralos\n"
+              "  neuralosd temporal schedule-create --cron '0 2 * * *' "
+              "--task-queue neuralos --schedule-id neuralos-nightly")
         return 0
 
     instance_dir = os.path.abspath(getattr(a, "instance_dir", "") or ".")

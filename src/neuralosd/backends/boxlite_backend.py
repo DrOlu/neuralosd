@@ -10,9 +10,8 @@ environment without boxlite must still import this module so `available_backends
 can say "not installed" instead of crashing.
 """
 import asyncio
-import os
 import shlex
-from typing import Any, Dict, List, Optional
+from typing import List
 
 try:
     import boxlite
@@ -188,7 +187,7 @@ class BoxLiteBackend:
     @staticmethod
     def available() -> bool:
         try:
-            import boxlite
+            import boxlite  # noqa: F401
             return True
         except ImportError:
             return False

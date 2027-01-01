@@ -1,5 +1,5 @@
 <div class="raft-hero" markdown="0">
-<p class="raft-eyebrow">Verified agent runtime &middot; v3.12.0</p>
+<p class="raft-eyebrow">Verified agent runtime &middot; v3.12.1</p>
 <h1>The model picks.<br>The runtime verifies.<br>The code answers.</h1>
 <p class="raft-lede">neuralOSd is an offline, on-device data-answering runtime that refuses
 what it cannot verify, accounts for what it excludes, and ships with its own tests.
@@ -163,6 +163,14 @@ conversation before every question. Before this, all questions joined one
 thread: on a 24-question check the shipped path picked the right probe 7
 times; with a reset it picked 18. macOS binaries are Arm-only from this
 release.
+
+## What's new in 3.12.1 — docs map, lint quality gate and cleanup
+
+- **Start Here documentation map:** role-based reading paths, a 60-second
+  model of probes/router/envelope, and install verification commands.
+- **CI quality gate:** `ruff check --select F,E9 src/neuralosd` now runs in CI.
+- **Source cleanup:** all outstanding unused imports, placeholder-less
+  f-strings, dead variables and duplicate imports are resolved.
 
 ## What's new in 3.12.0 — security and state-machine hardening
 

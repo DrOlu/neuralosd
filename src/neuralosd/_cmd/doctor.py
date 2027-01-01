@@ -8,11 +8,10 @@ instance's own banks. JSON or human output; exit 1 when anything fails.
 """
 import json
 import os
-import sys
 
 
 def _checks(instance_dir):
-    from .. import pisources, pidurable, websources, durable
+    from .. import pisources, pidurable, durable
     out = {}
 
     # pi

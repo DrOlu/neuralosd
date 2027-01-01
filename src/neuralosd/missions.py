@@ -21,7 +21,7 @@ import os
 import time
 from typing import Any, Dict, List, Optional
 
-from .agentloop import AgentLoop, LoopError, TERMINAL_RUN_STATES
+from .agentloop import AgentLoop, LoopError
 
 MISSION_VERSION = 1
 REFUSAL_PROBE_QUESTION = "zzzxq frobnicate unknown topic qqq"

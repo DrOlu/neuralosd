@@ -32,8 +32,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 from .derived import (DerivedError, DerivedMetric, Quantity,
                       RATIO_QUALIFIERS, SHARE_PHRASES, check_expectation,
-                      evaluate, expectation_for, inventory_from_observations,
-                      resolve)
+                      evaluate, expectation_for, inventory_from_observations)
 
 OLLAMA_DEFAULT = os.environ.get("NEURALOSD_OLLAMA", "http://127.0.0.1:11434")
 MODEL_DEFAULT = os.environ.get("NEURALOSD_REASON_MODEL", "deepseek-r1:8b")

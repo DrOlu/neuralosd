@@ -1,6 +1,5 @@
 """Trigger collision linter — library + CLI."""
 import ast
-import os
 import re
 from typing import Dict, List
 

@@ -108,7 +108,7 @@ def run(a):
               f"      --reason \"...\" --operator {operator} "
               f"--apply --plan {report['plan_id']}")
     elif report.get("undone"):
-        print(f"\n✓ action undone and journaled")
+        print("\n✓ action undone and journaled")
         if report.get("stub"):
             print('⚠ STUB EXECUTOR — this build performed no host change; '
                   'the journal entry records "stub": true.')

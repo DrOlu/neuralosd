@@ -11,7 +11,7 @@ import json
 import os
 import tarfile
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 
 FILES = ("probes.py", "bridge.py", "instance.py", "models.py",
          "needle_menu.json", "golden.json", "traps.json", "shapes.json",

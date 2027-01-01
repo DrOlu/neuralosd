@@ -137,7 +137,7 @@ def _execute(meta, kwargs, shapes_map, budget_left, pii_mask=True,
                 "reason": ("write=True" if getattr(meta, "write", False)
                            else "confirm=True"),
                 "rows": 0, "bytes": 0, "ms": 0, "shape": None}
-    from .router import (DEFAULT_PROBE_TIMEOUT_S, ProbeTimeoutError,
+    from .router import (ProbeTimeoutError,
                          _call_probe_timeout, _probe_timeout)
     if timeout_s is not None:
         _to = float(timeout_s)

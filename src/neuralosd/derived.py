@@ -34,7 +34,6 @@ import datetime as _dt
 import json
 import os
 import re
-import sys
 import time
 from dataclasses import asdict, dataclass, field
 from decimal import Decimal

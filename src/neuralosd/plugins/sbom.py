@@ -3,8 +3,8 @@ import json
 import os
 from typing import Any, Dict, List
 
-from .config import check_config, layered_config, validate_config
-from .loader import (CONFIG_NAME, LOCK_NAME, plugin_config, load_bundle)
+from .config import layered_config, validate_config
+from .loader import (LOCK_NAME, plugin_config, load_bundle)
 from .manifest import (PluginError, load_manifest, tree_digest,
                        verify_signature)
 

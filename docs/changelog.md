@@ -1,3 +1,20 @@
+## 3.12.1 — docs map, lint quality gate and source cleanup
+
+- **Documentation navigation:** new [Start here](start-here.md) documentation
+  map with role-based reading paths (new user, instance builder, operator,
+  evaluator, write-agent author, plugin author, embedder, auditor), a
+  60-second mental model and install verification commands; added to the docs
+  site navigation.
+- **Quality gate:** CI now installs and runs `ruff check --select F,E9
+  src/neuralosd` on every push/PR, preventing
+  undefined names, duplicate imports, dead local variables and similar
+  pyflakes-grade regressions.
+- **Source cleanup:** resolved all 95 outstanding pyflakes-grade findings
+  (unused imports, placeholder-less f-strings, dead variables and duplicate
+  imports) across the runtime while keeping intentional module exports and
+  guarded optional dependency imports explicit.
+- **Tests:** full suite unchanged and green; docs/help tests pass.
+
 ## 3.12.0 — security and state-machine hardening review
 
 Overall code review and security pass across plugins, writes, agent loops, the

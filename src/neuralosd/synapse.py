@@ -68,8 +68,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
-from .router import (GATE_VERSION, GENERIC_INTENT, REFUSAL_REASONS,
-                     score_probe, tokens, audit_source)
+from .router import (GATE_VERSION, GENERIC_INTENT, score_probe, tokens, audit_source)
 
 # ── the mesh contract, versioned ───────────────────────────────────────────
 # MESH_PROTOCOL_VERSION names the ENVELOPE shape (provenance keys, signature

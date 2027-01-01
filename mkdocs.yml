@@ -24,6 +24,7 @@ theme:
 
 nav:
   - Home: index.md
+  - Start Here: start-here.md
   - Quick Start: usage.md
   - Instances: instances.md
   - Build Evals: evals.md

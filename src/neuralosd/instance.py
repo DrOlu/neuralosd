@@ -8,9 +8,7 @@ from contextlib import contextmanager
 from typing import Any, Callable, Dict, List, Optional
 
 from . import __version__
-from .probe import ProbeMeta
-from .router import (Router, NoResults, audit_ledger, audit_source,
-                     extract_args)
+from .router import (Router, NoResults, audit_ledger, audit_source)
 
 # Default ledger for SELF-TEST traffic (golden/trap replays). The user
 # refusal SLO reads `ask_audit.jsonl`; a fleet that replays its bank through

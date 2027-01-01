@@ -1,6 +1,5 @@
 """`neuralosd agent` — durable plan/run/observe/approve agent loops."""
 import json
-import sys
 
 
 def _json_obj(raw, label):

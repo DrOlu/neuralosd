@@ -4,7 +4,7 @@ Every probe inherits the refusal gate, the accounting ledger, and the
 behavioural banks from the runtime. The data comes from bridge.py, which
 reads from CSV files staged alongside this module.
 """
-from neuralosd import probe, enum_arg, pattern_arg, int_arg
+from neuralosd import probe, pattern_arg, int_arg
 import bridge
 
 

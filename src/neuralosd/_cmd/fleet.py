@@ -6,7 +6,6 @@ Per-instance: menu size, asks, refusal rate vs SLO, mothballed count.
 Exit 1 when any instance breaches — this is the page, not a vibe.
 """
 import json
-import sys
 
 
 def run(a):

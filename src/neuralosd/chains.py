@@ -20,7 +20,6 @@ Chain definition (dict or @chain decorated):
 """
 import re
 import time
-import uuid
 from typing import Any, Callable, Dict, List
 
 
@@ -41,7 +40,7 @@ def resolve_template(value, context: Dict[str, Any]):
     def sub(m):
         step, path = m.group(1), m.group(2)
         if step not in context:
-            raise ChainError(step, f"referenced before execution")
+            raise ChainError(step, "referenced before execution")
         prev = context[step]
         for key in path.split("."):
             if isinstance(prev, dict) and key in prev:

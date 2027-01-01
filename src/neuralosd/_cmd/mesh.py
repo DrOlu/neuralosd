@@ -87,7 +87,6 @@ def run(a):
 
     if mesh_cmd in ("task-create", "task-status", "task-cancel",
                     "task-retry", "mailbox"):
-        import uuid
         try:
             if mesh_cmd == "task-create":
                 if not getattr(a, "target", None) or not a.question:

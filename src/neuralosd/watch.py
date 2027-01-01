@@ -12,7 +12,6 @@ cycle is unit-testable without a daemon or network.
 """
 import json
 import os
-import re
 import time
 
 from .logsources import parse_syslog_line

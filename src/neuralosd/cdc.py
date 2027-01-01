@@ -15,7 +15,7 @@ import os
 import re
 import sqlite3
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Tuple
 
 
 def watermark_path(instance_dir: str, name: str) -> str:

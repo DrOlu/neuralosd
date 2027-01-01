@@ -10,7 +10,6 @@ All ops pin the named session, so login state and SPA navigation survive
 across probes. The underlying agent-browser CLI must be installed.
 """
 import json
-import sys
 
 
 def run(a):

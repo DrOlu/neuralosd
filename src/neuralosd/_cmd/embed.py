@@ -16,7 +16,6 @@ The engine is the sqlite-scale embed point: ~1.3 MB library + ~35 MB
 weights, five C calls (needle_load / needle_init / needle_complete /
 needle_embed / needle_reset), no server, no Python on the host.
 """
-import argparse
 import hashlib
 import json
 import os

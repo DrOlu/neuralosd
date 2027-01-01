@@ -13,7 +13,7 @@ added is a note.
 """
 import json
 
-from ..shapes import (ENVELOPE_FIELDS, client_view, diff_shapes,
+from ..shapes import (ENVELOPE_FIELDS, diff_shapes,
                       find_naive_timestamps, fingerprint, load_shapes,
                       normalize_result, save_shapes)
 

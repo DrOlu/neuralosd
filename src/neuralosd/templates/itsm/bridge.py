@@ -11,7 +11,6 @@ The data model is a single flat table of ITSM tickets:
 `ticket_type` distinguishes Incident / Problem / Change / Work Order.
 """
 import csv
-import json
 import os
 
 _HERE = os.path.dirname(os.path.abspath(__file__))

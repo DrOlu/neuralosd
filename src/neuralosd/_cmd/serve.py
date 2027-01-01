@@ -1,6 +1,5 @@
 """`neuralosd serve` — HTTP service for one instance."""
 import os
-import sys
 
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
 
@@ -98,7 +97,7 @@ def run_multi(a):
     print(f"  {len(inst_dirs)} instance dirs found:")
     for name in sorted(inst_dirs):
         print(f"    {name}")
-    print(f"  instances lazy-load on first request")
+    print("  instances lazy-load on first request")
     host = getattr(a, "host", "127.0.0.1") or "127.0.0.1"
     print(f"  door: http://{host}:{a.port}"
           + ("  [token auth ON]" if auth_token else "  [NO AUTH]"))

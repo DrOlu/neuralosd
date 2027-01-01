@@ -1,6 +1,5 @@
 """`neuralosd ask` — route one question through the instance."""
 import json
-import sys
 
 
 def _pending(exc):

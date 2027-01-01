@@ -15,7 +15,7 @@ records the archive file so a verifier can follow the seam.
 import json
 import os
 import time
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, List, Optional
 
 ROW_LEDGERS = ("ask_audit.jsonl", "write_journal.jsonl",
                "write_exceptions.jsonl")

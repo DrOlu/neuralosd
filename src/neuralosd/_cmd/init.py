@@ -15,7 +15,6 @@ Supported sources (self-contained, no external scripts):
 import json
 import os
 import re
-import sys
 
 from .. import instances as _std
 
@@ -199,7 +198,7 @@ neuralosd plugin doctor --instance-dir .
     print(f"instance '{a.name or name}' scaffolded at {out}")
     print(f"  plugin source — {name} ({len(probes)} probe(s))")
     print(f"  catalog       — {os.path.join(out, 'source.json')}")
-    print(f"  banks         — golden.json, traps.json (add verified cases)")
+    print("  banks         — golden.json, traps.json (add verified cases)")
     print(f'\ntry:  neuralosd ask --instance-dir {out} "how many rows"')
     return 0
 

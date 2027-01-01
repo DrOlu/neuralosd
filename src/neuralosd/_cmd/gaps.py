@@ -12,7 +12,7 @@ import json
 import os
 import sys
 
-from ..gaps import (KIND_WRITE, load_audit, merge_history, mine, parse_time)
+from ..gaps import (load_audit, merge_history, mine, parse_time)
 from ..loop import export_fingerprints, ingest_fingerprints
 
 

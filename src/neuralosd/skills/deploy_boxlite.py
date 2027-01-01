@@ -6,7 +6,6 @@ usage: deploy_boxlite.py --instance-dir ./my_instance --box-name my-brain
 """
 import argparse
 import asyncio
-import os
 
 import boxlite
 

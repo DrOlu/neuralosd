@@ -29,7 +29,6 @@ import json
 import os
 import re
 import shlex
-import shutil
 import socket
 import sys
 import time
@@ -361,7 +360,7 @@ def _deploy_msb(a, backend):
     print("    inner self-test: PASS")
 
     # R8 — the HOST door: the whole point of the exercise.
-    print(f"  self-test from the host through the forward ...")
+    print("  self-test from the host through the forward ...")
     host_ok = False
     answer = None
     deadline = time.time() + 30

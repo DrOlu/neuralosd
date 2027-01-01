@@ -5,7 +5,6 @@ import os
 
 def run(a):
     from ._common import load_instance
-    from ..router import NoResults, audit_source
     from ..instance import selftest_ledger
 
     inst_dir = os.path.abspath(a.dir)

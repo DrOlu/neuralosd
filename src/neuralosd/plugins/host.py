@@ -27,10 +27,9 @@ import os
 import re
 import subprocess
 import threading
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
 
 from ..probe import probe as probe_dec
-from ..router import plugin_context
 from .manifest import PluginError, PluginManifest
 from .registry import PluginRecord
 

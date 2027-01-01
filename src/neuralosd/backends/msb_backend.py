@@ -9,7 +9,7 @@ import os
 import shutil
 import subprocess
 import sys
-from typing import Dict, List, Optional
+from typing import List, Optional
 
 
 def _candidate_paths() -> List[str]:

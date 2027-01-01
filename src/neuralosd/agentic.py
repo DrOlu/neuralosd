@@ -23,7 +23,7 @@ import threading
 import time
 import uuid
 
-from .memory import MemoryStore, lexical_embed, safe_name
+from .memory import MemoryStore, lexical_embed
 
 
 # ── refusals ──────────────────────────────────────────────────────────────

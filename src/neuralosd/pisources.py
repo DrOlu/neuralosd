@@ -299,7 +299,6 @@ def build_capability(question, instance_dir, model=DEFAULT_MODEL,
     4. failure -> restore everything pi touched; report honestly
     """
     from ._cmd._common import load_instance
-    from .router import NoResults
 
     instance_dir = os.path.abspath(instance_dir)
 

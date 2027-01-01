@@ -4,7 +4,7 @@ Uses needle embeddings (or fallback lexical scoring) to pick which instance
 should handle a question. This is the "which box do I ask" layer.
 """
 import re
-from typing import Callable, Dict, List
+from typing import Callable, Dict
 
 
 class MetaSelector:

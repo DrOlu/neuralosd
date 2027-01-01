@@ -12,7 +12,6 @@ Remediation for a suspected leak should not require hand-scripting JSON.
 """
 import json
 import os
-import sys
 
 from ..router import (PII_HINTS, PII_VALUE_PATTERNS, SECRET_PATTERNS,
                       _mask_storage_value, _storage_mask)

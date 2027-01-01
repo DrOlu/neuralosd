@@ -27,7 +27,7 @@ import hashlib
 import json
 import re
 from decimal import Decimal, InvalidOperation
-from typing import Any, Callable, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Optional
 
 PROBE_FORMAT = "nsp/1"
 SCHEMA_URL = "https://drolu.github.io/neuralOS/probe-format/probe.schema.json"

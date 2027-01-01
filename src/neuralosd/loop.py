@@ -25,8 +25,7 @@ import os
 import re
 import time
 
-from .banks import (apply_feedback, ingest_feedback,
-                    record_golden, receipts)  # noqa: F401
+from .banks import (record_golden, receipts)  # noqa: F401
 from .router import tokens
 
 # ── F2: refusal clustering ─────────────────────────────────────────────────
@@ -194,7 +193,6 @@ def close_probe_birth(metric, instance_dir):
     live router. The receipt is written into the metric's provenance, so the
     install record shows the gap was closed at birth — not assumed."""
     from .banks import synthesize_trap_for
-    from .derived import load as load_derived, save as save_derived
 
     summary = {"q": None, "synthesized": False, "refused": None,
                "answered_by": None}
@@ -939,7 +937,6 @@ def gossip_collect(inbox_dir):
     there), validate each, and build a per-peer gossip state. Malformed
     files are skipped; counts are capped at arrival — a poisoned peer is
     bounded, never trusted."""
-    import uuid
     state = {"peers": {}, "ts": time.time()}
     if not os.path.isdir(inbox_dir):
         return state

@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import json
 import os
-import sys
 import time
 
 from ..gaps import (KIND_ARGUMENT, KIND_DATA, KIND_GRAMMAR, KIND_READ,
@@ -314,7 +313,6 @@ def promote_golden(instance_dir, proposals_path):
     truth. A human must add the value oracle later.
     """
     from ..banks import record_golden
-    from ._common import load_instance
 
     blob = verify_proposals(instance_dir, proposals_path)
     golden_path = os.path.join(instance_dir, "golden.json")

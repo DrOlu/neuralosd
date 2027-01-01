@@ -10,7 +10,6 @@
 A plugin is enabled per instance in `plugins.json`; an enabled but broken
 plugin fails loudly, because a silently missing capability is worse.
 """
-import hashlib
 import json
 import os
 import shutil

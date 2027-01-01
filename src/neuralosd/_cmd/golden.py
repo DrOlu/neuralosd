@@ -7,7 +7,6 @@ receipt, not just the number.
 """
 import json
 import os
-import sys
 
 
 def run(a):

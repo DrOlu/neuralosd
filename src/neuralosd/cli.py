@@ -21,7 +21,6 @@ Subcommands:
 """
 import argparse
 import json
-import os
 import sys
 
 
@@ -1642,7 +1641,7 @@ def _main():
             raise SystemExit(_rc)
     elif a.command == "mesh":
         if getattr(a, "mesh_cmd", None) == "gossip-push":
-            from .loop import cluster_gaps, export_fingerprints, gossip_push
+            from .loop import gossip_push
             blob = _gossip_blob(a)
             transport = _gossip_transport(a)
             peers = [p.strip() for p in (a.peers or "").split(",")

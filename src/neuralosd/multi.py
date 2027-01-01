@@ -255,7 +255,6 @@ def make_handler(server: MultiInstanceServer, auth_token: str = None):
             return out
 
         def _handle_capabilities(self, query, single=None):
-            from urllib.parse import parse_qs
             from .agentloop import compact_menu
             detail = (query.get("detail") or ["compact"])[0]
             if detail not in ("compact", "full"):
@@ -317,7 +316,7 @@ def make_handler(server: MultiInstanceServer, auth_token: str = None):
 
         def _handle_unified_ask(self, query, payload, q):
             from . import identity
-            from .hitl import ConfirmRequired, ConfirmStore
+            from .hitl import ConfirmRequired
             from .router import NoResults, refusal_body
             opts = self._query_options(query, payload)
             inst_name = payload.get("instance", payload.get("target"))

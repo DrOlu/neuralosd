@@ -18,7 +18,7 @@ this" from "try again" from "this never existed".
 import secrets
 import threading
 import time
-from typing import Any, Callable, Dict
+from typing import Callable, Dict
 
 CONFIRM_STATES = ("pending", "confirmed", "expired")
 
@@ -82,7 +82,7 @@ class ConfirmStore:
                             "code": "invalid"}
                 code = ("already_used" if used["state"] == "confirmed"
                         else "expired")
-                return {"error": (f"confirm token already used"
+                return {"error": ("confirm token already used"
                                   if code == "already_used"
                                   else "confirm token expired"),
                         "code": code}

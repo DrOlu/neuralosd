@@ -32,7 +32,7 @@ import time
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional
 
-from .gaps import (KIND_ARGUMENT, KIND_DATA, KIND_GRAMMAR, KIND_READ,
+from .gaps import (KIND_ARGUMENT, KIND_GRAMMAR, KIND_READ,
                    KIND_ROUTING, KIND_TRIGGER, KIND_WRITE, mine)
 
 LEDGER_NAME = "auto_extend.jsonl"

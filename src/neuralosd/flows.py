@@ -15,8 +15,7 @@ stops at the first failure unless the definition says otherwise.
 Nothing here is a prompt-side loop: steps are bounded by `max_steps`, and a flow
 cannot approve its own write.
 """
-import json
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, Optional
 
 MAX_STEPS = 20
 

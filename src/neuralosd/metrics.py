@@ -7,7 +7,6 @@ counter; ask latency is a histogram. Labels are escaped, and the map is bounded.
 `record(env)` is the one integration point: the router calls it from `_audit`,
 so cache hits, refusals and writes all count.
 """
-import os
 import threading
 from typing import Dict, Iterable, List, Tuple
 

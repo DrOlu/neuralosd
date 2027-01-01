@@ -55,8 +55,7 @@ def _neighbour_questions(inst, question):
 
 def run(a):
     from ._common import load_instance
-    from ..derived import load as load_derived, save as save_derived, \
-        save_snapshot
+    from ..derived import load as load_derived, save_snapshot
     from ..menu_adapter import observe, read_menu
     from ..reasoning import (MapperError, OllamaMapper, compare_routes,
                              install, needs_escalation, propose,
@@ -177,7 +176,7 @@ def run(a):
 
     if p.value:
         v = p.value
-        print(f"\n── computed HERE, not by the model ──")
+        print("\n── computed HERE, not by the model ──")
         print(f"  numerator   = {v['numerator']['value']}  ({v['numerator']['id']})")
         print(f"  denominator = {v['denominator']['value']}  ({v['denominator']['id']})")
         print(f"  result      = {v['value']} {v['unit']}")
@@ -203,7 +202,7 @@ def run(a):
                          "agreement": []}
         print("  mode     : SHADOW — not routable until it agrees with its "
               "oracle (neuralosd shadow --instance-dir ...)")
-    print(f"\n── proposed metric ──")
+    print("\n── proposed metric ──")
     print(f"  name     : {metric.name}")
     print(f"  triggers : {metric.triggers}")
     print(f"  formula  : {metric.numerator} / {metric.denominator}")
@@ -273,7 +272,7 @@ def run(a):
         env_after = getattr(e, "envelope", None) or {}
     got = env_after.get("probe")
 
-    print(f"\n── closure ──")
+    print("\n── closure ──")
     print(f"  the target question now routes to : {got}")
     print(f"  mode                             : {env_after.get('mode')}")
 
@@ -308,6 +307,6 @@ def run(a):
     print(f"\n✗ the target question did not route to {metric.name!r}.")
     print("   remediation:")
     print(f"     1. check the triggers in {path}")
-    print(f"     2. re-run with --dry-run and read the backtest")
+    print("     2. re-run with --dry-run and read the backtest")
     print(f"     3. ask again:  neuralosd ask --instance-dir {instance_dir} '")
     return 5

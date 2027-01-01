@@ -28,7 +28,7 @@ from .oracles import (check_answer, error_message, extract_answer,
                       results_error_message)
 from .probe import (InvalidArgumentsError, ProbeMeta, extract_reserved_metadata,
                     iso8601, iso8601_timestamp, parse_iso8601, utc_now,
-                    utc_now_iso, freshness_from_days, _resolve_tz,
+                    utc_now_iso, _resolve_tz,
                     _iso_with_offset)
 
 # The ask cache is an OPTIMISATION: exceeding this only costs a

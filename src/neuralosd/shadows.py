@@ -11,7 +11,7 @@ by itself; `neuralosd feedback --apply` still reviews the candidate.
 import json
 import os
 import time
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List
 
 
 def _key(row: Dict[str, Any]):
