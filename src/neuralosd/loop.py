@@ -25,7 +25,8 @@ import os
 import re
 import time
 
-from .banks import (record_golden, receipts)  # noqa: F401
+from .banks import (apply_feedback, ingest_feedback,  # noqa: F401
+                    record_golden, receipts)
 from .router import tokens
 
 # ── F2: refusal clustering ─────────────────────────────────────────────────

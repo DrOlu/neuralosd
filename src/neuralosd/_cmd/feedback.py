@@ -16,8 +16,7 @@ import time
 
 
 def run(a):
-    from ..banks import apply_feedback as _apply
-    from ..loop import ingest_feedback
+    from ..banks import apply_feedback as _apply, ingest_feedback
 
     instance_dir = os.path.abspath(a.instance_dir)
 
