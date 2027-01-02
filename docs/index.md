@@ -42,6 +42,20 @@ neuralosd init --source your_data.csv --name mydata --out ./mydata
 neuralosd ask --instance-dir ./mydata "how many rows"
 ```
 
+On Windows, install the standalone binary via package managers:
+
+```powershell
+# Scoop
+scoop bucket add neuralosd https://github.com/DrOlu/scoop-neuralosd
+scoop install neuralosd
+
+# Winget (manifest PR under review: microsoft/winget-pkgs#525310)
+winget install --id DrOlu.neuralosd -e
+```
+
+See the [Install guide](usage.md#1-install) for binaries, pip, sandboxes and
+package-manager details.
+
 ## Why it's different
 
 Every other AI data tool optimises for *answering*. neuralOSd optimises for

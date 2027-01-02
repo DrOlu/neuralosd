@@ -253,6 +253,32 @@ In CI this runs daily (`.github/workflows/auto-update.yml`), and the gate is
 real: it tests with the current components, upgrades, then tests **again
 against the new ones** before anything is published.
 
+### Option A2 — Windows package managers (Scoop / Winget)
+
+On Windows the standalone x64 binary can be installed through package
+managers instead of downloading it manually.
+
+**Scoop** (available now):
+
+```powershell
+scoop bucket add neuralosd https://github.com/DrOlu/scoop-neuralosd
+scoop install neuralosd
+neuralosd --version
+```
+
+**Winget** (manifest submitted to `microsoft/winget-pkgs`, PR
+[#525310](https://github.com/microsoft/winget-pkgs/pull/525310); the command
+below works once the package is accepted):
+
+```powershell
+winget install --id DrOlu.neuralosd -e
+neuralosd --version
+```
+
+Until the Winget PR is merged, use Scoop or the direct binary download below.
+Both packages install the same `neuralosd-windows-x64.exe` release asset and
+put `neuralosd` on your PATH.
+
 ### Option B — pip (adds the model + sandbox backends)
 
 ### What you need
