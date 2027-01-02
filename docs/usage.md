@@ -275,9 +275,17 @@ winget install --id DrOlu.neuralosd -e
 neuralosd --version
 ```
 
-Until the Winget PR is merged, use Scoop or the direct binary download below.
-Both packages install the same `neuralosd-windows-x64.exe` release asset and
-put `neuralosd` on your PATH.
+**Chocolatey** (package submitted to the community repository, awaiting
+moderation; available once approved):
+
+```powershell
+choco install neuralosd -y
+neuralosd --version
+```
+
+Until the Winget/Chocolatey submissions are approved, use Scoop or the direct
+binary download below. All three packages install the same
+`neuralosd-windows-x64.exe` release asset and put `neuralosd` on your PATH.
 
 ### Option B — pip (adds the model + sandbox backends)
 

@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://schemas.microsoft.com/packaging/2015/06/nuspec.xsd">
+  <metadata>
+    <id>neuralosd</id>
+    <version>3.12.1</version>
+    <title>neuralOSd</title>
+    <authors>DrOlu</authors>
+    <owners>DrOlu</owners>
+    <requireLicenseAcceptance>false</requireLicenseAcceptance>
+    <licenseUrl>https://opensource.org/license/mit</licenseUrl>
+    <projectUrl>https://github.com/DrOlu/neuralosd</projectUrl>
+    <packageSourceUrl>https://github.com/DrOlu/neuralosd</packageSourceUrl>
+    <description>Offline, deterministic-first data-answering runtime with refusal gates, audit ledger and probe format. Windows x64 standalone CLI.</description>
+    <summary>Offline, deterministic-first data-answering runtime</summary>
+    <releaseNotes>https://github.com/DrOlu/neuralosd/releases/tag/v3.12.1</releaseNotes>
+    <tags>ai agent data offline cli llm neuralosd</tags>
+    <projectSourceUrl>https://github.com/DrOlu/neuralosd</projectSourceUrl>
+    <docsUrl>https://drolu.github.io/neuralosd/</docsUrl>
+    <bugTrackerUrl>https://github.com/DrOlu/neuralosd/issues</bugTrackerUrl>
+  </metadata>
+</package>

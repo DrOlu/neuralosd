@@ -51,6 +51,9 @@ scoop install neuralosd
 
 # Winget (manifest PR under review: microsoft/winget-pkgs#525310)
 winget install --id DrOlu.neuralosd -e
+
+# Chocolatey (community package pending moderation)
+choco install neuralosd -y
 ```
 
 See the [Install guide](usage.md#1-install) for binaries, pip, sandboxes and
